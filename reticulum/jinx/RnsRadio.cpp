@@ -7,6 +7,144 @@
 
 #include "RnsPort.h"
 
+#if defined(JINX_RNS_LR1110)
+
+/*
+ * The M9's LR1110, driven through RadioLib directly: the pins, the oscillator voltage and the antenna switch
+ * are the ones the Meshtastic build of this firmware uses (variant.h, rfswitch.h); the modem settings are
+ * Reticulum's. Sync word 0x12, explicit header, checksum on, as an RNode has them.
+ */
+
+#include "SPILock.h"
+#include "mesh/RadioLibInterface.h"
+#include "rfswitch.h"
+#include <RadioLib.h>
+#include <SPI.h>
+
+namespace
+{
+
+LockingArduinoHal *hal = nullptr;
+Module *module = nullptr;
+LR1110 *lora = nullptr;
+bool listening = false;
+
+bool listen()
+{
+    listening = lora && lora->startReceive() == RADIOLIB_ERR_NONE;
+    return listening;
+}
+
+} // namespace
+
+extern "C" bool jinx_radio_start(const jinx_radio_config_t *config)
+{
+    if (!config)
+        return false;
+    if (!lora) {
+        hal = new LockingArduinoHal(SPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
+        module = new Module(hal, LR1110_SPI_NSS_PIN, LR1110_IRQ_PIN, LR1110_NRESET_PIN, LR1110_BUSY_PIN);
+        lora = new LR1110(module);
+    }
+    listening = false;
+#ifdef LR11X0_DIO3_TCXO_VOLTAGE
+    const float tcxo = LR11X0_DIO3_TCXO_VOLTAGE;
+#else
+    const float tcxo = 1.6;
+#endif
+    int16_t result = lora->begin((float)config->frequency_hz / 1e6f, (float)config->bandwidth_hz / 1e3f, config->spreading_factor,
+                                 config->coding_rate, RADIOLIB_LR11X0_LORA_SYNC_WORD_PRIVATE, config->power_dbm, config->preamble,
+                                 tcxo);
+    if (result != RADIOLIB_ERR_NONE) {
+        LOG_ERROR("Reticulum radio: LR1110 did not start (%d)", result);
+        return false;
+    }
+    LR11x0VersionInfo_t version = {};
+    if (lora->getVersionInfo(&version) == RADIOLIB_ERR_NONE)
+        LOG_INFO("Reticulum radio: LR1110 firmware %d.%d", version.fwMajor, version.fwMinor);
+    if (tcxo > 0)
+        lora->setStandbyXOSC(true);
+    result = lora->setCRC(2);
+    if (result == RADIOLIB_ERR_NONE)
+        result = lora->setRegulatorDCDC();
+#ifdef LR11X0_DIO_AS_RF_SWITCH
+    lora->setRfSwitchTable(rfswitch_dio_pins, rfswitch_table);
+#endif
+    if (result == RADIOLIB_ERR_NONE)
+        result = lora->forceLDRO(config->low_data_rate);
+    if (result == RADIOLIB_ERR_NONE)
+        result = lora->setRxBoostedGainMode(true);
+    if (result != RADIOLIB_ERR_NONE) {
+        LOG_ERROR("Reticulum radio: LR1110 refused its settings (%d)", result);
+        return false;
+    }
+    LOG_INFO("Reticulum radio: %.3f MHz, %.1f kHz, SF%u, 4/%u, %d dBm, preamble %u", (double)config->frequency_hz / 1e6,
+             (double)config->bandwidth_hz / 1e3, (unsigned)config->spreading_factor, (unsigned)config->coding_rate,
+             (int)config->power_dbm, (unsigned)config->preamble);
+    return listen();
+}
+
+extern "C" void jinx_radio_stop(void)
+{
+    listening = false;
+    if (lora)
+        lora->standby();
+}
+
+extern "C" int jinx_radio_receive(uint8_t *out, size_t capacity, int16_t *rssi_dbm, int8_t *snr_db)
+{
+    if (!lora || !listening)
+        return -2;
+    /* The interrupt line stays up until the flags are cleared, so it is read rather than counted: nothing is
+     * missed across a light sleep, which wakes on this line. */
+    if (digitalRead(LR1110_IRQ_PIN) == LOW)
+        return 0;
+    const uint32_t flags = lora->getIrqFlags();
+    int outcome = 0;
+    if (flags & RADIOLIB_LR11X0_IRQ_RX_DONE) {
+        const size_t length = lora->getPacketLength();
+        if (length == 0 || length > capacity) {
+            lora->clearIrqFlags(RADIOLIB_LR11X0_IRQ_ALL);
+            outcome = -1;
+        } else {
+            const int16_t result = lora->readData(out, length);
+            if (result == RADIOLIB_ERR_NONE) {
+                if (rssi_dbm)
+                    *rssi_dbm = (int16_t)lora->getRSSI();
+                if (snr_db)
+                    *snr_db = (int8_t)lora->getSNR();
+                outcome = (int)length;
+            } else {
+                outcome = -1; // a bad checksum, mostly
+            }
+        }
+    } else {
+        lora->clearIrqFlags(RADIOLIB_LR11X0_IRQ_ALL);
+    }
+    if (!listen())
+        return outcome > 0 ? outcome : -2;
+    return outcome;
+}
+
+extern "C" bool jinx_radio_send(const uint8_t *frame, size_t length, uint32_t)
+{
+    if (!lora)
+        return false;
+    /* Listen before talking: wait for a quiet channel a few times, a random while apart, then send anyway. */
+    for (int tries = 0; tries < 6; tries++) {
+        if (lora->scanChannel() != RADIOLIB_LORA_DETECTED)
+            break;
+        delay(40 + (uint32_t)random(120));
+    }
+    const int16_t result = lora->transmit(frame, length);
+    const bool back = listen();
+    if (result != RADIOLIB_ERR_NONE)
+        LOG_WARN("Reticulum radio: not sent (%d)", result);
+    return result == RADIOLIB_ERR_NONE && back;
+}
+
+#endif
+
 #if !defined(JINX_RNS_LR1110)
 
 extern "C" bool jinx_radio_start(const jinx_radio_config_t *)

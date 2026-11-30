@@ -50,6 +50,8 @@ typedef struct {
     int16_t lora_rssi;
     int8_t lora_snr;
     uint8_t queued;
+    uint8_t lora_enabled; // wanted by the settings; lora_online says whether the radio answers
+    uint32_t announce_s;  // seconds between announces, 0: only at the start
 } jinxmesh_rns_status_t;
 
 /// 1 when filled, 0 when this build has no Reticulum.

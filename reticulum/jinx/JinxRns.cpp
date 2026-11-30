@@ -640,6 +640,10 @@ RnsThread *rnsThread = nullptr;
 
 void jinxRnsSetup()
 {
+    /* Meshtastic's region decides nothing here (the radio profile is Reticulum's own), but without one the
+     * firmware keeps the GPS off and the view asks for it. */
+    if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
+        config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
     if (!rnsThread)
         rnsThread = new RnsThread();
 }
@@ -765,6 +769,8 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->lora_rssi = status.loraRssi;
     out->lora_snr = status.loraSnr;
     out->queued = status.queued;
+    out->lora_enabled = rnsConfig.lora;
+    out->announce_s = rnsConfig.announceSeconds;
     return 1;
 }
 
