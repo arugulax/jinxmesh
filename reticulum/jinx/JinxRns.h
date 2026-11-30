@@ -1,0 +1,70 @@
+#pragma once
+
+/*
+ * JinxMesh on Reticulum: the firmware's side of the Reticulum backend. The keyboard view goes on talking to
+ * the firmware in Meshtastic's own messages; here they are turned into LXMF and back:
+ *
+ *   an announced LXMF address   ->  a node (number: four bytes of the address; name: the announced name)
+ *   an LXMF message             ->  a direct text message from that node
+ *   a direct text message sent  ->  an LXMF message, with "sent", "delivered" or "failed" coming back as
+ *                                   the routing answers the view already shows
+ *
+ * There are no channels: Reticulum has no shared-key broadcast.
+ */
+
+#include "mesh/generated/meshtastic/mesh.pb.h"
+#include <stdint.h>
+
+/// Starts the backend's thread. Call once, after the node database and the mesh service exist.
+void jinxRnsSetup();
+
+/// For Router::sendLocal: takes a packet that would have gone to the radio. True: it is being sent (or was
+/// quietly dropped, as everything is that Reticulum has no place for) and the caller releases it. False: it
+/// cannot be sent and the sender is to be told.
+bool jinxRnsRouterSend(const meshtastic_MeshPacket *p, bool fromUser);
+
+/// How many more messages the backend takes now, of 8.
+uint8_t jinxRnsQueueFree();
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// What the view shows about the Reticulum side. Text fields are terminated.
+typedef struct {
+    uint8_t running;
+    uint8_t tcp_online;
+    uint8_t lora_online;
+    uint8_t lora_heard;
+    char address[33];  // the LXMF address others write to, 32 hex digits
+    char identity[33]; // the identity's hash
+    char name[33];
+    char tcp_host[64];
+    uint16_t tcp_port;
+    uint32_t frequency_hz, bandwidth_hz;
+    uint8_t spreading_factor, coding_rate;
+    int8_t power_dbm;
+    uint32_t paths, peers;
+    uint32_t announces_sent, announces_received;
+    uint32_t sent, delivered, failed, received, rejected;
+    int16_t lora_rssi;
+    int8_t lora_snr;
+    uint8_t queued;
+} jinxmesh_rns_status_t;
+
+/// 1 when filled, 0 when this build has no Reticulum.
+int jinxmesh_rns_status(jinxmesh_rns_status_t *out);
+/// Announces now. 1 when asked.
+int jinxmesh_rns_announce(void);
+/// The LXMF address behind a node number, as 32 hex digits. 1 when known.
+int jinxmesh_rns_peer_address(uint32_t node, char out[33]);
+/// Adds a peer by its address (32 hex digits, angle brackets allowed) and an optional name; *node gets its
+/// number. 1 when added or already there.
+int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node);
+/// Sets one of: name, tcp_host, tcp_port, lora, frequency_hz, bandwidth_hz, spreading_factor, coding_rate,
+/// power_dbm, announce_s. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
+int jinxmesh_rns_set(const char *key, const char *value);
+
+#ifdef __cplusplus
+}
+#endif

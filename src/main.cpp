@@ -1,4 +1,7 @@
 #include "configuration.h"
+#ifdef JINX_RETICULUM
+#include "JinxRns.h"
+#endif
 #ifdef ARCH_PORTDUINO_WASM
 #include <emscripten.h>
 #endif
@@ -1190,7 +1193,13 @@ void setup()
     LOG_DEBUG("SPI2 restarted after ST7701 init (SCK=%d, MISO=%d, MOSI=%d)", LORA_SCK, LORA_MISO, LORA_MOSI);
 #endif
 
+#ifdef JINX_RETICULUM
+    // The radio is Reticulum's in this build: Meshtastic's radio code never touches it.
+    std::unique_ptr<RadioInterface> rIf;
+    jinxRnsSetup();
+#else
     auto rIf = initLoRa();
+#endif
 
     lateInitVariant(); // Do board specific init (see extra_variants/README.md for documentation)
 
@@ -1248,9 +1257,15 @@ void setup()
     // Start airtime logger thread.
     airTime = new AirTime();
 
+#ifdef JINX_RETICULUM
+    if (!rIf) {
+        // no Meshtastic radio is how this build is meant to be
+    } else {
+#else
     if (!rIf)
         RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_NO_RADIO);
     else {
+#endif
 #ifndef ARCH_PORTDUINO_WASM
         // Log bit rate to debug output
         LOG_DEBUG("LoRA bitrate = %f bytes / sec", (float(meshtastic_Constants_DATA_PAYLOAD_LEN) /

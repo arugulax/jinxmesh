@@ -1,0 +1,1333 @@
+/*
+ * The Reticulum side of JinxMesh. See RnsCore.h.
+ *
+ * The LXMF delivery logic (what is tried when, what is proven, what is refused) and the two interfaces follow
+ * SolarOS's Reticulum and LXMF services (https://github.com/zerokelvin-dev/solar_os, Apache-2.0, see
+ * ../LICENSE.solaros.txt), cut down to one identity and one message at a time.
+ */
+
+#include "RnsCore.h"
+
+#include "LxmfFormat.h"
+#include "RnsFrame.h"
+#include "RnsHdlc.h"
+#include "RnsPort.h"
+
+#include <microReticulum.h>
+#include <microStore/Adapters/UniversalFileSystem.h>
+
+#include <algorithm>
+#include <deque>
+#include <errno.h>
+#include <exception>
+#include <fcntl.h>
+#include <math.h>
+#include <memory>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+#if defined(ESP32)
+#include <lwip/netdb.h>
+#include <lwip/sockets.h>
+#else
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#endif
+
+namespace jinxrns
+{
+
+namespace
+{
+
+constexpr const char *kAppName = "lxmf";
+constexpr const char *kAspect = "delivery";
+
+/*
+ * Delivery follows the shape of the LXMF router's outbound job, so that what a peer observes is what it
+ * expects. The retries are driven by whether Reticulum has a path rather than by a clock alone: after a try
+ * without one, ask for a path and wait; if a path exists and delivery still fails, treat the path as stale,
+ * drop it and ask again. LXMF ships five attempts; three is enough on a link this slow.
+ */
+constexpr uint8_t kMaxDeliveryAttempts = 3;
+constexpr uint8_t kMaxPathlessTries = 1;
+constexpr uint64_t kProcessingIntervalMs = 4000;
+constexpr uint64_t kDeliveryRetryWaitMs = 10000;
+constexpr uint64_t kPathRequestWaitMs = 7000;
+constexpr int16_t kProofTimeoutSeconds = 30;
+/* A link that has carried no message for this long is closed: an open link costs keepalives. */
+constexpr double kLinkIdleSeconds = 600.0;
+/* A path request is a broadcast on every interface, and an unknown sender costs one: each sender is asked
+ * for once in this long, and any sender once in kSenderPathGapMs, so strangers cannot use the node as a beacon. */
+constexpr uint64_t kSenderPathRepeatMs = 5ULL * 60ULL * 1000ULL;
+constexpr uint64_t kSenderPathGapMs = 10000;
+constexpr size_t kSenderPathMemory = 8;
+/* Anyone can open a link to a delivery destination and send on it: a few links and transfers at a time is
+ * all a leaf node needs, and each transfer holds up to a message of memory. */
+constexpr size_t kInboundLinksMax = 6;
+constexpr size_t kIncomingResourcesMax = 2;
+constexpr size_t kOverhead = JINX_LXMF_HASH_LEN + JINX_LXMF_SIGNATURE_LEN;
+/* The longest message taken, as it is carried: airtime, not a protocol limit. */
+constexpr size_t kMessageMax = 16U * 1024U;
+constexpr size_t kQueueMax = 8;
+
+Events events = {};
+Config config = {};
+bool isRunning = false;
+bool instanceCreated = false;
+bool announceRequested = false;
+bool wasOnline = false;
+uint64_t lastAnnounceMs = 0;
+uint64_t lastProcessMs = 0;
+Status counters = {};
+
+void logf(int level, const char *format, ...) __attribute__((format(printf, 2, 3)));
+void logf(int level, const char *format, ...)
+{
+    if (!events.log)
+        return;
+    char line[200];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    events.log(level, line);
+}
+
+void logBridge(const char *message, RNS::LogLevel level)
+{
+    if (message == nullptr || message[0] == '\0' || !events.log)
+        return;
+    switch (level) {
+    case RNS::LOG_CRITICAL:
+    case RNS::LOG_ERROR:
+        events.log(0, message);
+        break;
+    case RNS::LOG_WARNING:
+        events.log(1, message);
+        break;
+    case RNS::LOG_NOTICE:
+    case RNS::LOG_INFO:
+        events.log(2, message);
+        break;
+    default:
+        events.log(3, message);
+        break;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// TCP: a client of a Reticulum TCP server (rnsd's TCPServerInterface), HDLC framed
+// ---------------------------------------------------------------------------------------------------------
+
+class TcpInterface : public RNS::InterfaceImpl
+{
+  public:
+    TcpInterface(const char *host, uint16_t port) : RNS::InterfaceImpl("TCPInterface"), host_(host), port_(port)
+    {
+        _IN = true;
+        _OUT = true;
+        _bitrate = 10U * 1000U * 1000U;
+        _HW_MTU = RNS::Type::Reticulum::MTU;
+        RnsHdlc_decoder_init(&decoder_, decodeBuffer_, sizeof(decodeBuffer_));
+    }
+    ~TcpInterface() override { closeSocket(); }
+    uint32_t connects() const { return connects_; }
+
+  protected:
+    bool start() override
+    {
+        running_ = true;
+        retryDelayMs_ = kRetryMinMs;
+        nextAttemptMs_ = jinx_rns_uptime_ms();
+        return true;
+    }
+
+    void stop() override
+    {
+        running_ = false;
+        closeSocket();
+    }
+
+    void loop() override
+    {
+        if (!running_)
+            return;
+        switch (state_) {
+        case State::Idle:
+            if (jinx_rns_uptime_ms() < nextAttemptMs_)
+                return;
+            beginConnect();
+            if (state_ == State::Idle)
+                scheduleRetry();
+            return;
+        case State::Connecting:
+            finishConnect();
+            if (state_ == State::Idle)
+                scheduleRetry();
+            return;
+        case State::Connected:
+            readAvailable();
+            if (state_ == State::Idle)
+                nextAttemptMs_ = jinx_rns_uptime_ms() + kRetryMinMs;
+            return;
+        }
+    }
+
+    bool send_outgoing(const RNS::Bytes &data) override
+    {
+        if (state_ != State::Connected || data.size() == 0U)
+            return false;
+        std::vector<uint8_t> wire(JINX_HDLC_ENCODED_MAX(data.size()));
+        const size_t length = RnsHdlc_encode(data.data(), data.size(), wire.data(), wire.size());
+        size_t sent = 0U;
+        while (sent < length) {
+            const int written = ::send(socket_, wire.data() + sent, length - sent, 0);
+            if (written > 0) {
+                sent += static_cast<size_t>(written);
+                continue;
+            }
+            if (written < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
+                fd_set writable;
+                FD_ZERO(&writable);
+                FD_SET(socket_, &writable);
+                struct timeval wait = {0, 250 * 1000};
+                if (select(socket_ + 1, nullptr, &writable, nullptr, &wait) > 0)
+                    continue;
+            }
+            closeSocket();
+            return false;
+        }
+        InterfaceImpl::handle_outgoing(data);
+        return true;
+    }
+
+  private:
+    enum class State { Idle, Connecting, Connected };
+    static constexpr uint32_t kRetryMinMs = 2000U;
+    static constexpr uint32_t kRetryMaxMs = 60000U;
+    static constexpr uint32_t kConnectTimeoutMs = 10000U;
+
+    void closeSocket()
+    {
+        if (socket_ >= 0) {
+            ::close(socket_);
+            socket_ = -1;
+        }
+        state_ = State::Idle;
+        _online = false;
+        RnsHdlc_decoder_init(&decoder_, decodeBuffer_, sizeof(decodeBuffer_));
+    }
+
+    void beginConnect()
+    {
+        struct addrinfo hints = {};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo *result = nullptr;
+        char service[8];
+        snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port_));
+        if (getaddrinfo(host_.c_str(), service, &hints, &result) != 0 || result == nullptr)
+            return;
+        const int fd = ::socket(result->ai_family, SOCK_STREAM, IPPROTO_IP);
+        if (fd < 0) {
+            freeaddrinfo(result);
+            return;
+        }
+        const int flags = fcntl(fd, F_GETFL, 0);
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        const int enabled = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled));
+        const int rc = ::connect(fd, result->ai_addr, result->ai_addrlen);
+        freeaddrinfo(result);
+        if (rc != 0 && errno != EINPROGRESS) {
+            ::close(fd);
+            return;
+        }
+        socket_ = fd;
+        state_ = State::Connecting;
+        connectStartedMs_ = jinx_rns_uptime_ms();
+    }
+
+    void finishConnect()
+    {
+        fd_set writable;
+        FD_ZERO(&writable);
+        FD_SET(socket_, &writable);
+        struct timeval zero = {0, 0};
+        if (select(socket_ + 1, nullptr, &writable, nullptr, &zero) > 0) {
+            int error = 0;
+            socklen_t length = sizeof(error);
+            getsockopt(socket_, SOL_SOCKET, SO_ERROR, &error, &length);
+            if (error == 0) {
+                state_ = State::Connected;
+                _online = true;
+                connects_++;
+                retryDelayMs_ = kRetryMinMs;
+                return;
+            }
+            closeSocket();
+        } else if (jinx_rns_uptime_ms() - connectStartedMs_ > kConnectTimeoutMs) {
+            closeSocket();
+        }
+    }
+
+    static void onFrame(const uint8_t *frame, size_t length, void *context)
+    {
+        auto *self = static_cast<TcpInterface *>(context);
+        /* Called from the C decoder, which an exception cannot unwind through: a frame Reticulum refuses
+         * (too long, too short) is dropped here. */
+        try {
+            self->handle_incoming(RNS::Bytes(frame, length));
+        } catch (const std::exception &) {
+        }
+    }
+
+    void readAvailable()
+    {
+        uint8_t chunk[256];
+        for (int budget = 0; budget < 8 && state_ == State::Connected; budget++) {
+            const int received = ::recv(socket_, chunk, sizeof(chunk), 0);
+            if (received > 0) {
+                RnsHdlc_decoder_feed(&decoder_, chunk, static_cast<size_t>(received), &TcpInterface::onFrame, this);
+                continue;
+            }
+            if (received == 0 || (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR))
+                closeSocket();
+            return;
+        }
+    }
+
+    /* Waits before the next connect, twice as long each time up to the maximum; a connect that succeeds
+     * starts again from the minimum. */
+    void scheduleRetry()
+    {
+        nextAttemptMs_ = jinx_rns_uptime_ms() + retryDelayMs_;
+        retryDelayMs_ = retryDelayMs_ * 2U > kRetryMaxMs ? kRetryMaxMs : retryDelayMs_ * 2U;
+    }
+
+    std::string host_;
+    uint16_t port_;
+    int socket_ = -1;
+    State state_ = State::Idle;
+    bool running_ = false;
+    uint32_t retryDelayMs_ = 0;
+    uint64_t nextAttemptMs_ = 0;
+    uint64_t connectStartedMs_ = 0;
+    uint32_t connects_ = 0;
+    RnsHdlc_decoder_t decoder_;
+    uint8_t decodeBuffer_[1200];
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// LoRa: the firmware's radio, framed the way an RNode frames the air, so a stock RNode is a peer
+// ---------------------------------------------------------------------------------------------------------
+
+class LoraInterface : public RNS::InterfaceImpl
+{
+  public:
+    explicit LoraInterface(const LoraProfile &profile) : RNS::InterfaceImpl("LoRaInterface")
+    {
+        radio_.frequency_hz = profile.frequencyHz;
+        radio_.bandwidth_hz = profile.bandwidthHz;
+        radio_.spreading_factor = profile.spreadingFactor;
+        radio_.coding_rate = profile.codingRate;
+        radio_.power_dbm = profile.powerDbm;
+        radio_.preamble = profile.preamble;
+        /* Low-data-rate optimize as an RNode sets it, not as the driver would by default. */
+        radio_.low_data_rate = jinx_rnode_low_data_rate(profile.spreadingFactor, profile.bandwidthHz);
+        _IN = true;
+        _OUT = true;
+        _HW_MTU = RNS::Type::Reticulum::MTU;
+        /* As the RNode interface reckons it: symbol rate times bits per symbol times the coding rate. */
+        if (profile.spreadingFactor >= 6U && profile.bandwidthHz > 0U && profile.codingRate > 4U) {
+            const double sf = profile.spreadingFactor;
+            const double symbolsPerSecond = (double)profile.bandwidthHz / ldexp(1.0, profile.spreadingFactor);
+            _bitrate = (uint32_t)(sf * symbolsPerSecond * 4.0 / (double)profile.codingRate);
+        }
+        jinx_rnode_assembler_init(&assembler_);
+    }
+
+    uint32_t sendErrors() const { return sendErrors_; }
+    uint32_t crcErrors() const { return crcErrors_; }
+    bool heard() const { return heard_; }
+    int16_t rssi() const { return lastRssi_; }
+    int8_t snr() const { return lastSnr_; }
+
+  protected:
+    bool start() override
+    {
+        running_ = true;
+        _online = jinx_radio_start(&radio_);
+        retryAtMs_ = jinx_rns_uptime_ms() + kRecoverIntervalMs;
+        return _online;
+    }
+
+    void stop() override
+    {
+        running_ = false;
+        _online = false;
+        jinx_radio_stop();
+    }
+
+    void loop() override
+    {
+        if (!running_)
+            return;
+        if (!_online) {
+            /* A radio that is gone is not asked on every pass. */
+            const uint64_t now = jinx_rns_uptime_ms();
+            if (now < retryAtMs_)
+                return;
+            retryAtMs_ = now + kRecoverIntervalMs;
+            _online = jinx_radio_start(&radio_);
+            if (!_online)
+                return;
+        }
+        for (int budget = 0; budget < 4; budget++) {
+            uint8_t frame[JINX_RNODE_FRAME_MAX];
+            int16_t rssi = 0;
+            int8_t snr = 0;
+            const int got = jinx_radio_receive(frame, sizeof(frame), &rssi, &snr);
+            if (got == 0)
+                return;
+            if (got == -1) {
+                crcErrors_++;
+                continue;
+            }
+            if (got < 0) {
+                _online = false;
+                return;
+            }
+            heard_ = true;
+            lastRssi_ = rssi;
+            lastSnr_ = snr;
+            const size_t length = jinx_rnode_assembler_feed(&assembler_, frame, (size_t)got, packet_, sizeof(packet_));
+            if (length > 0U)
+                handle_incoming(RNS::Bytes(packet_, length));
+        }
+    }
+
+    bool send_outgoing(const RNS::Bytes &data) override
+    {
+        if (!_online)
+            return false;
+        uint8_t sequence = 0;
+        jinx_rns_random(&sequence, 1);
+        jinx_rnode_frame_t frames[2];
+        const size_t count = jinx_rnode_frame_pack(data.data(), data.size(), sequence & 0x0FU, frames);
+        if (count == 0U) {
+            sendErrors_++;
+            return false;
+        }
+        for (size_t index = 0U; index < count; index++) {
+            const uint32_t timeout = std::max<uint32_t>(1500U, airtimeMs(frames[index].len) * 2U + 500U);
+            if (!jinx_radio_send(frames[index].data, frames[index].len, timeout)) {
+                sendErrors_++;
+                return false;
+            }
+        }
+        InterfaceImpl::handle_outgoing(data);
+        return true;
+    }
+
+  private:
+    static constexpr uint64_t kRecoverIntervalMs = 5000;
+
+    uint32_t airtimeMs(size_t length) const
+    {
+        if (radio_.bandwidth_hz == 0U || radio_.spreading_factor < 6U)
+            return 1U;
+        const int sf = radio_.spreading_factor;
+        const double symbolMs = ldexp(1000.0, sf) / (double)radio_.bandwidth_hz;
+        const int lowDataRate = radio_.low_data_rate ? 1 : 0;
+        const int numerator = 8 * (int)length - 4 * sf + 28 + 16;
+        const int denominator = 4 * (sf - 2 * lowDataRate);
+        const int coding = std::max(1, (int)radio_.coding_rate - 4);
+        double payloadSymbols = 8.0;
+        if (numerator > 0 && denominator > 0)
+            payloadSymbols += ceil((double)numerator / (double)denominator) * (double)(coding + 4);
+        const double preamble = ((double)radio_.preamble + 4.25) * symbolMs;
+        return (uint32_t)ceil(preamble + payloadSymbols * symbolMs);
+    }
+
+    jinx_radio_config_t radio_ = {};
+    jinx_rnode_assembler_t assembler_;
+    uint8_t packet_[JINX_RNODE_MTU];
+    uint32_t sendErrors_ = 0;
+    uint32_t crcErrors_ = 0;
+    bool running_ = false;
+    uint64_t retryAtMs_ = 0;
+    bool heard_ = false;
+    int16_t lastRssi_ = 0;
+    int8_t lastSnr_ = 0;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------------------------------------
+
+RNS::Reticulum reticulum({RNS::Type::NONE});
+RNS::Identity identity({RNS::Type::NONE});
+RNS::Destination inbound({RNS::Type::NONE});
+RNS::Interface tcpInterface({RNS::Type::NONE});
+TcpInterface *tcpImpl = nullptr;
+RNS::Interface loraInterface({RNS::Type::NONE});
+LoraInterface *loraImpl = nullptr;
+RNS::HAnnounceHandler announceHandler;
+
+struct Outgoing {
+    uint32_t id;
+    RNS::Bytes destination;
+    std::string text;
+    uint64_t timestampMs;
+};
+
+struct Pending {
+    bool active = false;
+    uint32_t id = 0;
+    uint8_t attempts = 0;
+    /* On the link and not yet answered. */
+    bool sending = false;
+    /* The link did not carry it. A link that fails a message is taken for dead, so the next attempt opens
+     * another and counts as a try. */
+    bool linkFailed = false;
+    /* The tries for a link ran out and it is going as a single packet. */
+    bool opportunistic = false;
+    /* The caller has been told that it left this device at least once. */
+    bool reportedSent = false;
+    uint64_t nextAttemptMs = 0;
+    /* When the last single packet went out; zero if none has. Its proof can still come until the receipt
+     * times out. */
+    uint64_t lastPacketMs = 0;
+    uint64_t timestampMs = 0;
+    RNS::Bytes destination;
+    std::string text;
+};
+
+std::deque<Outgoing> queue;
+Pending pending;
+/* The one link this sends on, and whose it is. Kept after a message so the next to the same peer does not
+ * pay for another. */
+RNS::Link direct({RNS::Type::NONE});
+RNS::Bytes directPeer;
+RNS::Bytes sendingResource;
+
+RNS::Link inboundLinks[kInboundLinksMax] = {{RNS::Type::NONE}, {RNS::Type::NONE}, {RNS::Type::NONE},
+                                            {RNS::Type::NONE}, {RNS::Type::NONE}, {RNS::Type::NONE}};
+RNS::Resource incomingResources[kIncomingResourcesMax] = {{RNS::Type::NONE}, {RNS::Type::NONE}};
+
+struct SenderPathAsk {
+    uint64_t sender;
+    uint64_t atMs;
+};
+SenderPathAsk senderPathAsks[kSenderPathMemory] = {};
+uint64_t senderPathLastMs = 0;
+/* Set by receiveMessage for the packet being handled, read by provePacket right after: Reticulum hands a
+ * packet to the receive callback and then asks whether to prove it. */
+bool withholdProof = false;
+char inboundText[TEXT_MAX + 1];
+
+bool anyInterfaceOnline()
+{
+    return (tcpInterface && tcpInterface.online()) || (loraInterface && loraInterface.online());
+}
+
+void requestSenderPath(const RNS::Bytes &sender)
+{
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (senderPathLastMs != 0 && now - senderPathLastMs < kSenderPathGapMs)
+        return;
+    uint64_t key = 0U;
+    memcpy(&key, sender.data(), sender.size() < sizeof(key) ? sender.size() : sizeof(key));
+    SenderPathAsk *oldest = &senderPathAsks[0];
+    for (SenderPathAsk &ask : senderPathAsks) {
+        if (ask.sender == key && ask.atMs != 0 && now - ask.atMs < kSenderPathRepeatMs)
+            return;
+        if (ask.atMs < oldest->atMs)
+            oldest = &ask;
+    }
+    *oldest = SenderPathAsk{key, now};
+    senderPathLastMs = now;
+    RNS::Transport::request_path(sender);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Announces
+// ---------------------------------------------------------------------------------------------------------
+
+class DeliveryAnnounces final : public RNS::AnnounceHandler
+{
+  public:
+    DeliveryAnnounces() : RNS::AnnounceHandler("lxmf.delivery") {}
+    void received_announce(const RNS::Bytes &destinationHash, const RNS::Identity &, const RNS::Bytes &appData) override
+    {
+        if (destinationHash.size() != HASH_LEN || (inbound && inbound.hash() == destinationHash))
+            return;
+        char name[NAME_LIMIT + 1] = {};
+        if (!jinx_lxmf_parse_announce(appData.data(), appData.size(), name, sizeof(name)))
+            name[0] = '\0';
+        counters.announcesReceived++;
+        if (events.announce)
+            events.announce(destinationHash.data(), name, RNS::Transport::hops_to(destinationHash));
+    }
+};
+
+RNS::Bytes announceData()
+{
+    uint8_t appData[JINX_LXMF_ANNOUNCE_MAX];
+    const size_t length = jinx_lxmf_pack_announce(config.name[0] ? config.name : "JinxMesh", appData, sizeof(appData));
+    return length > 0U ? RNS::Bytes(appData, length) : RNS::Bytes();
+}
+
+void announceNow()
+{
+    const RNS::Bytes appData = announceData();
+    if (appData.empty() || !inbound)
+        return;
+    /* Path responses carry the default; keep it the latest name. */
+    inbound.set_default_app_data(appData);
+    inbound.announce(appData);
+    counters.announcesSent++;
+    lastAnnounceMs = jinx_rns_uptime_ms();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Receiving
+// ---------------------------------------------------------------------------------------------------------
+
+/* A sender's timestamp in milliseconds; one that isn't a time from 1970 to 2200 (NaN, negative, absurd)
+ * reads as none. */
+uint64_t senderTimestampMs(double seconds)
+{
+    if (!(seconds >= 0.0 && seconds < 7258118400.0))
+        return 0U;
+    return static_cast<uint64_t>(seconds * 1000.0);
+}
+
+/* A message from its sender hash on: the recipient hash is implied. */
+void receiveMessage(const RNS::Bytes &data)
+{
+    if (data.size() <= kOverhead || data.size() > kMessageMax) {
+        counters.rejected++;
+        return;
+    }
+    const RNS::Bytes sourceHash = data.mid(0U, JINX_LXMF_HASH_LEN);
+    const RNS::Bytes signature = data.mid(JINX_LXMF_HASH_LEN, JINX_LXMF_SIGNATURE_LEN);
+    const uint8_t *payloadBytes = data.data() + kOverhead;
+    const size_t payloadLen = data.size() - kOverhead;
+    jinx_lxmf_payload_t payload = {};
+    if (!jinx_lxmf_unpack_payload(payloadBytes, payloadLen, &payload)) {
+        counters.rejected++;
+        logf(1, "LXMF: dropped a malformed message");
+        return;
+    }
+    RNS::Identity source = RNS::Identity::recall(sourceHash);
+    if (!source) {
+        /* Its signature can't be checked yet. Leave it unproven so the sender tries again, and ask for the
+         * path that brings back the sender's announce, so the next try can be verified. */
+        withholdProof = true;
+        requestSenderPath(sourceHash);
+        counters.rejected++;
+        logf(1, "LXMF: held back a message from an unannounced sender; asked for its path");
+        return;
+    }
+    /* The signature covers the payload without any stamp, which differs from the payload as sent only in
+     * its first byte. */
+    RNS::Bytes signedPayload;
+    uint8_t *signedBytes = signedPayload.writable(payload.signed_len);
+    if (signedBytes == nullptr ||
+        jinx_lxmf_signed_payload(payloadBytes, &payload, signedBytes, payload.signed_len) == 0U) {
+        counters.rejected++;
+        return;
+    }
+    RNS::Bytes hashedPart(inbound.hash());
+    hashedPart.append(sourceHash);
+    hashedPart.append(signedPayload);
+    RNS::Bytes signedPart(hashedPart);
+    signedPart.append(RNS::Identity::full_hash(hashedPart));
+    if (!source.validate(signature, signedPart)) {
+        counters.rejected++;
+        logf(1, "LXMF: dropped a message with an invalid signature");
+        return;
+    }
+    size_t used = 0U;
+    if (payload.title[0] != '\0')
+        used = (size_t)snprintf(inboundText, sizeof(inboundText), "%s\n", payload.title);
+    bool truncated = payload.truncated;
+    jinx_lxmf_copy_text(payload.content, payload.content_len, &inboundText[used], sizeof(inboundText) - used, &truncated);
+    if (inboundText[0] == '\0')
+        strcpy(inboundText, "(no text)"); // fields only: an attachment, say
+    counters.received++;
+    if (events.message)
+        events.message(sourceHash.data(), inboundText, truncated, senderTimestampMs(payload.timestamp_s));
+}
+
+/* Proves every message except one held back by receiveMessage. */
+bool provePacket(const RNS::Packet &)
+{
+    const bool prove = !withholdProof;
+    withholdProof = false;
+    return prove;
+}
+
+/* An opportunistic packet leaves the recipient hash out, since it is the destination the packet was
+ * addressed to. */
+void receivePacket(const RNS::Bytes &data, const RNS::Packet &)
+{
+    receiveMessage(data);
+}
+
+/* Over a link the whole message arrives, recipient hash first. This is how an LXMF client sends by default. */
+void receiveWhole(const RNS::Bytes &data)
+{
+    if (data.size() <= JINX_LXMF_HASH_LEN || !inbound || data.mid(0U, JINX_LXMF_HASH_LEN) != inbound.hash())
+        return;
+    receiveMessage(data.mid(JINX_LXMF_HASH_LEN));
+}
+
+void receiveOverLink(const RNS::Bytes &data, const RNS::Packet &)
+{
+    receiveWhole(data);
+}
+
+/*
+ * A message larger than one link packet comes as a resource, advertised first. One past the limit is told
+ * so, which is what stops its sender trying again.
+ */
+void resourceAdvertised(const RNS::ResourceAdvertisement &advertisement)
+{
+    if (advertisement.get_data_size() <= kMessageMax)
+        return;
+    counters.rejected++;
+    logf(1, "LXMF: refused a %u byte message", (unsigned)advertisement.get_data_size());
+    try {
+        RNS::Packet reject(advertisement.get_link(), advertisement.get_hash());
+        reject.context(RNS::Type::Packet::RESOURCE_RCL);
+        reject.send();
+    } catch (const std::exception &failure) {
+        logf(1, "LXMF: refusal not sent: %s", failure.what());
+    }
+}
+
+bool resourceInProgress(const RNS::Resource &resource)
+{
+    if (!resource)
+        return false;
+    const auto status = resource.status();
+    return status >= RNS::Type::Resource::QUEUED && status <= RNS::Type::Resource::ASSEMBLING;
+}
+
+void resourceStarted(const RNS::Resource &resource)
+{
+    if (resource.total_size() > kMessageMax) {
+        RNS::Resource(resource).cancel();
+        return;
+    }
+    for (RNS::Resource &slot : incomingResources) {
+        if (!resourceInProgress(slot)) {
+            slot = resource;
+            return;
+        }
+    }
+    logf(1, "LXMF: refused a transfer: %u already in progress", (unsigned)kIncomingResourcesMax);
+    RNS::Resource(resource).cancel();
+}
+
+void resourceConcluded(const RNS::Resource &resource)
+{
+    if (resource.status() != RNS::Type::Resource::COMPLETE)
+        return;
+    receiveWhole(resource.data());
+    /* A resource is proven by the transfer itself: a held-back one must not carry over to the next packet. */
+    withholdProof = false;
+}
+
+void linkEstablished(RNS::Link &link)
+{
+    RNS::Link *freeSlot = nullptr;
+    for (RNS::Link &slot : inboundLinks) {
+        if (!slot || slot.status() == RNS::Type::Link::CLOSED) {
+            freeSlot = &slot;
+            break;
+        }
+    }
+    if (freeSlot == nullptr) {
+        logf(1, "LXMF: closed an inbound link: %u already open", (unsigned)kInboundLinksMax);
+        link.teardown();
+        return;
+    }
+    *freeSlot = link;
+    link.set_packet_callback(receiveOverLink);
+    link.set_resource_strategy(RNS::Type::Link::ACCEPT_APP);
+    link.set_resource_callback(resourceAdvertised);
+    link.set_resource_started_callback(resourceStarted);
+    link.set_resource_concluded_callback(resourceConcluded);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------------------------------------
+
+void conclude(uint32_t id, Delivery state, const char *reason)
+{
+    if (!pending.active || pending.id != id)
+        return;
+    pending.active = false;
+    if (state == DELIVERED)
+        counters.delivered++;
+    else
+        counters.failed++;
+    if (events.delivery)
+        events.delivery(id, state, reason);
+}
+
+void reportSent()
+{
+    counters.sent++;
+    if (!pending.reportedSent) {
+        pending.reportedSent = true;
+        if (events.delivery)
+            events.delivery(pending.id, SENT, nullptr);
+    }
+}
+
+/*
+ * The message as its sender signs it: sender hash, signature, payload. An opportunistic packet carries
+ * exactly this, and a link carries it with the recipient hash in front. Built from the time the message was
+ * queued, so that every attempt is the same message to whoever receives two of them.
+ */
+bool buildMessage(RNS::Bytes &message)
+{
+    const size_t room = pending.text.size() + 32U;
+    RNS::Bytes payload;
+    uint8_t *packed = payload.writable(room);
+    if (packed == nullptr)
+        return false;
+    const size_t payloadLen =
+        jinx_lxmf_pack_payload((double)pending.timestampMs / 1000.0, "", pending.text.c_str(), packed, room);
+    if (payloadLen == 0U)
+        return false;
+    payload.resize(payloadLen);
+    RNS::Bytes hashedPart(pending.destination);
+    hashedPart.append(inbound.hash());
+    hashedPart.append(payload);
+    RNS::Bytes signedPart(hashedPart);
+    signedPart.append(RNS::Identity::full_hash(hashedPart));
+    message = inbound.hash();
+    message.append(inbound.identity().sign(signedPart));
+    message.append(payload);
+    return true;
+}
+
+RNS::Destination deliveryDestination(const RNS::Identity &peer)
+{
+    return RNS::Destination(peer, RNS::Type::Destination::OUT, RNS::Type::Destination::SINGLE, kAppName, kAspect);
+}
+
+/*
+ * Returns false when this attempt could not be made. That is not a failure: the peer's identity arrives with
+ * its announce and its path arrives with a path request, so an attempt that finds neither is simply early.
+ * Only the attempt count ends a message.
+ */
+bool transmit()
+{
+    RNS::Identity peer = RNS::Identity::recall(pending.destination);
+    if (!peer) {
+        RNS::Transport::request_path(pending.destination);
+        return false;
+    }
+    RNS::Bytes wire;
+    if (!buildMessage(wire)) {
+        conclude(pending.id, FAILED, "could not be packed");
+        return false;
+    }
+    RNS::Destination out = deliveryDestination(peer);
+    const uint32_t id = pending.id;
+    RNS::Packet packet(out, wire);
+    RNS::PacketReceipt receipt = packet.receipt_send();
+    if (!receipt)
+        return false; // no interface would take it; there may be one by the next try
+    reportSent();
+    receipt.set_timeout(kProofTimeoutSeconds);
+    receipt.set_delivery_handler([id](const RNS::PacketReceipt &) { conclude(id, DELIVERED, nullptr); });
+    /* No timeout handler: an opportunistic packet that draws no proof is not finished, it is unanswered,
+     * and the next attempt is the answer. */
+    return true;
+}
+
+/* One step of the outbound job without a link: try, then ask for a path, then distrust the path you have,
+ * then give up. */
+void processOpportunistic()
+{
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (pending.attempts > kMaxDeliveryAttempts) {
+        /* Out of tries, but the last packet may still be proven. */
+        if (pending.lastPacketMs == 0 || now > pending.lastPacketMs + (uint64_t)kProofTimeoutSeconds * 1000ULL)
+            conclude(pending.id, FAILED, "no answer");
+        return;
+    }
+    const bool hasPath = RNS::Transport::has_path(pending.destination);
+    if (pending.attempts >= kMaxPathlessTries && !hasPath) {
+        pending.attempts++;
+        RNS::Transport::request_path(pending.destination);
+        pending.nextAttemptMs = now + kPathRequestWaitMs;
+        return;
+    }
+    if (pending.attempts == kMaxPathlessTries + 1U && hasPath) {
+        /* Delivery keeps failing with a path in hand, so the path is the thing to doubt. */
+        pending.attempts++;
+        (void)RNS::Transport::expire_path(pending.destination);
+        RNS::Transport::request_path(pending.destination);
+        pending.nextAttemptMs = now + kPathRequestWaitMs;
+        return;
+    }
+    if (now > pending.nextAttemptMs) {
+        pending.attempts++;
+        pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
+        if (transmit())
+            pending.lastPacketMs = now;
+    }
+}
+
+void dropLink()
+{
+    if (direct) {
+        try {
+            direct.teardown();
+        } catch (const std::exception &failure) {
+            logf(1, "LXMF: link not closed: %s", failure.what());
+        }
+    }
+    direct = RNS::Link({RNS::Type::NONE});
+    directPeer = RNS::Bytes();
+    sendingResource = RNS::Bytes();
+}
+
+/* The outbound job waits out its interval; a link that has come up is what it was waiting for. */
+void linkReady(RNS::Link &link)
+{
+    if (direct && direct.hash() == link.hash()) {
+        logf(2, "LXMF: link up");
+        lastProcessMs = 0;
+        /* The wait set when the link was asked for is for a link that does not come up; this one did. */
+        if (pending.active && !pending.sending)
+            pending.nextAttemptMs = 0;
+    }
+}
+
+/* How a message sent as a resource ended. */
+void resourceSent(const RNS::Resource &resource)
+{
+    if (!pending.active || !pending.sending || sendingResource != resource.hash())
+        return;
+    sendingResource = RNS::Bytes();
+    if (resource.status() == RNS::Type::Resource::COMPLETE) {
+        conclude(pending.id, DELIVERED, nullptr);
+        return;
+    }
+    pending.sending = false;
+    pending.linkFailed = true;
+    pending.nextAttemptMs = jinx_rns_uptime_ms() + kDeliveryRetryWaitMs;
+}
+
+/* The link would not take the message: count it as a failed try, so the next one opens a new link after the
+ * usual wait. */
+void linkSendFailed()
+{
+    pending.linkFailed = true;
+    pending.nextAttemptMs = jinx_rns_uptime_ms() + kDeliveryRetryWaitMs;
+}
+
+/* Sends the message on the link that is up: in one packet if it fits, as a resource if it does not. */
+void sendOverLink()
+{
+    RNS::Bytes message;
+    if (!buildMessage(message)) {
+        conclude(pending.id, FAILED, "could not be packed");
+        return;
+    }
+    RNS::Bytes wire(pending.destination);
+    wire.append(message);
+    const uint32_t id = pending.id;
+    if (wire.size() <= JINX_LXMF_LINK_PACKET_MAX) {
+        RNS::Packet packet(direct, wire);
+        RNS::PacketReceipt receipt = packet.receipt_send();
+        if (!receipt) {
+            linkSendFailed();
+            return;
+        }
+        receipt.set_timeout(kProofTimeoutSeconds);
+        receipt.set_delivery_handler([id](const RNS::PacketReceipt &) { conclude(id, DELIVERED, nullptr); });
+        receipt.set_timeout_handler([id](const RNS::PacketReceipt &) {
+            if (pending.active && pending.id == id) {
+                pending.sending = false;
+                pending.linkFailed = true;
+            }
+        });
+    } else {
+        RNS::Resource resource(wire, direct, true, false, resourceSent);
+        if (!resource) {
+            linkSendFailed();
+            return;
+        }
+        sendingResource = resource.hash();
+    }
+    reportSent();
+    pending.sending = true;
+}
+
+/*
+ * One step of the outbound job: use the link to the peer if there is one, open one if there is a path, ask
+ * for a path if there is not, and count the tries. A message that fits one packet is sent without a link
+ * once the tries for one run out, which is what reaches a peer that can hear a packet and not hold a link.
+ */
+void processOutbound()
+{
+    if (pending.opportunistic) {
+        processOpportunistic();
+        return;
+    }
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (direct && (pending.linkFailed || directPeer != pending.destination))
+        dropLink();
+    pending.linkFailed = false;
+    if (direct) {
+        switch (direct.status()) {
+        case RNS::Type::Link::ACTIVE:
+            if (!pending.sending && now > pending.nextAttemptMs)
+                sendOverLink();
+            return;
+        case RNS::Type::Link::CLOSED:
+            dropLink();
+            pending.sending = false;
+            pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
+            return;
+        default:
+            return; // still being established
+        }
+    }
+    if (now <= pending.nextAttemptMs)
+        return;
+    if (pending.attempts >= kMaxDeliveryAttempts) {
+        if (pending.text.size() + kOverhead + 16U <= JINX_LXMF_PACKET_MAX) {
+            logf(2, "LXMF: message 0x%08x: no link; sending it as single packets", (unsigned)pending.id);
+            pending.opportunistic = true;
+            pending.attempts = 0U;
+            pending.nextAttemptMs = 0;
+            processOpportunistic();
+        } else {
+            conclude(pending.id, FAILED, "no link");
+        }
+        return;
+    }
+    pending.attempts++;
+    pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
+    RNS::Identity peer = RNS::Identity::recall(pending.destination);
+    if (!peer || !RNS::Transport::has_path(pending.destination)) {
+        logf(2, "LXMF: message 0x%08x: asking for a path (%s)", (unsigned)pending.id, peer ? "none known" : "peer not heard yet");
+        RNS::Transport::request_path(pending.destination);
+        pending.nextAttemptMs = now + kPathRequestWaitMs;
+        return;
+    }
+    logf(2, "LXMF: message 0x%08x: opening a link, try %u", (unsigned)pending.id, (unsigned)pending.attempts);
+    direct = RNS::Link(deliveryDestination(peer), linkReady);
+    directPeer = pending.destination;
+}
+
+void startNext()
+{
+    if (queue.empty())
+        return;
+    Outgoing next = queue.front();
+    queue.pop_front();
+    pending = Pending();
+    pending.active = true;
+    pending.id = next.id;
+    pending.timestampMs = next.timestampMs;
+    pending.destination = next.destination;
+    pending.text = next.text;
+    processOutbound();
+}
+
+void tickMessages()
+{
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (lastProcessMs != 0 && now - lastProcessMs < kProcessingIntervalMs && !(queue.size() && !pending.active))
+        return;
+    lastProcessMs = now ? now : 1;
+    try {
+        if (pending.active)
+            processOutbound();
+        if (!pending.active)
+            startNext();
+        if (!pending.active && direct &&
+            (direct.status() == RNS::Type::Link::CLOSED || direct.no_data_for() > kLinkIdleSeconds))
+            dropLink();
+    } catch (const std::exception &failure) {
+        logf(0, "LXMF: %s", failure.what());
+        counters.exceptions++;
+        if (pending.active) {
+            /* Often passing (no interface up yet): count it as a try, and let the tries run out as for any
+             * other failure. */
+            dropLink();
+            pending.sending = false;
+            pending.attempts++;
+            pending.nextAttemptMs = jinx_rns_uptime_ms() + kDeliveryRetryWaitMs;
+        }
+    }
+}
+
+/* Undoes start, completed or not. */
+void teardown()
+{
+    try {
+        dropLink();
+        if (tcpInterface) {
+            tcpInterface.stop();
+            RNS::Transport::deregister_interface(tcpInterface);
+        }
+        if (loraInterface) {
+            loraInterface.stop();
+            RNS::Transport::deregister_interface(loraInterface);
+        }
+        /* Transport keeps a destination until it is told otherwise, and refuses the same one twice. */
+        if (inbound)
+            RNS::Transport::deregister_destination(inbound);
+    } catch (const std::exception &failure) {
+        logf(0, "Reticulum: teardown failed: %s", failure.what());
+        counters.exceptions++;
+    }
+    tcpInterface.clear();
+    tcpImpl = nullptr;
+    loraInterface.clear();
+    loraImpl = nullptr;
+    inbound = RNS::Destination({RNS::Type::NONE});
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------------------
+// The surface
+// ---------------------------------------------------------------------------------------------------------
+
+bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uint8_t identityOut[IDENTITY_LEN],
+           bool *created)
+{
+    if (isRunning)
+        return false;
+    events = handlers;
+    config = wanted;
+    if (created)
+        *created = false;
+    try {
+        if (!instanceCreated) {
+            RNS::set_log_callback(logBridge);
+            RNS::loglevel(RNS::LOG_NOTICE);
+            mkdir(config.storage, 0775);
+            /* A handle to shared state: Reticulum keeps its own copy. */
+            microStore::FileSystem filesystem = microStore::Adapters::UniversalFileSystem(config.storage);
+            if (!filesystem.init()) {
+                logf(0, "Reticulum: cannot use %s", config.storage);
+                return false;
+            }
+            RNS::Utilities::OS::register_filesystem(filesystem);
+            RNS::Reticulum::storagepath("");
+            reticulum = RNS::Reticulum();
+            reticulum.transport_enabled(false); // a leaf: it does not forward other people's traffic
+            reticulum.probe_destination_enabled(false);
+            reticulum.start();
+            instanceCreated = true;
+        }
+        identity = RNS::Identity(false);
+        if (key == nullptr || !identity.load_private_key(RNS::Bytes(key, IDENTITY_LEN))) {
+            if (key != nullptr)
+                logf(0, "Reticulum: the stored identity is not usable; a new one is made");
+            identity = RNS::Identity();
+            if (created)
+                *created = true;
+        }
+        const RNS::Bytes privateKey = identity.get_private_key();
+        if (privateKey.size() != IDENTITY_LEN)
+            return false;
+        memcpy(identityOut, privateKey.data(), IDENTITY_LEN);
+
+        if (!announceHandler) {
+            announceHandler = std::make_shared<DeliveryAnnounces>();
+            RNS::Transport::register_announce_handler(announceHandler);
+        }
+        inbound = RNS::Destination(identity, RNS::Type::Destination::IN, RNS::Type::Destination::SINGLE, kAppName, kAspect);
+        inbound.set_packet_callback(receivePacket);
+        inbound.set_link_established_callback(linkEstablished);
+        inbound.set_proof_strategy(RNS::Type::Destination::PROVE_APP);
+        inbound.set_proof_requested_callback(provePacket);
+        inbound.set_default_app_data(announceData());
+
+        /* The radio first: it is the one that can refuse. A build or a board without one goes on without. */
+        if (config.lora) {
+            loraImpl = new LoraInterface(config.profile);
+            loraInterface = loraImpl;
+            loraInterface.mode(RNS::Type::Interface::MODE_FULL);
+            RNS::Transport::register_interface(loraInterface);
+            if (!loraInterface.start())
+                logf(1, "Reticulum: the LoRa radio did not start; it is tried again");
+        }
+        if (config.tcpHost[0] != '\0' && config.tcpPort != 0) {
+            tcpImpl = new TcpInterface(config.tcpHost, config.tcpPort);
+            tcpInterface = tcpImpl;
+            tcpInterface.mode(RNS::Type::Interface::MODE_FULL);
+            RNS::Transport::register_interface(tcpInterface);
+            tcpInterface.start();
+        }
+    } catch (const std::exception &failure) {
+        logf(0, "Reticulum: start failed: %s", failure.what());
+        counters.exceptions++;
+        teardown();
+        return false;
+    }
+    pending = Pending();
+    wasOnline = false;
+    announceRequested = false;
+    isRunning = true;
+    return true;
+}
+
+void stop()
+{
+    if (!isRunning)
+        return;
+    isRunning = false;
+    if (pending.active && events.delivery)
+        events.delivery(pending.id, FAILED, "stopped");
+    for (const Outgoing &waiting : queue) {
+        if (events.delivery)
+            events.delivery(waiting.id, FAILED, "stopped");
+    }
+    queue.clear();
+    pending = Pending();
+    persist();
+    teardown();
+}
+
+bool running()
+{
+    return isRunning;
+}
+
+void loop()
+{
+    if (!isRunning)
+        return;
+    try {
+        reticulum.loop();
+        /* An announce before an interface is up has nowhere to go. */
+        const bool online = anyInterfaceOnline();
+        if (online && !wasOnline)
+            announceRequested = true;
+        wasOnline = online;
+        if (online && config.announceSeconds != 0 &&
+            jinx_rns_uptime_ms() - lastAnnounceMs > (uint64_t)config.announceSeconds * 1000ULL)
+            announceRequested = true;
+        if (announceRequested && online) {
+            announceRequested = false;
+            announceNow();
+        }
+    } catch (const std::exception &failure) {
+        logf(0, "Reticulum: %s", failure.what());
+        counters.exceptions++;
+    }
+    tickMessages();
+}
+
+bool send(const uint8_t to[HASH_LEN], const char *text, uint32_t id)
+{
+    if (!isRunning || text == nullptr || queue.size() >= kQueueMax)
+        return false;
+    Outgoing out;
+    out.id = id;
+    out.destination = RNS::Bytes(to, HASH_LEN);
+    out.text = text;
+    out.timestampMs = jinx_rns_time_ms();
+    queue.push_back(out);
+    return true;
+}
+
+void announce()
+{
+    announceRequested = true;
+}
+
+void setName(const char *name)
+{
+    strncpy(config.name, name ? name : "", NAME_LIMIT);
+    config.name[NAME_LIMIT] = '\0';
+    if (isRunning)
+        announceRequested = true;
+}
+
+void status(Status &out)
+{
+    out = counters;
+    out.running = isRunning;
+    out.queued = (uint8_t)(queue.size() + (pending.active ? 1 : 0));
+    strncpy(out.tcpHost, config.tcpHost, sizeof(out.tcpHost) - 1);
+    out.tcpPort = config.tcpPort;
+    try {
+        if (inbound)
+            memcpy(out.address, inbound.hash().data(), HASH_LEN);
+        if (identity)
+            memcpy(out.identityHash, identity.hash().data(), HASH_LEN);
+        out.tcpOnline = tcpInterface && tcpInterface.online();
+        out.loraOnline = loraInterface && loraInterface.online();
+        if (tcpImpl)
+            out.tcpConnects = tcpImpl->connects();
+        if (loraImpl) {
+            out.loraHeard = loraImpl->heard();
+            out.loraRssi = loraImpl->rssi();
+            out.loraSnr = loraImpl->snr();
+            out.loraCrcErrors = loraImpl->crcErrors();
+            out.loraSendErrors = loraImpl->sendErrors();
+        }
+        out.paths = (uint32_t)RNS::Transport::new_path_table().size();
+    } catch (const std::exception &) {
+    }
+}
+
+bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops)
+{
+    if (!isRunning)
+        return false;
+    try {
+        const RNS::Bytes destination(hash, HASH_LEN);
+        if (!RNS::Transport::has_path(destination))
+            return false;
+        if (hops)
+            *hops = RNS::Transport::hops_to(destination);
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+void persist()
+{
+    if (!instanceCreated)
+        return;
+    try {
+        RNS::Transport::persist_data();
+    } catch (const std::exception &failure) {
+        logf(0, "Reticulum: not saved: %s", failure.what());
+        counters.exceptions++;
+    }
+}
+
+} // namespace jinxrns

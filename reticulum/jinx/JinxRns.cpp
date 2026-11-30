@@ -1,0 +1,824 @@
+/*
+ * JinxMesh on Reticulum: the firmware's side. See JinxRns.h for what is turned into what.
+ *
+ * This file sees the firmware's headers and none of Reticulum's; RnsCore.cpp is the other way round.
+ */
+
+#include "configuration.h"
+
+#include "FSCommon.h"
+#include "JinxRns.h"
+#include "RnsCore.h"
+#include "RnsPort.h"
+#include "SPILock.h"
+#include "concurrency/OSThread.h"
+#include "gps/RTC.h"
+#include "memGet.h"
+#include "mesh/HardwareRNG.h"
+#include "mesh/MeshModule.h"
+#include "mesh/MeshService.h"
+#include "mesh/NodeDB.h"
+#include "mesh/Router.h"
+#include "mesh/mesh-pb-constants.h"
+
+#include <string>
+#include <vector>
+
+#ifdef ARCH_PORTDUINO
+#include "PortduinoFS.h"
+#endif
+
+namespace
+{
+
+constexpr const char *kConfigFile = "/prefs/rns.cfg";
+constexpr const char *kIdentityFile = "/prefs/rns-identity";
+constexpr const char *kPeersFile = "/prefs/rns-peers";
+constexpr const char *kClockFile = "/prefs/rns-clock";
+constexpr uint32_t kPeersMagic = 0x3150524a; // "JRP1"
+constexpr size_t kPeersMax = 150;
+/* A known peer is told to the view again this often at most: announces repeat. */
+constexpr uint32_t kRetellSeconds = 10 * 60;
+constexpr uint32_t kPeersSaveMs = 5 * 60 * 1000;
+/* A new peer is stored sooner: until it is, a restart forgets whom its node number stands for. */
+constexpr uint32_t kNewPeerSaveMs = 5 * 1000;
+constexpr uint32_t kClockSaveMs = 30 * 60 * 1000;
+/* What of a long message goes into one of the view's messages. */
+constexpr size_t kChunk = 200;
+
+struct Peer {
+    uint8_t hash[jinxrns::HASH_LEN];
+    uint32_t num;
+    char name[jinxrns::NAME_LIMIT + 1];
+    uint32_t heard; // seconds since 1970, 0 when the time was not known
+    uint32_t told;  // uptime seconds when the view last got it; not stored
+};
+
+struct InFlight {
+    uint32_t id;
+    uint32_t to;
+};
+
+jinxrns::Config rnsConfig = {};
+std::string storagePath;
+std::vector<Peer> peers;
+std::vector<InFlight> inFlight;
+bool peersDirty = false;
+bool peersNew = false;
+uint32_t peersSavedMs = 0;
+uint32_t clockSavedMs = 0;
+uint64_t storedClockMs = 0;
+bool started = false;
+
+// ---------------------------------------------------------------------------------------------------------
+// Small files
+// ---------------------------------------------------------------------------------------------------------
+
+size_t readFile(const char *path, uint8_t *out, size_t capacity)
+{
+#ifdef FSCom
+    concurrency::LockGuard guard(spiLock);
+    auto file = FSCom.open(path, FILE_O_READ);
+    if (!file)
+        return 0;
+    const size_t got = file.read(out, capacity);
+    file.close();
+    return got;
+#else
+    return 0;
+#endif
+}
+
+bool writeFile(const char *path, const uint8_t *data, size_t length)
+{
+#ifdef FSCom
+    concurrency::LockGuard guard(spiLock);
+    FSCom.mkdir("/prefs");
+    std::string temporary = std::string(path) + ".tmp";
+    auto file = FSCom.open(temporary.c_str(), FILE_O_WRITE);
+    if (!file)
+        return false;
+    const size_t put = file.write(data, length);
+    file.flush();
+    file.close();
+    if (put != length) {
+        FSCom.remove(temporary.c_str());
+        return false;
+    }
+    FSCom.remove(path);
+    return FSCom.rename(temporary.c_str(), path);
+#else
+    return false;
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Settings: /prefs/rns.cfg, lines of key=value
+// ---------------------------------------------------------------------------------------------------------
+
+void defaults()
+{
+    rnsConfig = {};
+    strncpy(rnsConfig.name, owner.long_name, jinxrns::NAME_LIMIT);
+    rnsConfig.tcpPort = 4242;
+    rnsConfig.lora = true;
+    /* The profile SolarOS calls reticulum-us915, which the first M9 was proven on. */
+    rnsConfig.profile.frequencyHz = 915000000;
+    rnsConfig.profile.bandwidthHz = 125000;
+    rnsConfig.profile.spreadingFactor = 8;
+    rnsConfig.profile.codingRate = 5;
+    rnsConfig.profile.powerDbm = 14;
+    rnsConfig.profile.preamble = 18;
+    rnsConfig.announceSeconds = 30 * 60;
+}
+
+bool applySetting(const std::string &key, const std::string &value)
+{
+    const long number = strtol(value.c_str(), nullptr, 10);
+    if (key == "name") {
+        if (value.empty())
+            strncpy(rnsConfig.name, owner.long_name, jinxrns::NAME_LIMIT);
+        else
+            strncpy(rnsConfig.name, value.c_str(), jinxrns::NAME_LIMIT);
+        rnsConfig.name[jinxrns::NAME_LIMIT] = '\0';
+    } else if (key == "tcp_host") {
+        if (value.size() >= sizeof(rnsConfig.tcpHost))
+            return false;
+        strcpy(rnsConfig.tcpHost, value.c_str());
+    } else if (key == "tcp_port") {
+        if (number < 1 || number > 65535)
+            return false;
+        rnsConfig.tcpPort = (uint16_t)number;
+    } else if (key == "lora") {
+        rnsConfig.lora = number != 0;
+    } else if (key == "frequency_hz") {
+        if (number < 137000000 || number > 1020000000)
+            return false;
+        rnsConfig.profile.frequencyHz = (uint32_t)number;
+    } else if (key == "bandwidth_hz") {
+        if (number < 7800 || number > 500000)
+            return false;
+        rnsConfig.profile.bandwidthHz = (uint32_t)number;
+    } else if (key == "spreading_factor") {
+        if (number < 5 || number > 12)
+            return false;
+        rnsConfig.profile.spreadingFactor = (uint8_t)number;
+    } else if (key == "coding_rate") {
+        if (number < 5 || number > 8)
+            return false;
+        rnsConfig.profile.codingRate = (uint8_t)number;
+    } else if (key == "power_dbm") {
+        if (number < -9 || number > 22)
+            return false;
+        rnsConfig.profile.powerDbm = (int8_t)number;
+    } else if (key == "announce_s") {
+        if (number < 0 || (number > 0 && number < 60))
+            return false;
+        rnsConfig.announceSeconds = (uint32_t)number;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void loadSettings()
+{
+    defaults();
+    static uint8_t text[1024];
+    const size_t length = readFile(kConfigFile, text, sizeof(text) - 1);
+    text[length] = '\0';
+    char *line = (char *)text;
+    while (line && *line) {
+        char *end = strchr(line, '\n');
+        if (end)
+            *end = '\0';
+        char *equals = strchr(line, '=');
+        if (equals && line[0] != '#') {
+            std::string key(line, equals - line);
+            std::string value(equals + 1);
+            while (!value.empty() && (value.back() == '\r' || value.back() == ' '))
+                value.pop_back();
+            if (!applySetting(key, value))
+                LOG_WARN("Reticulum: setting not taken: %s", line);
+        }
+        line = end ? end + 1 : nullptr;
+    }
+}
+
+bool saveSettings()
+{
+    char text[512];
+    const bool ownName = strcmp(rnsConfig.name, owner.long_name) == 0;
+    const int length = snprintf(text, sizeof(text),
+                                "name=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
+                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\n",
+                                ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
+                                rnsConfig.lora ? 1 : 0, (unsigned)rnsConfig.profile.frequencyHz,
+                                (unsigned)rnsConfig.profile.bandwidthHz, (unsigned)rnsConfig.profile.spreadingFactor,
+                                (unsigned)rnsConfig.profile.codingRate, (int)rnsConfig.profile.powerDbm,
+                                (unsigned)rnsConfig.announceSeconds);
+    return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Peers: which node number stands for which LXMF address
+// ---------------------------------------------------------------------------------------------------------
+
+void hexOf(const uint8_t *bytes, size_t length, char *out)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < length; i++) {
+        out[2 * i] = digits[bytes[i] >> 4];
+        out[2 * i + 1] = digits[bytes[i] & 0x0f];
+    }
+    out[2 * length] = '\0';
+}
+
+Peer *peerByHash(const uint8_t *hash)
+{
+    for (Peer &peer : peers) {
+        if (memcmp(peer.hash, hash, jinxrns::HASH_LEN) == 0)
+            return &peer;
+    }
+    return nullptr;
+}
+
+Peer *peerByNum(uint32_t num)
+{
+    for (Peer &peer : peers) {
+        if (peer.num == num)
+            return &peer;
+    }
+    return nullptr;
+}
+
+bool numberFree(uint32_t num)
+{
+    return num >= 4 && num != NODENUM_BROADCAST && num != nodeDB->getNodeNum() && peerByNum(num) == nullptr;
+}
+
+/* Four bytes of the address, the first four unless they are taken: so the same peer has the same number on
+ * every JinxMesh device, as long as nothing collides. */
+uint32_t numberFor(const uint8_t *hash)
+{
+    for (size_t offset = 0; offset + 4 <= jinxrns::HASH_LEN; offset += 4) {
+        const uint32_t num = ((uint32_t)hash[offset] << 24) | ((uint32_t)hash[offset + 1] << 16) |
+                             ((uint32_t)hash[offset + 2] << 8) | hash[offset + 3];
+        if (numberFree(num))
+            return num;
+    }
+    for (;;) {
+        uint32_t num = 0;
+        HardwareRNG::fill((uint8_t *)&num, sizeof(num));
+        if (numberFree(num))
+            return num;
+    }
+}
+
+void loadPeers()
+{
+    peers.clear();
+#ifdef FSCom
+    concurrency::LockGuard guard(spiLock);
+    auto file = FSCom.open(kPeersFile, FILE_O_READ);
+    if (!file)
+        return;
+    uint32_t header[2] = {};
+    if (file.read((uint8_t *)header, sizeof(header)) == sizeof(header) && header[0] == kPeersMagic && header[1] <= kPeersMax) {
+        for (uint32_t i = 0; i < header[1]; i++) {
+            Peer peer = {};
+            if (file.read(peer.hash, sizeof(peer.hash)) != sizeof(peer.hash) ||
+                file.read((uint8_t *)&peer.num, 4) != 4 || file.read((uint8_t *)peer.name, sizeof(peer.name)) != sizeof(peer.name) ||
+                file.read((uint8_t *)&peer.heard, 4) != 4)
+                break;
+            peer.name[jinxrns::NAME_LIMIT] = '\0';
+            peers.push_back(peer);
+        }
+    }
+    file.close();
+#endif
+}
+
+void savePeers()
+{
+    std::vector<uint8_t> data;
+    data.reserve(8 + peers.size() * 57);
+    auto put = [&data](const void *bytes, size_t length) {
+        data.insert(data.end(), (const uint8_t *)bytes, (const uint8_t *)bytes + length);
+    };
+    const uint32_t header[2] = {kPeersMagic, (uint32_t)peers.size()};
+    put(header, sizeof(header));
+    for (const Peer &peer : peers) {
+        put(peer.hash, sizeof(peer.hash));
+        put(&peer.num, 4);
+        put(peer.name, sizeof(peer.name));
+        put(&peer.heard, 4);
+    }
+    if (writeFile(kPeersFile, data.data(), data.size()))
+        peersDirty = peersNew = false;
+    peersSavedMs = millis();
+}
+
+/* Room for one more: the one heard longest ago goes, unless it is a contact (a favorite in the node list). */
+void makeRoom()
+{
+    while (peers.size() >= kPeersMax) {
+        size_t oldest = peers.size();
+        for (size_t i = 0; i < peers.size(); i++) {
+            if (nodeDB->isFavorite(peers[i].num))
+                continue;
+            if (oldest == peers.size() || peers[i].heard < peers[oldest].heard)
+                oldest = i;
+        }
+        if (oldest == peers.size())
+            oldest = 0;
+        peers.erase(peers.begin() + oldest);
+    }
+}
+
+Peer *addPeer(const uint8_t *hash, const char *name)
+{
+    makeRoom();
+    Peer peer = {};
+    memcpy(peer.hash, hash, sizeof(peer.hash));
+    peer.num = numberFor(hash);
+    strncpy(peer.name, name ? name : "", jinxrns::NAME_LIMIT);
+    peers.push_back(peer);
+    peersDirty = true;
+    peersNew = true;
+    return &peers.back();
+}
+
+/* The view's short name: the first four letters and digits of the name. */
+void shortNameOf(const char *name, char out[5])
+{
+    size_t used = 0;
+    for (const char *c = name; *c && used < 4; c++) {
+        if (isalnum((unsigned char)*c))
+            out[used++] = *c;
+    }
+    out[used] = '\0';
+}
+
+void userOf(const Peer &peer, meshtastic_User &user)
+{
+    user = meshtastic_User_init_default;
+    snprintf(user.id, sizeof(user.id), "!%08x", (unsigned)peer.num);
+    if (peer.name[0]) {
+        strncpy(user.long_name, peer.name, sizeof(user.long_name) - 1);
+    } else {
+        /* Nameless: the start of its address, as Reticulum's own tools show one. */
+        char hex[33];
+        hexOf(peer.hash, jinxrns::HASH_LEN, hex);
+        snprintf(user.long_name, sizeof(user.long_name), "<%.8s>", hex);
+    }
+    shortNameOf(peer.name[0] ? peer.name : user.long_name, user.short_name);
+    user.hw_model = meshtastic_HardwareModel_PRIVATE_HW;
+    user.role = meshtastic_Config_DeviceConfig_Role_CLIENT;
+}
+
+uint32_t nowSeconds()
+{
+    return getValidTime(RTCQualityDevice);
+}
+
+/* Puts the peer into the node list and hands the view its node information, as an announce heard from it. */
+void tellPeer(Peer &peer, uint8_t hops)
+{
+    meshtastic_User user;
+    userOf(peer, user);
+    /* "Signed": a Reticulum announce is, and was checked before it got here. */
+    nodeDB->updateUser(peer.num, user, 0, true);
+
+    meshtastic_MeshPacket *p = packetPool.allocZeroed();
+    if (!p)
+        return;
+    p->from = peer.num;
+    p->to = NODENUM_BROADCAST;
+    p->id = generatePacketId();
+    p->hop_start = hops;
+    p->hop_limit = 0;
+    p->rx_time = nowSeconds();
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p->decoded.portnum = meshtastic_PortNum_NODEINFO_APP;
+    p->decoded.payload.size =
+        pb_encode_to_bytes(p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes), &meshtastic_User_msg, &user);
+    nodeDB->updateFrom(*p); // when it was last heard
+    service->sendToPhone(p); // takes it
+    peer.told = millis() / 1000 + 1;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// What Reticulum reports
+// ---------------------------------------------------------------------------------------------------------
+
+void onLog(int level, const char *text)
+{
+    switch (level) {
+    case 0:
+        LOG_ERROR("%s", text);
+        break;
+    case 1:
+        LOG_WARN("%s", text);
+        break;
+    case 2:
+        LOG_INFO("%s", text);
+        break;
+    default:
+        LOG_DEBUG("%s", text);
+        break;
+    }
+}
+
+void onAnnounce(const uint8_t hash[jinxrns::HASH_LEN], const char *name, uint8_t hops)
+{
+    Peer *peer = peerByHash(hash);
+    bool changed = false;
+    if (!peer) {
+        peer = addPeer(hash, name);
+        changed = true;
+        char hex[33];
+        hexOf(hash, jinxrns::HASH_LEN, hex);
+        LOG_INFO("Reticulum: new peer <%s> \"%s\" is node 0x%08x, %u hops", hex, name, (unsigned)peer->num, (unsigned)hops);
+    } else if (name[0] && strcmp(peer->name, name) != 0) {
+        strncpy(peer->name, name, jinxrns::NAME_LIMIT);
+        peer->name[jinxrns::NAME_LIMIT] = '\0';
+        changed = true;
+        peersDirty = true;
+    }
+    peer->heard = nowSeconds();
+    const uint32_t uptime = millis() / 1000 + 1;
+    if (changed || peer->told == 0 || uptime - peer->told > kRetellSeconds || !nodeDB->getMeshNode(peer->num))
+        tellPeer(*peer, hops);
+}
+
+/* Where to cut a text of UTF-8 so that no character is split: at most `limit` bytes. */
+size_t cutAt(const char *text, size_t length, size_t limit)
+{
+    if (length <= limit)
+        return length;
+    size_t cut = limit;
+    while (cut > 0 && ((unsigned char)text[cut] & 0xC0) == 0x80)
+        cut--;
+    /* Rather at a space, when there is one in the last quarter. */
+    for (size_t back = cut; back > limit - limit / 4; back--) {
+        if (text[back] == ' ' || text[back] == '\n')
+            return back + 1;
+    }
+    return cut ? cut : limit;
+}
+
+void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool truncated, uint64_t timestampMs)
+{
+    Peer *peer = peerByHash(from);
+    if (!peer)
+        peer = addPeer(from, "");
+    uint8_t hops = 0;
+    const bool hasPath = jinxrns::pathTo(from, &hops);
+    if (peer->told == 0 || !nodeDB->getMeshNode(peer->num))
+        tellPeer(*peer, hops);
+    peer->heard = nowSeconds();
+
+    std::string whole(text);
+    if (truncated)
+        whole += " [...]";
+    size_t offset = 0;
+    do {
+        const size_t take = cutAt(whole.c_str() + offset, whole.size() - offset, kChunk);
+        meshtastic_MeshPacket *p = packetPool.allocZeroed();
+        if (!p)
+            return;
+        p->from = peer->num;
+        p->to = nodeDB->getNodeNum();
+        p->id = generatePacketId();
+        p->channel = 0;
+        p->hop_start = hasPath ? hops : 0;
+        p->hop_limit = 0;
+        p->want_ack = false;
+        p->pki_encrypted = true; // end to end, to this device's key: what the view's lock stands for
+        p->rx_time = nowSeconds();
+        (void)timestampMs; // the view orders by arrival; the sender's clock is not trusted for that
+        p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+        p->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+        memcpy(p->decoded.payload.bytes, whole.c_str() + offset, take);
+        p->decoded.payload.size = (pb_size_t)take;
+        MeshModule::callModules(*p, RX_SRC_RADIO);
+        packetPool.release(p);
+        offset += take;
+    } while (offset < whole.size());
+}
+
+void routingToView(uint32_t from, uint32_t requestId, meshtastic_Routing_Error error)
+{
+    meshtastic_MeshPacket *p = packetPool.allocZeroed();
+    if (!p)
+        return;
+    p->from = from;
+    p->to = nodeDB->getNodeNum();
+    p->id = generatePacketId();
+    p->rx_time = nowSeconds();
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p->decoded.portnum = meshtastic_PortNum_ROUTING_APP;
+    p->decoded.request_id = requestId;
+    meshtastic_Routing routing = meshtastic_Routing_init_default;
+    routing.which_variant = meshtastic_Routing_error_reason_tag;
+    routing.error_reason = error;
+    p->decoded.payload.size =
+        pb_encode_to_bytes(p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes), &meshtastic_Routing_msg, &routing);
+    service->sendToPhone(p); // takes it
+}
+
+void onDelivery(uint32_t id, jinxrns::Delivery state, const char *reason)
+{
+    uint32_t to = 0;
+    for (size_t i = 0; i < inFlight.size(); i++) {
+        if (inFlight[i].id == id) {
+            to = inFlight[i].to;
+            if (state != jinxrns::SENT)
+                inFlight.erase(inFlight.begin() + i);
+            break;
+        }
+    }
+    switch (state) {
+    case jinxrns::SENT:
+        /* From this device itself: "it went out", as Meshtastic's first rebroadcast heard is. */
+        routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_NONE);
+        break;
+    case jinxrns::DELIVERED:
+        LOG_INFO("Reticulum: message 0x%08x delivered", (unsigned)id);
+        routingToView(to ? to : nodeDB->getNodeNum(), id, meshtastic_Routing_Error_NONE);
+        break;
+    case jinxrns::FAILED:
+        LOG_WARN("Reticulum: message 0x%08x failed: %s", (unsigned)id, reason ? reason : "");
+        routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_MAX_RETRANSMIT);
+        break;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The thread
+// ---------------------------------------------------------------------------------------------------------
+
+void saveClock()
+{
+    const uint32_t now = nowSeconds();
+    if (now) {
+        const uint64_t ms = (uint64_t)now * 1000ULL;
+        writeFile(kClockFile, (const uint8_t *)&ms, sizeof(ms));
+    }
+    clockSavedMs = millis();
+}
+
+bool startReticulum()
+{
+    loadSettings();
+    loadPeers();
+    uint64_t clock = 0;
+    if (readFile(kClockFile, (uint8_t *)&clock, sizeof(clock)) == sizeof(clock))
+        storedClockMs = clock;
+
+#if defined(ARCH_PORTDUINO)
+    storagePath = std::string(portduinoVFS->mountpoint()) + "/rns";
+#else
+    storagePath = "/littlefs/rns";
+#endif
+    rnsConfig.storage = storagePath.c_str();
+
+    uint8_t key[jinxrns::IDENTITY_LEN];
+    const bool have = readFile(kIdentityFile, key, sizeof(key)) == sizeof(key);
+    uint8_t inUse[jinxrns::IDENTITY_LEN];
+    bool created = false;
+    jinxrns::Events events = {onAnnounce, onMessage, onDelivery, onLog};
+    const bool ok = jinxrns::start(rnsConfig, events, have ? key : nullptr, inUse, &created);
+    if (ok && (created || !have)) {
+        if (!writeFile(kIdentityFile, inUse, sizeof(inUse)))
+            LOG_ERROR("Reticulum: the new identity could not be stored; the address will change at the next start");
+    }
+    memset(key, 0, sizeof(key));
+    memset(inUse, 0, sizeof(inUse));
+    if (!ok) {
+        LOG_ERROR("Reticulum: not started");
+        return false;
+    }
+    jinxrns::Status status = {};
+    jinxrns::status(status);
+    char address[33];
+    hexOf(status.address, jinxrns::HASH_LEN, address);
+    LOG_INFO("Reticulum: started as \"%s\", LXMF address <%s>, %u known peers, server %s:%u, LoRa %s", rnsConfig.name, address,
+             (unsigned)peers.size(), rnsConfig.tcpHost[0] ? rnsConfig.tcpHost : "-", (unsigned)rnsConfig.tcpPort,
+             rnsConfig.lora ? (status.loraOnline ? "on" : "not answering") : "off");
+    return true;
+}
+
+class RnsThread : public concurrency::OSThread
+{
+  public:
+    RnsThread() : concurrency::OSThread("Reticulum") {}
+
+  protected:
+    int32_t runOnce() override
+    {
+        if (!started) {
+            started = true;
+            if (!startReticulum())
+                return disable();
+            peersSavedMs = clockSavedMs = millis();
+        }
+        jinxrns::loop();
+        const uint32_t now = millis();
+        if (peersDirty && now - peersSavedMs > (peersNew ? kNewPeerSaveMs : kPeersSaveMs))
+            savePeers();
+        if (now - clockSavedMs > kClockSaveMs)
+            saveClock();
+        return 20;
+    }
+};
+
+RnsThread *rnsThread = nullptr;
+
+} // namespace
+
+void jinxRnsSetup()
+{
+    if (!rnsThread)
+        rnsThread = new RnsThread();
+}
+
+uint8_t jinxRnsQueueFree()
+{
+    jinxrns::Status status = {};
+    jinxrns::status(status);
+    return status.queued >= 8 ? 0 : (uint8_t)(8 - status.queued);
+}
+
+bool jinxRnsRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
+{
+    if (p->which_payload_variant != meshtastic_MeshPacket_decoded_tag)
+        return true;
+    const bool text = p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
+    if (!text || isBroadcast(p->to)) {
+        /* Positions, telemetry, node information, channel messages: Reticulum has no place for them. Whoever
+         * waits for an answer is told there will be none; the rest goes quietly. */
+        return !(fromUser && (text || p->want_ack));
+    }
+    Peer *peer = peerByNum(p->to);
+    if (!peer || !jinxrns::running())
+        return false;
+    char body[sizeof(p->decoded.payload.bytes) + 1];
+    memcpy(body, p->decoded.payload.bytes, p->decoded.payload.size);
+    body[p->decoded.payload.size] = '\0';
+    if (!jinxrns::send(peer->hash, body, p->id))
+        return false;
+    if (inFlight.size() >= 16)
+        inFlight.erase(inFlight.begin());
+    inFlight.push_back({p->id, p->to});
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// What the Reticulum sources ask of the firmware (RnsPort.h)
+// ---------------------------------------------------------------------------------------------------------
+
+extern "C" uint64_t jinx_rns_uptime_ms(void)
+{
+    static uint32_t low = 0, high = 0;
+    const uint32_t now = millis();
+    if (now < low)
+        high++;
+    low = now;
+    return ((uint64_t)high << 32) | now;
+}
+
+extern "C" uint64_t jinx_rns_time_ms(void)
+{
+    static int64_t offset = 0;
+    static bool synced = false;
+    static bool estimated = false;
+    const uint64_t up = jinx_rns_uptime_ms();
+    const uint32_t valid = getValidTime(RTCQualityDevice);
+    if (valid) {
+        const int64_t wanted = (int64_t)valid * 1000 - (int64_t)up;
+        /* Forward only, and not for the second's worth of jitter the firmware's clock has. */
+        if (!synced || wanted - offset > 2000) {
+            if (wanted > offset || !synced)
+                offset = wanted;
+            synced = true;
+        }
+    } else if (!synced && !estimated && storedClockMs) {
+        offset = (int64_t)storedClockMs;
+        estimated = true;
+    }
+    return up + (uint64_t)offset;
+}
+
+extern "C" bool jinx_rns_random(uint8_t *out, size_t length)
+{
+    return HardwareRNG::fill(out, length);
+}
+
+extern "C" size_t jinx_rns_heap_size(void)
+{
+    return memGet.getHeapSize();
+}
+
+extern "C" size_t jinx_rns_heap_free(void)
+{
+    return memGet.getFreeHeap();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// For the view
+// ---------------------------------------------------------------------------------------------------------
+
+extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
+{
+    if (!out)
+        return 0;
+    memset(out, 0, sizeof(*out));
+    jinxrns::Status status = {};
+    jinxrns::status(status);
+    out->running = status.running;
+    out->tcp_online = status.tcpOnline;
+    out->lora_online = status.loraOnline;
+    out->lora_heard = status.loraHeard;
+    if (status.running) {
+        hexOf(status.address, jinxrns::HASH_LEN, out->address);
+        hexOf(status.identityHash, jinxrns::HASH_LEN, out->identity);
+    }
+    strncpy(out->name, rnsConfig.name, sizeof(out->name) - 1);
+    strncpy(out->tcp_host, rnsConfig.tcpHost, sizeof(out->tcp_host) - 1);
+    out->tcp_port = rnsConfig.tcpPort;
+    out->frequency_hz = rnsConfig.profile.frequencyHz;
+    out->bandwidth_hz = rnsConfig.profile.bandwidthHz;
+    out->spreading_factor = rnsConfig.profile.spreadingFactor;
+    out->coding_rate = rnsConfig.profile.codingRate;
+    out->power_dbm = rnsConfig.profile.powerDbm;
+    out->paths = status.paths;
+    out->peers = (uint32_t)peers.size();
+    out->announces_sent = status.announcesSent;
+    out->announces_received = status.announcesReceived;
+    out->sent = status.sent;
+    out->delivered = status.delivered;
+    out->failed = status.failed;
+    out->received = status.received;
+    out->rejected = status.rejected;
+    out->lora_rssi = status.loraRssi;
+    out->lora_snr = status.loraSnr;
+    out->queued = status.queued;
+    return 1;
+}
+
+extern "C" int jinxmesh_rns_announce(void)
+{
+    if (!jinxrns::running())
+        return 0;
+    jinxrns::announce();
+    return 1;
+}
+
+extern "C" int jinxmesh_rns_peer_address(uint32_t node, char out[33])
+{
+    const Peer *peer = peerByNum(node);
+    if (!peer || !out)
+        return 0;
+    hexOf(peer->hash, jinxrns::HASH_LEN, out);
+    return 1;
+}
+
+extern "C" int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node)
+{
+    if (!address || !started)
+        return 0;
+    std::string hex(address);
+    if (hex.size() == 34 && hex.front() == '<' && hex.back() == '>')
+        hex = hex.substr(1, 32);
+    if (hex.size() != 32)
+        return 0;
+    uint8_t hash[jinxrns::HASH_LEN];
+    for (size_t i = 0; i < jinxrns::HASH_LEN; i++) {
+        if (!isxdigit((unsigned char)hex[2 * i]) || !isxdigit((unsigned char)hex[2 * i + 1]))
+            return 0;
+        hash[i] = (uint8_t)strtoul(hex.substr(2 * i, 2).c_str(), nullptr, 16);
+    }
+    Peer *peer = peerByHash(hash);
+    if (!peer)
+        peer = addPeer(hash, name);
+    else if (name && name[0] && !peer->name[0]) {
+        strncpy(peer->name, name, jinxrns::NAME_LIMIT);
+        peersDirty = true;
+    }
+    tellPeer(*peer, 0);
+    if (node)
+        *node = peer->num;
+    savePeers();
+    return 1;
+}
+
+extern "C" int jinxmesh_rns_set(const char *key, const char *value)
+{
+    if (!key || !value || !applySetting(key, value))
+        return 0;
+    if (strcmp(key, "name") == 0)
+        jinxrns::setName(rnsConfig.name);
+    return saveSettings() ? 1 : 0;
+}

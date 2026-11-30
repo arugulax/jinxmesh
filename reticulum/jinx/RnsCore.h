@@ -1,0 +1,99 @@
+#pragma once
+
+/*
+ * The Reticulum side of JinxMesh: one identity, one LXMF delivery destination, a TCP client and a LoRa
+ * radio as interfaces. Nothing here names a Reticulum or a Meshtastic type, so the firmware's bridge
+ * (JinxRns.cpp) and the Reticulum sources never meet in one compilation: both define LOG_ERROR and friends.
+ *
+ * Every call is made from the firmware's main loop; so are the events.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace jinxrns
+{
+
+constexpr size_t HASH_LEN = 16;
+constexpr size_t IDENTITY_LEN = 64;
+constexpr size_t NAME_LIMIT = 32;
+/// The longest text taken in; a longer message arrives cut, with `truncated` set.
+constexpr size_t TEXT_MAX = 2000;
+
+struct LoraProfile {
+    uint32_t frequencyHz;
+    uint32_t bandwidthHz;
+    uint8_t spreadingFactor;
+    uint8_t codingRate; // the denominator: 5 for 4/5
+    int8_t powerDbm;
+    uint16_t preamble;
+};
+
+struct Config {
+    /// A directory of the host file system (POSIX path) for paths and known destinations.
+    const char *storage;
+    char name[NAME_LIMIT + 1];
+    /// Empty: no TCP interface.
+    char tcpHost[64];
+    uint16_t tcpPort;
+    bool lora;
+    LoraProfile profile;
+    /// Seconds between announces; 0: only at start and on request.
+    uint32_t announceSeconds;
+};
+
+enum Delivery { SENT = 1, DELIVERED = 2, FAILED = 3 };
+
+struct Events {
+    /// An LXMF delivery destination was heard: someone who can be written to.
+    void (*announce)(const uint8_t hash[HASH_LEN], const char *name, uint8_t hops);
+    /// A message with a valid signature. The text is terminated and safe to show.
+    void (*message)(const uint8_t from[HASH_LEN], const char *text, bool truncated, uint64_t timestampMs);
+    /// What became of a message given to send(): id is the caller's.
+    void (*delivery)(uint32_t id, Delivery state, const char *reason);
+    /// level: 0 error, 1 warning, 2 info, 3 debug
+    void (*log)(int level, const char *text);
+};
+
+struct Status {
+    bool running;
+    bool tcpOnline;
+    bool loraOnline;
+    bool loraHeard;
+    uint8_t address[HASH_LEN]; // the LXMF delivery destination
+    uint8_t identityHash[HASH_LEN];
+    char tcpHost[64];
+    uint16_t tcpPort;
+    uint32_t paths;
+    uint32_t announcesSent, announcesReceived;
+    uint32_t sent, delivered, failed, received, rejected;
+    uint32_t loraRx, loraTx, loraCrcErrors, loraSendErrors;
+    int16_t loraRssi;
+    int8_t loraSnr;
+    uint32_t tcpConnects;
+    uint32_t exceptions;
+    uint8_t queued;
+};
+
+/**
+ * Starts Reticulum. identity is the 64-byte private key kept by the caller, or null to make one:
+ * either way the key in use is written to identityOut, and *created says whether it is new.
+ */
+bool start(const Config &config, const Events &events, const uint8_t *identity, uint8_t identityOut[IDENTITY_LEN],
+           bool *created);
+void stop();
+bool running();
+/// One pass: interfaces, Reticulum's jobs, the outbound message.
+void loop();
+/// Queues a text for an LXMF destination. False: the queue is full or nothing is running.
+bool send(const uint8_t to[HASH_LEN], const char *text, uint32_t id);
+/// Announces on the next pass.
+void announce();
+void setName(const char *name);
+void status(Status &out);
+/// Whether a path to the destination is known, and how many hops it has.
+bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops);
+/// Writes what is worth keeping across a restart (paths, known destinations).
+void persist();
+
+} // namespace jinxrns
