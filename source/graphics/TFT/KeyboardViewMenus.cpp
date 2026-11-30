@@ -665,7 +665,10 @@ void KeyboardView_320x240::openNodeMenu(uint32_t nodeNum)
         add("Arrow to last reported position", 11);
         add("Navigate to last reported position", 12);
     }
-    if (!own) {
+    if (!own && rnsBuild()) {
+        // a favorite is a contact here: kept when the list of those heard is thinned out
+        add(favorites.count(nodeNum) ? "Remove from contacts" : "Keep as a contact", 6);
+    } else if (!own) {
         add("Trace route", 4);
         add("Ping", 5);
         add(favorites.count(nodeNum) ? "Remove from favorites" : "Add to favorites", 6);
@@ -689,8 +692,15 @@ void KeyboardView_320x240::openNodeDetail(uint32_t nodeNum)
     char buf[80], ago[16], hops[16];
     std::vector<std::string> lines;
 
-    snprintf(buf, sizeof(buf), "!%08x · %s · %s", (unsigned)nodeNum, shortName(nodeNum).c_str(), roleText(node->user.role));
-    lines.push_back(buf);
+    const std::string address = rnsBuild() ? rnsAddressOf(nodeNum) : "";
+    if (!address.empty()) {
+        // the address others type to reach it, in two halves so that it fits the line
+        lines.push_back("LXMF " + address.substr(0, 16));
+        lines.push_back("     " + address.substr(16));
+    } else {
+        snprintf(buf, sizeof(buf), "!%08x · %s · %s", (unsigned)nodeNum, shortName(nodeNum).c_str(), roleText(node->user.role));
+        lines.push_back(buf);
+    }
     if (nodeNum == ownNode) {
         lines.push_back("This device");
     } else {

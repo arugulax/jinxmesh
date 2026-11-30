@@ -456,6 +456,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         break;
     }
     extraRows(of, rows);
+    rnsRows(of, rows);
     return rows;
 }
 
@@ -610,7 +611,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         settingFocus = settingTop = 0;
     };
 
-    if (extraSetting(row))
+    if (rnsSetting(row) || extraSetting(row))
         return;
     switch (row.id) {
     case Setting::PageWifi:
@@ -1006,7 +1007,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
 
 void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t target)
 {
-    if (applyMenuPick(what, value, target))
+    if (rnsPick(what, value) || applyMenuPick(what, value, target))
         return;
 
     char buf[64];
@@ -1341,7 +1342,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
     char buf[64];
     const std::string value = trimmed(text);
 
-    if (extraEdit(what, text, target))
+    if (rnsEdit(what, text) || extraEdit(what, text, target))
         return;
     switch (what) {
     case Setting::Slot: {

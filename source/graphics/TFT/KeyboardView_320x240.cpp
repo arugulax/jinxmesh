@@ -806,11 +806,15 @@ std::vector<uint32_t> KeyboardView_320x240::chatOrder(void) const
     const std::vector<uint32_t> top = pinnedChats();
     auto isPinned = [&top](uint32_t key) { return std::find(top.begin(), top.end(), key) != top.end(); };
     std::vector<uint32_t> order;
-    for (uint32_t i = 0; i < c_max_channels; i++) {
+    // Reticulum has no channels: nothing is shared by a key that everyone holds
+    const bool channelsListed = !rnsBuild();
+    for (uint32_t i = 0; i < c_max_channels && channelsListed; i++) {
         if (channelInfo[i].enabled && !isPinned(i))
             order.push_back(i);
     }
     for (const auto &[key, chat] : conversations) {
+        if (key < c_max_channels && !channelsListed)
+            continue;
         const bool listed = (key < c_max_channels && channelInfo[key].enabled) || isPinned(key);
         const bool open = inConversation && convKey == key;
         if (!listed && (open || !chat.messages.empty() || !chat.draft.empty()))
@@ -1080,6 +1084,18 @@ void KeyboardView_320x240::addOrUpdateNode(uint32_t nodeNum, uint8_t channel, ui
     }
     placeMarker(nodeNum); // the name on the marker may have changed
     dirty = true;
+}
+
+/**
+ * Node information heard while running (the list at the start comes through addOrUpdateNode): a node heard for
+ * the first time gets its names now, and a renamed one its new ones, instead of at the next start.
+ */
+void KeyboardView_320x240::updateNode(uint32_t nodeNum, uint8_t channel, const meshtastic_User &cfg)
+{
+    const NodeRecord *known = nodeStore.find(nodeNum);
+    // the controller does not know the channel here and says 0xff
+    const uint8_t heardChannel = channel < 8 ? channel : (known ? known->channel : 0);
+    addOrUpdateNode(nodeNum, heardChannel, now(), cfg);
 }
 
 void KeyboardView_320x240::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int32_t alt, uint32_t sats,

@@ -38,6 +38,7 @@ class KeyboardView_320x240 : public MeshtasticView
     void setDeviceMetaData(int hw_model, const char *version, bool has_bluetooth, bool has_wifi, bool has_eth,
                            bool can_shutdown) override;
     void addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t lastHeard, const meshtastic_User &cfg) override;
+    void updateNode(uint32_t nodeNum, uint8_t channel, const meshtastic_User &cfg) override;
     void updateNodeFlags(uint32_t nodeNum, bool favorite, bool ignored, bool muted) override;
     void updateRegionPresets(const meshtastic_LoRaRegionPresetMap &map) override;
     void notifyClient(const meshtastic_ClientNotification &notification) override;
@@ -88,7 +89,7 @@ class KeyboardView_320x240 : public MeshtasticView
 
     enum class Tab : uint8_t { Home, Chats, Nodes, Map, Apps, Settings, Count };
     enum class Menu : uint8_t { None, Pick, Edit, Info };
-    enum class Page : uint8_t { Root, Radio, Channels, Device, Display, Position, System, Notifications, Wifi };
+    enum class Page : uint8_t { Root, Radio, Channels, Device, Display, Position, System, Notifications, Wifi, Reticulum };
     // a screen on top of the Home tab
     enum class App : uint8_t { None, List, Arrange, Nearby, Pointer, Radio, Mecp, MecpNew, Town, Trip, Wardrive, Compass, Stopwatch, Timer, Navigate };
     // what a slot of Home can show; the order is that of the catalog in KeyboardViewApps.cpp
@@ -259,6 +260,22 @@ class KeyboardView_320x240 : public MeshtasticView
         CompassTurn,
         // Stopwatch and timer
         StopwatchMenu,
+        // Reticulum (the firmware built on Reticulum instead of the Meshtastic mesh)
+        PageReticulum,
+        RnsAddress,
+        RnsName,
+        RnsAnnounce,
+        RnsAddPeer,
+        RnsServer,
+        RnsPort,
+        RnsLora,
+        RnsFrequency,
+        RnsBandwidth,
+        RnsSpread,
+        RnsCoding,
+        RnsPower,
+        RnsInterval,
+        RnsStatus,
         TimerMenu,
         TimerLength,
     };
@@ -559,6 +576,14 @@ class KeyboardView_320x240 : public MeshtasticView
     bool extraPick(Setting what, uint32_t value, uint32_t target);
     bool extraEdit(Setting what, const std::string &text, uint32_t target);
     bool extraSetting(const SettingRow &row);
+    // Reticulum: KeyboardViewReticulum.cpp
+    static bool rnsBuild(void); // this firmware talks Reticulum and LXMF, not the Meshtastic mesh
+    bool rnsSetting(const SettingRow &row);
+    void rnsRows(Page of, std::vector<SettingRow> &rows) const;
+    bool rnsPick(Setting what, uint32_t value);
+    bool rnsEdit(Setting what, const std::string &text);
+    void rnsTile(TileView &view) const;
+    std::string rnsAddressOf(uint32_t nodeNum) const; // the LXMF address behind a node, empty when unknown
     void extraRows(Page of, std::vector<SettingRow> &rows) const;
 
     // messages

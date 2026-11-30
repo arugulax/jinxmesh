@@ -119,7 +119,7 @@ const lv_font_t *const font16 = &ui_font_montserrat_16;
 const lv_font_t *const font20 = &ui_font_montserrat_20;
 
 const char *const c_tabNames[] = {"Home", "Chats", "Nodes", "Map", "Apps", "Settings"};
-const char *const c_pageNames[] = {"Settings", "Radio", "Channels", "Device", "Display", "Position", "System", "Sounds", "Wi-Fi and files"};
+const char *const c_pageNames[] = {"Settings", "Radio", "Channels", "Device", "Display", "Position", "System", "Sounds", "Wi-Fi and files", "Reticulum"};
 
 const uint32_t c_timeouts[] = {0, 15, 30, 60, 120, 300, 900}; // screen off after, seconds; 0: never
 

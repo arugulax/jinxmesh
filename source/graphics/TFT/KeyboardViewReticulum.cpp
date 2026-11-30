@@ -1,0 +1,473 @@
+#if HAS_TFT && defined(USE_KEYBOARD_VIEW)
+
+#include "graphics/common/ViewController.h"
+#include "graphics/view/TFT/KeyboardViewKit.h"
+#include "graphics/view/TFT/KeyboardView_320x240.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+using namespace kbview;
+
+/**
+ * Reticulum: what the view shows and sets when the firmware under it talks Reticulum and LXMF instead of the
+ * Meshtastic mesh (JinxMesh for Reticulum). The firmware goes on speaking Meshtastic's messages to the view:
+ * an LXMF address that announced itself is a node, a message from it a direct message. So chats, the node
+ * list and the map need nothing new. What is different sits here:
+ *
+ *  - no channels (Reticulum has no key that everyone shares) and no region, preset or slot
+ *  - the own LXMF address, to give to others, as text and as a QR code
+ *  - the radio profile (the same numbers on every device of a network) and the Reticulum server on Wi-Fi
+ *  - contacts: a favorite node is one, and one can be added by its address before it was ever heard
+ *
+ * All of it comes from the firmware through the functions below, which are not there (null) in any other
+ * firmware; then none of this shows.
+ */
+
+extern "C" {
+
+// keep in step with reticulum/jinx/JinxRns.h of the firmware
+typedef struct {
+    uint8_t running;
+    uint8_t tcp_online;
+    uint8_t lora_online;
+    uint8_t lora_heard;
+    char address[33];
+    char identity[33];
+    char name[33];
+    char tcp_host[64];
+    uint16_t tcp_port;
+    uint32_t frequency_hz, bandwidth_hz;
+    uint8_t spreading_factor, coding_rate;
+    int8_t power_dbm;
+    uint32_t paths, peers;
+    uint32_t announces_sent, announces_received;
+    uint32_t sent, delivered, failed, received, rejected;
+    int16_t lora_rssi;
+    int8_t lora_snr;
+    uint8_t queued;
+    uint8_t lora_enabled; // wanted by the settings; lora_online says whether the radio answers
+    uint32_t announce_s;  // seconds between announces, 0: only at the start
+} jinxmesh_rns_status_t;
+
+int jinxmesh_rns_status(jinxmesh_rns_status_t *out) __attribute__((weak));
+int jinxmesh_rns_announce(void) __attribute__((weak));
+int jinxmesh_rns_peer_address(uint32_t node, char out[33]) __attribute__((weak));
+int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node) __attribute__((weak));
+int jinxmesh_rns_set(const char *key, const char *value) __attribute__((weak));
+}
+
+namespace
+{
+
+const uint32_t c_bandwidths[] = {62500, 125000, 250000, 500000};
+const int32_t c_powers[] = {2, 5, 8, 11, 14, 17, 20, 22};
+const uint32_t c_intervals[] = {0, 600, 1800, 3600, 6 * 3600, 24 * 3600}; // seconds between announces; 0: never by itself
+
+bool status(jinxmesh_rns_status_t &out)
+{
+    return jinxmesh_rns_status && jinxmesh_rns_status(&out) == 1;
+}
+
+/** An address in groups of four, as it is easier to read out and to compare. */
+std::string grouped(const char *address, size_t from, size_t count)
+{
+    std::string out;
+    for (size_t i = from; i < from + count && address[i]; i++) {
+        if (i > from && (i - from) % 4 == 0)
+            out += ' ';
+        out += address[i];
+    }
+    return out;
+}
+
+std::string megahertz(uint32_t hz)
+{
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%.3f MHz", hz / 1e6);
+    return buf;
+}
+
+std::string kilohertz(uint32_t hz)
+{
+    char buf[24];
+    if (hz % 1000)
+        snprintf(buf, sizeof(buf), "%.1f kHz", hz / 1e3);
+    else
+        snprintf(buf, sizeof(buf), "%u kHz", (unsigned)(hz / 1000));
+    return buf;
+}
+
+std::string intervalName(uint32_t seconds)
+{
+    if (seconds == 0)
+        return "Only at the start";
+    char buf[24];
+    if (seconds < 3600)
+        snprintf(buf, sizeof(buf), "Every %u min", (unsigned)(seconds / 60));
+    else
+        snprintf(buf, sizeof(buf), "Every %u h", (unsigned)(seconds / 3600));
+    return buf;
+}
+
+std::string linkText(const jinxmesh_rns_status_t &s)
+{
+    if (!s.running)
+        return "Not running";
+    if (s.lora_online && s.tcp_online)
+        return "LoRa + server";
+    if (s.lora_online)
+        return "LoRa";
+    if (s.tcp_online)
+        return "Server";
+    return "No link";
+}
+
+} // namespace
+
+bool KeyboardView_320x240::rnsBuild(void)
+{
+    return jinxmesh_rns_status != nullptr;
+}
+
+std::string KeyboardView_320x240::rnsAddressOf(uint32_t nodeNum) const
+{
+    char address[33] = {};
+    if (nodeNum == ownNode) {
+        jinxmesh_rns_status_t s;
+        return status(s) ? std::string(s.address) : std::string();
+    }
+    if (!jinxmesh_rns_peer_address || jinxmesh_rns_peer_address(nodeNum, address) != 1)
+        return "";
+    return address;
+}
+
+/**
+ * The Radio tile of Home: what carries the messages right now, and the profile or how many are in reach.
+ */
+void KeyboardView_320x240::rnsTile(TileView &view) const
+{
+    jinxmesh_rns_status_t s;
+    if (!status(s)) {
+        view.value = "--";
+        return;
+    }
+    char buf[40];
+    view.value = linkText(s);
+    if (s.lora_online)
+        snprintf(buf, sizeof(buf), "%.1f · SF%u", s.frequency_hz / 1e6, (unsigned)s.spreading_factor);
+    else if (s.tcp_online)
+        snprintf(buf, sizeof(buf), "%u paths", (unsigned)s.paths);
+    else
+        snprintf(buf, sizeof(buf), "OK: Reticulum");
+    view.sub = buf;
+}
+
+/**
+ * Rows of the settings: the Reticulum page, and its entry on the first page in place of Channels and Radio.
+ */
+void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
+{
+    jinxmesh_rns_status_t s;
+    if (!rnsBuild())
+        return;
+    const bool have = status(s);
+    char buf[64];
+    switch (of) {
+    case Page::Root: {
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [](const SettingRow &row) { return row.id == Setting::PageChannels || row.id == Setting::PageRadio; }),
+                   rows.end());
+        // before System, where Radio was: not under a slip of the OK key at the top of the list
+        auto system = std::find_if(rows.begin(), rows.end(), [](const SettingRow &row) { return row.id == Setting::PageSystem; });
+        rows.insert(system, SettingRow{Setting::PageReticulum, "Reticulum", have ? linkText(s) : "", 0, have && !s.running});
+        break;
+    }
+    case Page::Reticulum: {
+        if (!have)
+            break;
+        rows.push_back({Setting::RnsAddress, "My address", s.running ? grouped(s.address, 0, 8) + " ..." : "none", 0, !s.running});
+        rows.push_back({Setting::RnsName, "Name others see", s.name});
+        rows.push_back({Setting::RnsAnnounce, "Announce now", ""});
+        rows.push_back({Setting::RnsAddPeer, "Add a contact by address", ""});
+        snprintf(buf, sizeof(buf), "%s · %u heard", linkText(s).c_str(), (unsigned)s.peers);
+        rows.push_back({Setting::RnsStatus, "Status", buf});
+        rows.push_back({Setting::RnsInterval, "Announce by itself", intervalName(s.announce_s)});
+        rows.push_back({Setting::RnsLora, "LoRa radio", !s.lora_enabled ? "Off" : s.lora_online ? "On" : "Not answering", 0,
+                        s.lora_enabled && !s.lora_online});
+        rows.push_back({Setting::RnsFrequency, "Frequency", megahertz(s.frequency_hz)});
+        rows.push_back({Setting::RnsBandwidth, "Bandwidth", kilohertz(s.bandwidth_hz)});
+        snprintf(buf, sizeof(buf), "SF%u", (unsigned)s.spreading_factor);
+        rows.push_back({Setting::RnsSpread, "Spreading factor", buf});
+        snprintf(buf, sizeof(buf), "4/%u", (unsigned)s.coding_rate);
+        rows.push_back({Setting::RnsCoding, "Coding rate", buf});
+        snprintf(buf, sizeof(buf), "%d dBm", (int)s.power_dbm);
+        rows.push_back({Setting::RnsPower, "Transmit power", buf});
+        rows.push_back({Setting::RnsServer, "Server on Wi-Fi", s.tcp_host[0] ? s.tcp_host : "None"});
+        snprintf(buf, sizeof(buf), "%u", (unsigned)s.tcp_port);
+        rows.push_back({Setting::RnsPort, "Server port", buf});
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
+{
+    if (!rnsBuild())
+        return false;
+    jinxmesh_rns_status_t s;
+    const bool have = status(s);
+    char buf[64];
+    std::vector<std::string> items;
+    std::vector<uint32_t> values;
+    int32_t current = -1;
+    auto add = [&items, &values, &current](const std::string &name, uint32_t value, bool isCurrent = false) {
+        if (isCurrent)
+            current = (int32_t)items.size();
+        items.push_back(name);
+        values.push_back(value);
+    };
+
+    switch (row.id) {
+    case Setting::PageReticulum:
+        rootFocus = settingFocus;
+        page = Page::Reticulum;
+        settingFocus = settingTop = 0;
+        return true;
+    case Setting::RnsAddress: {
+        if (!have || !s.running) {
+            toast("Reticulum is not running");
+            return true;
+        }
+        std::vector<std::string> lines;
+        // short lines: the code takes most of the width
+        lines.push_back("LXMF address");
+        lines.push_back(grouped(s.address, 0, 12));
+        lines.push_back(grouped(s.address, 12, 12));
+        lines.push_back(grouped(s.address, 24, 8));
+        lines.push_back(s.name);
+        openInfo("My address", std::move(lines), s.address);
+        return true;
+    }
+    case Setting::RnsName:
+        if (have)
+            openEditor(Setting::RnsName, "Name others see", s.name, 32, "Name", "Sent with every announce. Empty: the device's name");
+        return true;
+    case Setting::RnsAnnounce:
+        toast(jinxmesh_rns_announce && jinxmesh_rns_announce() == 1 ? "Announced" : "Reticulum is not running");
+        return true;
+    case Setting::RnsAddPeer:
+        openEditor(Setting::RnsAddPeer, "LXMF address of the contact", "", 34, "32 letters and digits",
+                   "As the other side shows it; spaces do not matter");
+        return true;
+    case Setting::RnsStatus: {
+        if (!have)
+            return true;
+        std::vector<std::string> lines;
+        lines.push_back(std::string("Link: ") + linkText(s));
+        if (s.lora_online || s.lora_heard) {
+            if (s.lora_heard)
+                snprintf(buf, sizeof(buf), "LoRa: last heard at %d dBm, SNR %d", (int)s.lora_rssi, (int)s.lora_snr);
+            else
+                snprintf(buf, sizeof(buf), "LoRa: nothing heard yet");
+            lines.push_back(buf);
+        }
+        if (s.tcp_host[0]) {
+            snprintf(buf, sizeof(buf), "Server %s:%u %s", s.tcp_host, (unsigned)s.tcp_port, s.tcp_online ? "connected" : "not reached");
+            lines.push_back(buf);
+        }
+        snprintf(buf, sizeof(buf), "%u heard · %u paths", (unsigned)s.peers, (unsigned)s.paths);
+        lines.push_back(buf);
+        snprintf(buf, sizeof(buf), "Announces: %u sent · %u received", (unsigned)s.announces_sent, (unsigned)s.announces_received);
+        lines.push_back(buf);
+        snprintf(buf, sizeof(buf), "Messages: %u in · %u delivered · %u failed", (unsigned)s.received, (unsigned)s.delivered,
+                 (unsigned)s.failed);
+        lines.push_back(buf);
+        if (s.rejected) {
+            snprintf(buf, sizeof(buf), "%u not taken (unknown sender, bad signature)", (unsigned)s.rejected);
+            lines.push_back(buf);
+        }
+        if (s.queued) {
+            snprintf(buf, sizeof(buf), "%u waiting to go out", (unsigned)s.queued);
+            lines.push_back(buf);
+        }
+        lines.push_back("This device does not relay for others.");
+        openInfo("Reticulum", std::move(lines));
+        return true;
+    }
+    case Setting::RnsInterval:
+        if (!have)
+            return true;
+        for (uint32_t seconds : c_intervals)
+            add(intervalName(seconds), seconds, seconds == s.announce_s);
+        openPicker(Setting::RnsInterval, "Announce by itself", std::move(items), std::move(values), current,
+                   "An announce tells the network where this device is. After a restart");
+        return true;
+    case Setting::RnsLora:
+        if (have)
+            openPicker(Setting::RnsLora, "LoRa radio", {"On", "Off"}, {1, 0}, s.lora_enabled ? 0 : 1, "After a restart");
+        return true;
+    case Setting::RnsFrequency:
+        if (!have)
+            return true;
+        snprintf(buf, sizeof(buf), "%.3f", s.frequency_hz / 1e6);
+        openEditor(Setting::RnsFrequency, "Frequency in MHz", buf, 9, "915.000",
+                   "The same on every device of the network. After a restart");
+        return true;
+    case Setting::RnsBandwidth:
+        if (!have)
+            return true;
+        for (uint32_t hz : c_bandwidths)
+            add(kilohertz(hz), hz, hz == s.bandwidth_hz);
+        openPicker(Setting::RnsBandwidth, "Bandwidth", std::move(items), std::move(values), current,
+                   "The same on every device of the network. After a restart");
+        return true;
+    case Setting::RnsSpread:
+        if (!have)
+            return true;
+        for (uint32_t sf = 7; sf <= 12; sf++) {
+            snprintf(buf, sizeof(buf), "SF%u", (unsigned)sf);
+            add(buf, sf, sf == s.spreading_factor);
+        }
+        openPicker(Setting::RnsSpread, "Spreading factor", std::move(items), std::move(values), current,
+                   "Higher reaches further and is slower. After a restart");
+        return true;
+    case Setting::RnsCoding:
+        if (!have)
+            return true;
+        for (uint32_t cr = 5; cr <= 8; cr++) {
+            snprintf(buf, sizeof(buf), "4/%u", (unsigned)cr);
+            add(buf, cr, cr == s.coding_rate);
+        }
+        openPicker(Setting::RnsCoding, "Coding rate", std::move(items), std::move(values), current, "After a restart");
+        return true;
+    case Setting::RnsPower:
+        if (!have)
+            return true;
+        for (int32_t power : c_powers) {
+            snprintf(buf, sizeof(buf), "%d dBm", (int)power);
+            add(buf, (uint32_t)power, power == s.power_dbm);
+        }
+        openPicker(Setting::RnsPower, "Transmit power", std::move(items), std::move(values), current,
+                   "Keep to what is legal where you are. After a restart");
+        return true;
+    case Setting::RnsServer:
+        if (have)
+            openEditor(Setting::RnsServer, "Reticulum server on Wi-Fi", s.tcp_host, 63, "Address or name",
+                       "A TCP server interface of rnsd. Empty: none. After a restart");
+        return true;
+    case Setting::RnsPort:
+        if (!have)
+            return true;
+        snprintf(buf, sizeof(buf), "%u", (unsigned)s.tcp_port);
+        openEditor(Setting::RnsPort, "Server port", buf, 5, "4242", "After a restart");
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool KeyboardView_320x240::rnsPick(Setting what, uint32_t value)
+{
+    if (!rnsBuild() || !jinxmesh_rns_set)
+        return false;
+    const char *key = nullptr;
+    switch (what) {
+    case Setting::RnsInterval:
+        key = "announce_s";
+        break;
+    case Setting::RnsLora:
+        key = "lora";
+        break;
+    case Setting::RnsBandwidth:
+        key = "bandwidth_hz";
+        break;
+    case Setting::RnsSpread:
+        key = "spreading_factor";
+        break;
+    case Setting::RnsCoding:
+        key = "coding_rate";
+        break;
+    case Setting::RnsPower:
+        key = "power_dbm";
+        break;
+    default:
+        return false;
+    }
+    char text[16];
+    snprintf(text, sizeof(text), "%u", (unsigned)value);
+    toast(jinxmesh_rns_set(key, text) == 1 ? "Saved. It applies after a restart" : "Not saved", 3000);
+    dirty = true;
+    return true;
+}
+
+bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text)
+{
+    if (!rnsBuild())
+        return false;
+    std::string value = text;
+    while (!value.empty() && value.back() == ' ')
+        value.pop_back();
+    while (!value.empty() && value.front() == ' ')
+        value.erase(value.begin());
+
+    switch (what) {
+    case Setting::RnsName:
+        if (jinxmesh_rns_set && jinxmesh_rns_set("name", value.c_str()) == 1)
+            toast("Saved and announced");
+        else
+            toast("Not saved");
+        break;
+    case Setting::RnsServer:
+        toast(jinxmesh_rns_set && jinxmesh_rns_set("tcp_host", value.c_str()) == 1 ? "Saved. It applies after a restart" : "Not saved",
+              3000);
+        break;
+    case Setting::RnsPort:
+        toast(jinxmesh_rns_set && jinxmesh_rns_set("tcp_port", value.c_str()) == 1 ? "Saved. It applies after a restart"
+                                                                                  : "A port is a number from 1 to 65535",
+              3000);
+        break;
+    case Setting::RnsFrequency: {
+        char *end = nullptr;
+        const double mhz = strtod(value.c_str(), &end);
+        char hz[16];
+        snprintf(hz, sizeof(hz), "%u", (unsigned)(mhz * 1e6 + 0.5));
+        if (end == value.c_str() || mhz < 137.0 || mhz > 1020.0 || !jinxmesh_rns_set || jinxmesh_rns_set("frequency_hz", hz) != 1)
+            toast("Type a frequency in MHz, like 915.000", 3000);
+        else
+            toast("Saved. It applies after a restart", 3000);
+        break;
+    }
+    case Setting::RnsAddPeer: {
+        std::string address;
+        for (char c : value) {
+            if (c != ' ' && c != '<' && c != '>' && c != ':')
+                address += (char)tolower((unsigned char)c);
+        }
+        uint32_t node = 0;
+        if (address.size() != 32 || !jinxmesh_rns_add_peer || jinxmesh_rns_add_peer(address.c_str(), "", &node) != 1) {
+            toast("An address is 32 letters a-f and digits", 3000);
+            break;
+        }
+        // a contact from the start: it is kept although nothing was heard from it yet
+        if (!favorites.count(node)) {
+            meshtastic_AdminMessage msg{};
+            msg.which_payload_variant = meshtastic_AdminMessage_set_favorite_node_tag;
+            msg.set_favorite_node = node;
+            favorites.insert(node);
+            controller->sendAdminMessage(msg, ownNode);
+        }
+        toast("Added. Its name comes with its first announce", 3000);
+        break;
+    }
+    default:
+        return false;
+    }
+    dirty = true;
+    return true;
+}
+
+#endif
