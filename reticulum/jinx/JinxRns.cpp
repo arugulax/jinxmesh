@@ -171,6 +171,8 @@ bool applySetting(const std::string &key, const std::string &value)
         if (number < -9 || number > 22)
             return false;
         rnsConfig.profile.powerDbm = (int8_t)number;
+    } else if (key == "transport") {
+        rnsConfig.transport = number != 0;
     } else if (key == "announce_s") {
         if (number < 0 || (number > 0 && number < 60))
             return false;
@@ -211,12 +213,12 @@ bool saveSettings()
     const bool ownName = strcmp(rnsConfig.name, owner.long_name) == 0;
     const int length = snprintf(text, sizeof(text),
                                 "name=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
-                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\n",
+                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\n",
                                 ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
                                 rnsConfig.lora ? 1 : 0, (unsigned)rnsConfig.profile.frequencyHz,
                                 (unsigned)rnsConfig.profile.bandwidthHz, (unsigned)rnsConfig.profile.spreadingFactor,
                                 (unsigned)rnsConfig.profile.codingRate, (int)rnsConfig.profile.powerDbm,
-                                (unsigned)rnsConfig.announceSeconds);
+                                (unsigned)rnsConfig.announceSeconds, rnsConfig.transport ? 1 : 0);
     return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
 }
 
@@ -771,6 +773,7 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->queued = status.queued;
     out->lora_enabled = rnsConfig.lora;
     out->announce_s = rnsConfig.announceSeconds;
+    out->transport = rnsConfig.transport;
     return 1;
 }
 
@@ -788,6 +791,21 @@ extern "C" int jinxmesh_rns_peer_address(uint32_t node, char out[33])
     if (!peer || !out)
         return 0;
     hexOf(peer->hash, jinxrns::HASH_LEN, out);
+    return 1;
+}
+
+extern "C" int jinxmesh_rns_path(uint32_t node, uint8_t *hops)
+{
+    const Peer *peer = peerByNum(node);
+    return peer && jinxrns::pathTo(peer->hash, hops) ? 1 : 0;
+}
+
+extern "C" int jinxmesh_rns_find_path(uint32_t node)
+{
+    const Peer *peer = peerByNum(node);
+    if (!peer || !jinxrns::running())
+        return 0;
+    jinxrns::requestPath(peer->hash);
     return 1;
 }
 

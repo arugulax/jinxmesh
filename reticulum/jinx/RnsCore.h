@@ -40,6 +40,8 @@ struct Config {
     LoraProfile profile;
     /// Seconds between announces; 0: only at start and on request.
     uint32_t announceSeconds;
+    /// Forward other people's traffic between the interfaces (a transport node). Off: a leaf.
+    bool transport;
 };
 
 enum Delivery { SENT = 1, DELIVERED = 2, FAILED = 3 };
@@ -93,6 +95,8 @@ void setName(const char *name);
 void status(Status &out);
 /// Whether a path to the destination is known, and how many hops it has.
 bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops);
+/// Asks the network for a path to the destination; the answer shows in pathTo() some seconds later.
+void requestPath(const uint8_t hash[HASH_LEN]);
 /// Writes what is worth keeping across a restart (paths, known destinations).
 void persist();
 

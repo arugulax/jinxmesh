@@ -1143,7 +1143,7 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
             RNS::Utilities::OS::register_filesystem(filesystem);
             RNS::Reticulum::storagepath("");
             reticulum = RNS::Reticulum();
-            reticulum.transport_enabled(false); // a leaf: it does not forward other people's traffic
+            reticulum.transport_enabled(config.transport); // off: a leaf, which does not forward other people's traffic
             reticulum.probe_destination_enabled(false);
             reticulum.start();
             instanceCreated = true;
@@ -1315,6 +1315,17 @@ bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops)
         return true;
     } catch (const std::exception &) {
         return false;
+    }
+}
+
+void requestPath(const uint8_t hash[HASH_LEN])
+{
+    if (!isRunning)
+        return;
+    try {
+        RNS::Transport::request_path(RNS::Bytes(hash, HASH_LEN));
+    } catch (const std::exception &failure) {
+        logf(1, "Reticulum: path not asked for: %s", failure.what());
     }
 }
 
