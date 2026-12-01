@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flash JinxMesh onto a ThinkNode M9 from your browser</title>
-<meta name="description" content="Install or update JinxMesh on an Elecrow ThinkNode M9 straight from the browser, and load offline maps for your area onto its SD card. Nothing to install.">
+<meta name="description" content="Install or update JinxMesh on an Elecrow ThinkNode M9 straight from the browser, load offline maps onto its SD card, manage the files on the card, fetch logs, send routes and make tunes. Nothing to install.">
 <link rel="canonical" href="https://jinxmesh.com/flash/">
 <meta name="theme-color" content="#0b2a6b">
 <link rel="icon" type="image/png" href="../site/favicon.png">
@@ -73,23 +73,34 @@
   #links { font-size: 15px; margin-top: 12px; }
   #log { font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #0b1322; color: #d6e2f5;
          border-radius: 12px; padding: 14px 16px; min-height: 90px; max-height: 260px; overflow-y: auto; }
-  #log .dim { color: #8497b8; } #log .ok { color: #7fe0ae; } #log .err { color: #ffa093; }
+  #log .dim { color: #8497b8; } #log .ok { color: #7fe0ae; } #log .err { color: #ffa093; } #log .dev { color: #b5c4de; white-space: pre-wrap; }
   ol.how { padding-left: 20px; margin: 8px 0 0; color: var(--muted); font-size: 15.5px; }
   footer { color: var(--muted); font-size: 14px; padding-top: 10px; }
-  .row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 10px 0; }
+  h2.more { margin: 34px 0 4px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 0; }
+  .row button { margin: 0; }
   .row .grow { flex: 1; }
   .row label { color: var(--muted); font-size: 15px; }
-  .row input[type=text], .row input[type=number], .row select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
-  #tunetext { width: 100%; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; box-sizing: border-box; }
+  .list .row { border-top: 1px solid var(--line); padding: 6px 0; }
+  .list .row button { padding: 5px 12px; font-size: 15px; }
+  .list .name { font-weight: 600; overflow-wrap: anywhere; }
+  .list .detail, .list .empty { color: var(--muted); font-size: 14.5px; }
+  .state { color: var(--muted); font-size: 15px; }
+  select, input[type=text], input[type=number], textarea { font: inherit; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line);
+           background: var(--bg); color: var(--ink); }
+  input[type=file] { font: inherit; font-size: 15px; max-width: 100%; }
+  textarea { width: 100%; font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; }
+  code { font-size: .92em; }
   #scale { display: grid; grid-template-columns: auto repeat(12, 1fr); gap: 4px; width: 100%; align-items: center; }
   #scale .octave { color: var(--muted); font-size: 13px; padding-right: 8px; white-space: nowrap; }
   #scale .head { color: var(--muted); font-size: 12px; text-align: center; }
-  #scale button { padding: 6px 0; min-width: 0; font-size: 13px; }
-  #scale button.sharp { background: #0b1322; color: #d6e2f5; }
-  #cardlist .row, #tunelist .row { margin: 4px 0; padding: 4px 0; border-bottom: 1px solid var(--line); }
-  #cardlist .name, #tunelist .name { font-weight: 600; }
-  #cardlist .info { color: var(--muted); font-size: 14px; }
-  #cardlist button, #tunelist button { padding: 4px 10px; font-size: 14px; }
+  #scale button { padding: 7px 0; min-width: 0; margin: 0; font-size: 13px; font-weight: 500; border-radius: 6px; }
+  #scale button.sharp { background: var(--bg); color: var(--muted); }
+  #scale button:active { background: var(--blue); color: #fff; }
+  .loghead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 10px; }
+  .loghead h2 { margin: 0; flex: 1; }
+  .loghead label { color: var(--muted); font-size: 15px; }
+  .loghead button { margin: 0; padding: 5px 12px; font-size: 15px; }
   #lines { margin: 10px 0 4px; }
   #lines label { display: block; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 0 0 8px; cursor: pointer; }
   #lines label.on { border-color: var(--blue); }
@@ -113,8 +124,9 @@
 
 <main>
 <h1>Flash your M9 from the browser</h1>
-<p class="lead">Install or update JinxMesh on an Elecrow ThinkNode M9 and load maps for your
-area. Nothing to install, and nothing about your device is sent anywhere.</p>
+<p class="lead">Install or update JinxMesh on an Elecrow ThinkNode M9, load maps for your
+area, and manage what is on its card: files, logs, routes and tunes. Nothing to install, and nothing
+about your device is sent anywhere.</p>
 
 <div id="no-serial" class="notice bad" hidden>This browser cannot talk to USB serial devices.
 Open this page in Chrome or Edge on a computer, or flash with esptool as the
@@ -142,6 +154,19 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
     <button id="reset" disabled>Restart the M9</button>
   </p>
   <div id="flash-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
+  <h3 style="margin:22px 0 6px">A way back</h3>
+  <p class="muted" style="margin-top:0">Before a first install, save what the M9 holds now. The file stays on this computer.</p>
+  <p>
+    <button id="backup-full" disabled>Back up the whole M9</button>
+    <button id="backup-settings" disabled>Back up the settings only</button>
+    <button id="restore" disabled>Restore a backup</button>
+    <input id="restore-file" type="file" accept=".bin" hidden>
+  </p>
+  <div id="backup-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
+  <p class="hint"><strong>The whole M9</strong> is everything in its memory (16 MB, a few minutes): the firmware it
+  runs now, whichever that is, with its settings, keys and chats. Restoring it brings the M9 back exactly as it was.
+  <strong>The settings only</strong> is quicker and smaller, and goes back onto the same firmware it was made with.
+  Both files hold the device's keys, so keep them to yourself. What is on the SD card is not part of either.</p>
   <p class="hint" id="flash-hint">A first install wipes settings, channels, keys and chats, and is what a device coming
   from stock Meshtastic needs. An update keeps them. Only flash a ThinkNode M9: the page checks the chip,
   but not the board.</p>
@@ -156,84 +181,152 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
   <div id="maps">Loading the list of maps.</div>
   <p id="total">Nothing chosen yet.</p>
 
-  <div id="no-folders" class="notice" hidden>This browser cannot write to a folder you pick. Use
-  Chrome or Edge on a computer for that, or use the download links.</div>
   <p>
-    <button id="to-card" class="primary" disabled>Write to an SD card in this computer</button>
-    <button id="to-cable" disabled>Send over the USB cable (slow)</button>
+    <button id="to-cable" class="primary" disabled>Send over the USB cable</button>
     <button id="as-links" disabled>Show download links</button>
   </p>
   <div id="map-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
   <div id="links" hidden></div>
-  <p class="hint"><strong>SD card:</strong> put the M9's card in a card reader, press the button and pick the
-  card itself. The maps go to <code>/maps/state/</code> and <code>/maps/province/</code>; files already there are
-  skipped. <strong>Cable:</strong> the card stays in the M9, which must be running JinxMesh and connected in
-  step 1. It moves about 3.5 MB a minute, so it suits a piece or two, not a whole state.</p>
+  <p class="hint">The M9's card is built in, so maps go to it through the M9: it must be running JinxMesh and
+  connected in step 1. The cable moves about 3.5 MB a minute, which suits a few pieces, not a whole state; a
+  transfer that broke off goes on where it stopped. For more, switch on Wi-Fi on the M9 (Settings, Wi-Fi and
+  files) and send the downloaded pieces to its upload page. They belong in <code>/maps/state/</code> and
+  <code>/maps/province/</code>.</p>
 </section>
 
-<section class="card" aria-labelledby="h-files">
-  <h2 id="h-files">Files for the SD card</h2>
-  <p class="muted">Send any file over the USB cable to the card inside the M9: a plugin, a map, road or town data,
-  a tune. The file is compared on the card afterwards.</p>
+<h2 class="more">More for an M9 that runs JinxMesh</h2>
+<p class="lead">These talk to the firmware while it runs, so the M9 has to be switched on and started,
+with its SD card in. The cable ones use the port chosen in step 1.</p>
+
+<section class="card" aria-labelledby="h-card">
+  <h2 id="h-card">Files on the M9's card</h2>
+  <p class="muted">Over the USB cable: send a file to the card, look at what is on it, save a file to this
+  computer or delete it.</p>
+  <div class="row" id="data-row" hidden>
+    <label for="serverfile">From this site</label>
+    <select id="serverfile" aria-label="A data file this site has"></select>
+    <span class="grow"></span>
+    <button id="sendserver" class="primary" disabled>Send to the M9</button>
+  </div>
   <div class="row">
-    <input id="file" type="file" aria-label="File to send">
-    <label>goes to <input id="filepath" type="text" size="30" spellcheck="false" aria-label="Path on the card"></label>
+    <label for="file">A file from this computer</label>
+    <input id="file" type="file">
+    <select id="filekind" aria-label="What the file is">
+      <option value="roads">Road data for Navigate (roads.bin)</option>
+      <option value="towns">Town data (towns.bin)</option>
+      <option value="map">Map archive (.pmtiles)</option>
+      <option value="piece">Map piece (.jmv)</option>
+      <option value="plugin">Plugin (.lua)</option>
+      <option value="tune">Tune (.rtttl)</option>
+      <option value="other" selected>Other file</option>
+    </select>
+    <label>goes to <input id="filepath" type="text" size="26" spellcheck="false" aria-label="Path on the card"></label>
     <span class="grow"></span>
     <button id="sendfile" class="primary" disabled>Send to the M9</button>
   </div>
   <div id="file-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
+  <p class="hint" id="filestate">A sent file is compared on the card afterwards. Slow but sure: about 3.5 MB a
+  minute. A transfer that broke off goes on where it stopped.</p>
   <div class="row">
     <button id="cardshow" disabled>Show what is on the card</button>
     <button id="cardup" disabled>Up</button>
-    <span class="muted">Folder <code id="cardpath">/</code></span>
+    <button id="cardwardrive" disabled>Wardrive logs</button>
+    <span class="state">Folder <code id="cardpath">/</code></span>
+    <span class="state" id="cardstate"></span>
   </div>
-  <div id="cardlist"></div>
-  <p class="hint">About 3.5 MB a minute, so this is for small files; a transfer that broke off goes on where it
-  stopped. A file ending in <code>.lua</code> goes to <code>/plugins</code>, a map archive to <code>/maps</code>, a tune to
-  <code>/tones</code>; change the path to put it elsewhere. "Save here" brings a file of the card to this computer.</p>
+  <div id="cardlist" class="list"></div>
+  <p class="hint">"Save here" brings a file of the card to this computer's downloads; the Wardrive logs are
+  one CSV file per day.</p>
 </section>
 
-<section class="card" aria-labelledby="h-tunes">
-  <h2 id="h-tunes">Tunes for the buzzer</h2>
-  <p class="muted">Make your own alert tune, hear it here and on the M9, and save it to the device.</p>
+<section class="card" aria-labelledby="h-ble">
+  <h2 id="h-ble">Logs over Bluetooth</h2>
+  <p class="muted">Brings the wardrive and trip logs (the card's <code>/apps</code> folder, to read only) to this
+  computer without the cable.</p>
+  <div id="no-ble" class="notice" hidden>This browser has no Web Bluetooth. Chrome and Edge have it; on Linux it
+  may have to be turned on in chrome://flags.</div>
+  <div class="row">
+    <button id="bleconnect">Connect by Bluetooth</button>
+    <button id="bleup" disabled>Up</button>
+    <span class="state">Folder <code id="blepath">/apps/wardrive</code></span>
+    <span class="state" id="blestate"></span>
+  </div>
+  <div id="blelist" class="list"></div>
+  <p class="hint">The M9 asks for its pairing code the first time. Only one Bluetooth connection at a time:
+  disconnect the phone app first. While this page is connected, "Send the log by Bluetooth" (hold OK in the
+  Wardrive app of the M9) brings the log here without a click. About 10 kB a second.</p>
+</section>
+
+<section class="card" aria-labelledby="h-go">
+  <h2 id="h-go">Navigate: a destination or a route</h2>
+  <p class="muted">Sent over Bluetooth to the Navigate app of the M9.</p>
+  <textarea id="gostops" rows="5" spellcheck="false" aria-label="Places, one a line" placeholder="40.7484, -73.9857, Empire State Building&#10;40.6892, -74.0445, Statue of Liberty"></textarea>
+  <div class="row">
+    <select id="gomode" aria-label="How to travel">
+      <option value="c">By road, driving</option>
+      <option value="f">On foot, roads and trails</option>
+    </select>
+    <input id="goname" type="text" maxlength="28" placeholder="Name of the route (to keep it)" aria-label="Name of the route">
+    <span class="grow"></span>
+    <button id="gostart" class="primary" disabled>Send and start</button>
+    <button id="gokeep" disabled>Send, keep for later</button>
+  </div>
+  <p class="state" id="gostate">Connect by Bluetooth above first.</p>
+  <p class="hint">One place a line: latitude, longitude in degrees with a point, then a name. One line is a
+  destination; several are the stops of a route in their order (at most 1024; a long route takes about a minute
+  to send). The M9 keeps a route on its card in <code>/apps/routes</code> and finds the way itself, over the roads
+  and trails of <code>/geo/roads.bin</code>.</p>
+</section>
+
+<section class="card" aria-labelledby="h-tune">
+  <h2 id="h-tune">Tunes for the buzzer</h2>
+  <p class="muted">Make a tune, hear it here or on the M9 (over the cable), and save it to the card.</p>
   <div class="row">
     <label>Name <input id="tunename" type="text" size="12" maxlength="20" value="mytune" spellcheck="false"></label>
-    <label>Tempo <input id="tunetempo" type="number" min="25" max="900" value="160" style="width:5em"></label>
+    <label>Tempo <input id="tunetempo" type="number" min="25" max="900" value="160" style="width:5.5em"></label>
     <label>Note length
       <select id="tunelength">
         <option value="1">whole</option><option value="2">half</option><option value="4">quarter</option>
         <option value="8" selected>eighth</option><option value="16">sixteenth</option><option value="32">thirty-second</option>
       </select></label>
-    <label><input id="tunedotted" type="checkbox"> dotted</label>
-    <span class="grow"></span>
+    <label><input id="tunedotted" type="checkbox"> dotted (half as long again)</label>
+    <label><input id="tunelive" type="checkbox"> sound each note on the M9 too</label>
+  </div>
+  <div class="row">
     <button id="tunepause">Add a pause</button>
     <button id="tuneundo">Undo</button>
     <button id="tuneclear">Clear</button>
   </div>
-  <div class="row"><div id="scale" role="group" aria-label="Notes of the scale, octaves 4 to 7"></div></div>
-  <div class="row"><textarea id="tunetext" rows="3" spellcheck="false" aria-label="The tune as RTTTL text"></textarea></div>
+  <div class="row">
+    <div id="scale" role="group" aria-label="Notes of the scale, octaves 4 to 7"></div>
+  </div>
+  <textarea id="tunetext" rows="3" spellcheck="false" aria-label="The tune as RTTTL text"></textarea>
+  <p class="state" id="tunestate"></p>
+  <div class="row">
+    <button id="tuneplay">Play here</button>
+    <button id="tunestop">Stop</button>
+    <button id="tunedevice" disabled>Play on the M9</button>
+    <button id="tunesave" class="primary" disabled>Save to the M9</button>
+  </div>
   <div class="row">
     <label>Start from one the M9 comes with
       <select id="tunebuiltin"><option value="">choose</option></select></label>
     <span class="grow"></span>
     <button id="tunerefresh" disabled>Show my tunes on the M9</button>
   </div>
-  <div id="tunelist"></div>
-  <div class="row">
-    <button id="tuneplay">Play here</button>
-    <button id="tunestop">Stop</button>
-    <button id="tunedevice" disabled>Play on the M9</button>
-    <button id="tunesave" class="primary" disabled>Save to the M9</button>
-    <span id="tunestate" class="muted"></span>
-  </div>
-  <p class="hint">Press a note to hear it and add it: each row is one octave, low at the top. Or edit the text
-  directly; it is RTTTL, the format of old phone ringtones. The buzzer plays one note at a time. Saved tunes go to
-  <code>/tones</code> on the card and turn up in Settings, Sounds, in every list of tones. A tune for "Notification
-  tone" may have 230 characters at most, the others 399.</p>
+  <div id="tunelist" class="list"></div>
+  <p class="hint">Press a note to hear and add it: each row is one octave, low at the top, or edit the text
+  (RTTTL) directly. The buzzer plays one note at a time. Saved tunes go to <code>/tones</code> on the card and turn
+  up in Settings, Sounds, in every list of tones. A tune for "Notification tone" may have 230 characters at
+  most, the others 399.</p>
 </section>
 
 <section class="card" aria-labelledby="h-log">
-  <h2 id="h-log">What happened</h2>
+  <div class="loghead">
+    <h2 id="h-log">What happened</h2>
+    <label><input id="watch" type="checkbox"> Show what the M9 prints on its console</label>
+    <button id="clear">Clear</button>
+  </div>
   <div id="log" role="log" aria-live="polite"></div>
 </section>
 

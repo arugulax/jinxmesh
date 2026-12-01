@@ -1,5 +1,7 @@
 // The JinxMesh web flasher: writes the firmware to a ThinkNode M9 over Web Serial, and copies map files to
-// its SD card, either straight onto a card in this computer or slowly over the USB cable.
+// its SD card over the USB cable. Before it installs, it can save what the M9 holds: all of it, or the settings.
+// For an M9 that runs JinxMesh it also manages the files on the card and makes tunes (cable), and fetches logs and
+// sends routes (Bluetooth).
 // Nothing leaves the browser: the firmware and the maps are downloaded, the device is on a local port.
 import { ESPLoader, Transport } from "./esptool.js";
 
@@ -11,6 +13,7 @@ let port = null; // the serial port the visitor picked
 let busy = false;
 let firmware = null; // latest.json of the chosen firmware line
 // flasher.json beside this page lists the firmware lines and the map list; without it there is one line, as below
+// "data" may name a list of data files this site offers for the card: [{ name, file, path, bytes, sha256? }] or { files: [...] }
 let config = { lines: [{ id: "default", dir: "../firmware/" }], maps: "../maps/index.json" };
 let line = config.lines[0]; // the chosen line
 let catalog = []; // maps/index.json, its maps
@@ -52,6 +55,46 @@ function setBusy(now) {
   refresh();
 }
 
+// What uses the port runs one after the other: a job waits for a note that still sounds on the M9.
+let chain = Promise.resolve();
+
+async function job(work) {
+  if (busy) return;
+  setBusy(true);
+  try {
+    await chain;
+    await work();
+  } finally {
+    setBusy(false);
+  }
+}
+
+function button(text, onClick) {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.onclick = () => Promise.resolve(onClick()).catch((e) => log(e.message, "err"));
+  return b;
+}
+
+function span(cls, text) {
+  const s = document.createElement("span");
+  s.className = cls;
+  s.textContent = text;
+  return s;
+}
+
+// hands bytes to the browser as a download
+function saveHere(name, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: name.endsWith(".csv") ? "text/csv" : "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function refresh() {
   const serial = "serial" in navigator;
   $("connect").disabled = busy || !serial;
@@ -59,41 +102,62 @@ function refresh() {
   for (const id of ["flash-update", "flash-full", "reset"]) $(id).disabled = busy || !port || !firmware;
   $("port").textContent = port ? "Connected. Ready to flash." : serial ? "Not connected." : "";
   const count = picked.size;
-  $("to-card").disabled = busy || !count || !("showDirectoryPicker" in window);
+  for (const id of ["backup-full", "backup-settings", "restore"]) $(id).disabled = busy || !port;
   $("to-cable").disabled = busy || !count || !port;
   $("as-links").disabled = !count;
-  // the card and the tunes need the M9 on the cable
-  $("sendfile").disabled = busy || !port || !$("file").files.length;
-  for (const id of ["cardshow", "cardup", "tunedevice", "tunesave", "tunerefresh"]) $(id).disabled = busy || !port;
+  const ready = !busy && !!port;
+  for (const id of ["cardshow", "cardup", "cardwardrive", "tunerefresh", "tunedevice", "tunesave"]) $(id).disabled = !ready;
+  $("sendfile").disabled = !ready || !$("file").files[0] || !$("filepath").value.startsWith("/");
+  $("sendserver").disabled = !ready || !serverFiles.length;
+  $("watch").disabled = busy;
 }
 
 // ---------------------------------------------------------------- the port
 
 async function connect() {
+  let chosen;
   try {
-    // the M9's USB bridge is a CH340; the second entry is Espressif's own USB, for other boards on the bench
-    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x1a86 }, { usbVendorId: 0x303a }] });
-    log("Port chosen.");
+    // the M9's USB bridge is a CH340; the second entry is Espressif's own USB, which other ESP32 boards have
+    chosen = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x1a86 }, { usbVendorId: 0x303a }] });
   } catch (e) {
     if (e.name !== "NotFoundError") log("Could not open the list of ports: " + e.message, "err");
+    return;
   }
-  refresh();
+  await job(async () => {
+    await link.stop(); // the port from before, when it was in use
+    port = chosen;
+    log("Port chosen.");
+    await watch();
+  });
 }
 
-async function reset() {
-  setBusy(true);
+function reset() {
+  return job(async () => {
+    const held = link.open; // the page has the port open already
+    try {
+      if (!held) await port.open({ baudRate: 115200 });
+      await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+      await sleep(120);
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+      if (!held) await port.close();
+      log("Reset sent. The M9 restarts. If its screen stays dark, switch it off and on.");
+    } catch (e) {
+      log("Reset failed: " + e.message, "err");
+      if (!held) await port.close().catch(() => {});
+    }
+  });
+}
+
+// With the box under "What happened" ticked, the port stays open and what the M9 prints is shown.
+async function watch() {
   try {
-    await port.open({ baudRate: 115200 });
-    await port.setSignals({ dataTerminalReady: false, requestToSend: true });
-    await sleep(120);
-    await port.setSignals({ dataTerminalReady: false, requestToSend: false });
-    await port.close();
-    log("Reset sent. The M9 restarts.");
+    if (!$("watch").checked) await link.stop();
+    else if (port) await lineAt(115200);
   } catch (e) {
-    log("Reset failed: " + e.message, "err");
-    await port.close().catch(() => {});
+    $("watch").checked = false;
+    log("The port could not be opened: " + e.message, "err");
+    if (/already open/i.test(e.message)) log("Another program or tab holds the port. Close it and try again.", "err");
   }
-  setBusy(false);
 }
 
 // ---------------------------------------------------------------- flashing
@@ -106,14 +170,37 @@ const loaderTerminal = {
   write() {},
 };
 
-// What the device runs now, read from the head of its app image (ESP-IDF's app description): { version, project },
-// or null when it cannot be read. Only used to tell the visitor, and to stop an update across firmware lines.
+// When a build was compiled, from an app description's date and time ("Nov 30 2026", "18:40:13"); 0 when unreadable.
+function stamp(head) {
+  const text = (from) => new TextDecoder().decode(head.subarray(from, from + 16)).split("\0")[0];
+  return Date.parse((text(96) + " " + text(80)).replace(/\s+/g, " ")) || 0;
+}
+
+const DOWNGRADE = "An update to an older build keeps stored data that the older build may show wrongly: for example, deleted messages can come back as empty messages. A first install avoids that, but erases everything.";
+
+// The build label the line's builds.json gives for an installed image (by its ELF hash); null when that list does not
+// know the image, undefined when the line keeps no such list.
+async function knownBuild(elf) {
+  try {
+    const response = await fetch(line.dir + "builds.json", { cache: "no-cache" });
+    if (!response.ok) return undefined;
+    const hit = ((await response.json()).builds || []).find((b) => b.elf === elf);
+    return hit ? hit.build : null;
+  } catch {
+    return undefined;
+  }
+}
+
+// What the device runs now, read from the head of its app image (ESP-IDF's app description): { version, project,
+// stamp, elf }, or null when it cannot be read. Used to tell the visitor, to stop an update across firmware lines, and to
+// warn before an update to an older build.
 async function installed(loader) {
   try {
     const head = await loader.readFlash(0x10020, 256);
     if (head[0] !== 0x32 || head[1] !== 0x54 || head[2] !== 0xcd || head[3] !== 0xab) return null;
     const text = (from) => new TextDecoder().decode(head.subarray(from, from + 32)).split("\0")[0];
-    return { version: text(16), project: text(48) };
+    const elf = Array.from(head.subarray(144, 176), (b) => b.toString(16).padStart(2, "0")).join("");
+    return { version: text(16), project: text(48), stamp: stamp(head), elf };
   } catch {
     return null;
   }
@@ -123,11 +210,14 @@ async function flash(full) {
   const part = full ? firmware.full : firmware.update;
   if (!part) return log("This build has no " + (full ? "first-install" : "update") + " file.", "err");
   const several = config.lines.length > 1;
-  if (full && !confirm(`A full install erases everything on the M9: settings, channels, keys and chats.${several ? `\n\nIt installs ${line.title}.` : ""}${line.warning ? "\n\n" + line.warning : ""}\n\nGo on?`)) return;
+  if (full && !confirm(`${backedUp ? "" : "No backup of this M9 was made on this page. \"Back up the whole M9\" keeps a way back to what it runs now.\n\n"}A full install erases everything on the M9: settings, channels, keys and chats.${several ? `\n\nIt installs ${line.title}.` : ""}${line.warning ? "\n\n" + line.warning : ""}\n\nGo on?`)) return;
   if (!full && several && !confirm(`An update is only right when the M9 already runs ${line.title}. Coming from another firmware, use the first install.\n\nUpdate?`)) return;
+  if (busy) return;
   setBusy(true);
   let transport = null;
   try {
+    await chain;
+    await link.stop(); // esptool takes the port for itself
     progress("flash-progress", 0, 1, "Downloading " + part.file);
     const response = await fetch(line.dir + part.file, { cache: "no-cache" });
     if (!response.ok) throw new Error(`the firmware file could not be downloaded (${response.status})`);
@@ -141,9 +231,28 @@ async function flash(full) {
     const chip = firmware.chip || "ESP32-S3";
     if (!loader.chip.CHIP_NAME.includes(chip)) throw new Error(`this is a ${loader.chip.CHIP_NAME}, not the ${chip} of a ${firmware.board || "ThinkNode M9"}. Nothing was written.`);
     const before = await installed(loader);
-    if (before) log(`The M9 was running ${before.version || "an unnamed build"}.`, "dim");
+    const was = before ? await knownBuild(before.elf) : undefined;
+    if (before) log(`The M9 was running ${was ? "build " + was : before.version || "an unnamed build"}.`, "dim");
     if (!full && before && firmware.project && before.project && before.project !== firmware.project)
       throw new Error(`the M9 runs other firmware (${before.project}), so an update would not keep anything useful. Use the first install. Nothing was written.`);
+    // an image is a 24-byte header, an 8-byte segment header, then the app description; a factory image holds the app at 0x10000
+    const at = full ? 0x10020 : 0x20;
+    const offered = stamp(image.subarray(at, at + 256));
+    // older than what the M9 runs? Sure when the line's list knows the installed build; otherwise by compile time
+    let newer = "";
+    if (!full && was && firmware.build && was > firmware.build) newer = `build ${was}, newer than build ${firmware.build} offered here`;
+    else if (!full && !was && before && before.stamp && offered && before.stamp > offered) {
+      const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+      newer = `a build compiled ${when(before.stamp)}, newer than the one offered here (compiled ${when(offered)})`;
+    }
+    if (newer) {
+      log(`The M9 runs ${newer}.`, "err");
+      if (!confirm(`The M9 runs ${newer}.\n\n${line.downgrade || DOWNGRADE}\n\nInstall the older build anyway?`)) {
+        await loader.after("hard_reset");
+        throw new Error("stopped at your request. Nothing was written; the M9 restarts with what it had.");
+      }
+    } else if (!full && before && was === null)
+      log("This site's list of builds does not know the build on the M9. If it is newer than the one offered here, this update is a step back.", "dim");
     const started = performance.now();
     await loader.writeFlash({
       fileArray: [{ data: image, address: parseInt(part.offset, 16) }],
@@ -162,16 +271,211 @@ async function flash(full) {
     progress("flash-progress", 1, 1, "Done");
     log(`Wrote and verified ${size(image.length)} in ${duration((performance.now() - started) / 1000)}. The M9 restarts.`, "ok");
     log(full ? line.afterFull || "Next: set your region under Settings, Radio, Region." : line.afterUpdate || "Your settings, channels and chats were kept.", "ok");
-    log('If the screen stays dark, press "Restart the M9".');
+    log("If the screen stays dark although the M9 runs, switch it off and on: that has been seen after a restart over the cable.");
   } catch (e) {
     progress("flash-progress", 0, 1, "Failed");
     log("Flashing failed: " + e.message, "err");
-    if (/connect|stream stopped|timeout/i.test(e.message)) log("Unplug the cable, plug it in again and try right away. Use a port on the computer itself, not a hub.", "err");
+    if (/connect|stream stopped|timeout/i.test(e.message)) log('Unplug the cable, plug it in again, press "Choose another port" to pick it anew, and try right away. Use a port on the computer itself, not a hub.', "err");
     if (/already open/i.test(e.message)) log("Another program or tab holds the port. Close it and try again.", "err");
   } finally {
     await transport?.disconnect().catch(() => {});
+    await watch(); // the start of the new firmware, when its console is shown
     setBusy(false);
   }
+}
+
+// ---------------------------------------------------------------- backup and restore
+// What the M9 holds, saved to a file on this computer before anything is installed, and written back later.
+// "The whole M9" is its entire flash memory: firmware, settings, keys and chats, whatever firmware it runs, so
+// it brings the device back exactly. "The settings" are the data partitions alone (the partition table says
+// where they are): smaller and quicker, and right for the same firmware with the same layout.
+// A backup holds the device's keys. It is made in the browser and goes nowhere but the file.
+
+const BACKUP_BAUD = 921600;
+const BACKUP_BLOCK = 1 << 18; // read this much at a time, so that a slip costs little and the progress moves
+const SETTINGS_MARK = "JXBK1\n";
+let backedUp = false; // a backup of the M9 was saved since the page was opened
+
+// One job with the chip's boot loader at the given speed; the M9 restarts afterwards.
+async function withLoader(baud, bar, what, work) {
+  if (busy || !port) return undefined;
+  setBusy(true);
+  let transport = null, loader = null;
+  try {
+    await chain;
+    await link.stop(); // esptool takes the port for itself
+    progress(bar, 0, 1, "Connecting to the M9");
+    transport = new Transport(port, false);
+    loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal: loaderTerminal });
+    await loader.main();
+    const chip = firmware?.chip || "ESP32-S3";
+    if (!loader.chip.CHIP_NAME.includes(chip)) throw new Error(`this is a ${loader.chip.CHIP_NAME}, not the ${chip} of a ThinkNode M9. Nothing was done.`);
+    return await work(loader);
+  } catch (e) {
+    progress(bar, 0, 1, "Failed");
+    log(`${what} failed: ${e.message}`, "err");
+    if (/connect|stream stopped|timeout/i.test(e.message)) log('Unplug the cable, plug it in again, press "Choose another port" to pick it anew, and try right away.', "err");
+    if (/already open/i.test(e.message)) log("Another program or tab holds the port. Close it and try again.", "err");
+    return undefined;
+  } finally {
+    await loader?.after("hard_reset").catch(() => {});
+    await transport?.disconnect().catch(() => {});
+    await watch();
+    setBusy(false);
+  }
+}
+
+// how large the flash chip is, from its id: the third byte is the size as a power of two
+async function flashBytes(loader) {
+  const id = await loader.readFlashId();
+  const power = (id >> 16) & 0xff;
+  if (power < 20 || power > 28) throw new Error("the size of the M9's memory could not be read");
+  return 2 ** power;
+}
+
+// Reads a stretch of the flash in blocks and checks it against the checksum the chip computes itself.
+async function readRegion(loader, from, bytes, onBytes) {
+  const blocks = [];
+  const sum = new SparkMD5.ArrayBuffer();
+  for (let at = 0; at < bytes; at += BACKUP_BLOCK) {
+    const length = Math.min(BACKUP_BLOCK, bytes - at);
+    const block = await loader.readFlash(from + at, length, (_packet, got) => onBytes(at + got));
+    if (block.length !== length) throw new Error("the M9 sent less than was asked for");
+    blocks.push(block);
+    sum.append(block.slice().buffer);
+  }
+  if ((await loader.flashMd5sum(from, bytes)) !== sum.end()) throw new Error("what was read differs from what the M9 holds; try again");
+  return blocks;
+}
+
+// the data partitions of the device: its settings in the wide sense (NVS, and the file system with the configuration)
+async function settingsParts(loader) {
+  const table = await loader.readFlash(0x8000, 0xc00);
+  const parts = [];
+  for (let at = 0; at + 32 <= table.length && table[at] === 0xaa && table[at + 1] === 0x50; at += 32) {
+    const view = new DataView(table.buffer, table.byteOffset + at, 32);
+    const type = table[at + 2], subtype = table[at + 3];
+    const label = new TextDecoder().decode(table.subarray(at + 12, at + 28)).split("\0")[0];
+    // data partitions: NVS (2), and the file systems FAT (0x81), SPIFFS (0x82) and LittleFS (0x83)
+    if (type === 1 && [0x02, 0x81, 0x82, 0x83].includes(subtype)) parts.push({ label, offset: view.getUint32(4, true), size: view.getUint32(8, true) });
+  }
+  if (!parts.length) throw new Error("no partition with settings was found on the M9");
+  return parts;
+}
+
+function saveBlob(name, parts) {
+  const url = URL.createObjectURL(new Blob(parts, { type: "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function backup(settingsOnly) {
+  const started = performance.now();
+  const saved = await withLoader(BACKUP_BAUD, "backup-progress", "The backup", async (loader) => {
+    const mac = (await loader.chip.readMac(loader)).replace(/[^0-9a-f]/gi, "").toLowerCase();
+    const day = new Date().toISOString().slice(0, 10);
+    const regions = settingsOnly ? await settingsParts(loader) : [{ label: "all", offset: 0, size: await flashBytes(loader) }];
+    const all = regions.reduce((sum, r) => sum + r.size, 0);
+    const out = [];
+    let before = 0;
+    for (const region of regions) {
+      const blocks = await readRegion(loader, region.offset, region.size, (got) => {
+        const rate = ((before + got) * 1000) / Math.max(performance.now() - started, 1);
+        progress("backup-progress", before + got, all, `Reading ${size(before + got)} of ${size(all)}, about ${duration((all - before - got) / Math.max(rate, 1))} left`);
+      });
+      out.push(...blocks);
+      before += region.size;
+    }
+    if (settingsOnly) {
+      const head = JSON.stringify({ made: day, device: mac, parts: regions });
+      out.unshift(new TextEncoder().encode(SETTINGS_MARK + head + "\n"));
+    }
+    const name = `m9-${settingsOnly ? "settings" : "backup"}-${mac.slice(-6)}-${day}.bin`;
+    saveBlob(name, out);
+    progress("backup-progress", 1, 1, "Done");
+    return name;
+  });
+  if (!saved) return;
+  backedUp = true;
+  log(`Saved ${saved} to this computer's downloads in ${duration((performance.now() - started) / 1000)}, checked against the M9. The M9 restarts.`, "ok");
+  log(settingsOnly ? "It holds the M9's settings, keys and chats. Restore it onto the same firmware it was made with."
+                   : "It holds everything on the M9, keys included, and brings the M9 back to exactly this state. Keep the file to yourself.", "ok");
+}
+
+// reads the first bytes of a file to say what kind of backup it is
+async function backupKind(file) {
+  const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+  const text = new TextDecoder().decode(head);
+  if (text.startsWith(SETTINGS_MARK)) {
+    const end = text.indexOf("\n", SETTINGS_MARK.length);
+    if (end < 0) throw new Error("the settings backup is damaged");
+    const info = JSON.parse(text.slice(SETTINGS_MARK.length, end));
+    return { settings: true, info, start: new TextEncoder().encode(text.slice(0, end + 1)).length };
+  }
+  if (head[0] === 0xe9 && file.size >= 1 << 20 && (file.size & (file.size - 1)) === 0) return { settings: false };
+  throw new Error("this file is not a backup made on this page");
+}
+
+async function restore(file) {
+  let kind;
+  try {
+    kind = await backupKind(file);
+  } catch (e) {
+    return log("Restore: " + e.message, "err");
+  }
+  const question = kind.settings
+    ? `Restore the settings backup of ${kind.info.made}?\n\nThe settings, keys and chats on the M9 are replaced by those of the backup. The firmware stays. Do this only on the firmware the backup was made with.`
+    : `Restore the whole M9 from ${file.name}?\n\nEverything on the M9 is replaced: firmware, settings, keys and chats.`;
+  if (!confirm(question)) return undefined;
+  const started = performance.now();
+  const done = await withLoader(FLASH_BAUD, "backup-progress", "The restore", async (loader) => {
+    const data = new Uint8Array(await file.arrayBuffer());
+    let files;
+    if (kind.settings) {
+      // every part must lie where the M9 has a partition of that name and size, or the backup is from another layout
+      const there = await settingsParts(loader);
+      let at = kind.start;
+      files = kind.info.parts.map((part) => {
+        if (!there.some((t) => t.label === part.label && t.offset === part.offset && t.size === part.size))
+          throw new Error(`the M9's memory is laid out differently from when the backup was made (${part.label}). Nothing was written. A backup of the whole M9 is the way back from another firmware.`);
+        const piece = data.subarray(at, at + part.size);
+        at += part.size;
+        if (piece.length !== part.size) throw new Error("the settings backup is cut short. Nothing was written.");
+        return { data: piece, address: part.offset };
+      });
+    } else {
+      if (data.length !== (await flashBytes(loader))) throw new Error("the backup is not the size of this M9's memory. Nothing was written.");
+      files = [{ data, address: 0 }];
+    }
+    const total = files.reduce((sum, f) => sum + f.data.length, 0);
+    let before = 0, last = -1;
+    await loader.writeFlash({
+      fileArray: files,
+      flashMode: "keep",
+      flashFreq: "keep",
+      flashSize: "keep",
+      eraseAll: false,
+      compress: true,
+      reportProgress(index, written, of) {
+        if (index !== last) (before += last >= 0 ? files[last].data.length : 0), (last = index);
+        const here = before + (files[index].data.length * written) / Math.max(of, 1);
+        progress("backup-progress", here, total, `Writing ${Math.round((100 * here) / total)}%`);
+      },
+      calculateMD5Hash: (bytes) => SparkMD5.ArrayBuffer.hash(bytes.slice().buffer),
+    });
+    progress("backup-progress", 1, 1, "Done");
+    return true;
+  });
+  if (done) {
+    log(`Restored ${file.name} in ${duration((performance.now() - started) / 1000)}, verified by the M9. The M9 restarts.`, "ok");
+    log("If the screen stays dark although the M9 runs, switch it off and on.");
+  }
+  return done;
 }
 
 // ---------------------------------------------------------------- the maps list
@@ -303,7 +607,7 @@ function renderMaps() {
   if (!list.childElementCount) list.textContent = filter ? "No map by that name." : "The list of maps could not be loaded.";
 }
 
-// ---------------------------------------------------------------- maps onto a card in this computer
+// ---------------------------------------------------------------- the pieces of a map
 
 async function fetchPiece(map, piece, onBytes) {
   const response = await fetch(map.base + piece.file);
@@ -323,46 +627,6 @@ async function fetchPiece(map, piece, onBytes) {
   const hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
   if (blob.size !== piece.bytes || hex !== piece.sha256) throw new Error(`${piece.file} arrived damaged; try again`);
   return blob;
-}
-
-async function toCard() {
-  let root;
-  try {
-    root = await window.showDirectoryPicker({ id: "jinxmesh-card", mode: "readwrite" });
-  } catch (e) {
-    if (e.name !== "AbortError") log("The folder could not be opened: " + e.message, "err");
-    return;
-  }
-  const list = chosen();
-  const all = list.reduce((sum, c) => sum + c.piece.bytes, 0);
-  setBusy(true);
-  let before = 0, skipped = 0;
-  try {
-    const maps = await root.getDirectoryHandle("maps", { create: true });
-    for (const { map, piece } of list) {
-      const folder = await maps.getDirectoryHandle(map.folder, { create: true });
-      const there = await folder.getFileHandle(piece.file).then((h) => h.getFile(), () => null);
-      if (there && there.size === piece.bytes) {
-        skipped++;
-      } else {
-        const blob = await fetchPiece(map, piece, (got) => progress("map-progress", before + got, all, `${piece.file}: ${size(got)} of ${size(piece.bytes)}`));
-        progress("map-progress", before + piece.bytes, all, `Writing ${piece.file} to the card`);
-        const file = await (await folder.getFileHandle(piece.file, { create: true })).createWritable();
-        await file.write(blob);
-        await file.close();
-      }
-      before += piece.bytes;
-      progress("map-progress", before, all, "");
-    }
-    progress("map-progress", 1, 1, "Done");
-    log(`${list.length - skipped} map file${list.length - skipped === 1 ? "" : "s"} written to the card${skipped ? `, ${skipped} already there` : ""}. Eject the card before you pull it.`, "ok");
-    log("On the M9: Map, hold OK, Map style, then pick state or province.");
-  } catch (e) {
-    progress("map-progress", before, all, "Stopped");
-    log("Copying stopped: " + e.message, "err");
-    if (e.name === "NotAllowedError") log("The browser was not allowed to write there. Pick the card itself, not a system folder.", "err");
-  }
-  setBusy(false);
 }
 
 function asLinks() {
@@ -425,32 +689,51 @@ function joined(...parts) {
 }
 
 // The open port with a reader that never stops, so that nothing the device says is lost between requests.
+// During a file job (frames set) what comes is kept for take(); otherwise it is text of the console, for print().
 class Line {
   constructor() {
     this.buffer = new Uint8Array(0);
     this.sequence = 0;
     this.wake = null;
     this.open = false;
+    this.baud = 0;
+    this.frames = false;
+    this.print = null;
   }
 
   async start(baud) {
-    await port.open({ baudRate: baud, bufferSize: 65536 });
+    const mine = port;
+    await mine.open({ baudRate: baud, bufferSize: 65536 });
+    this.port = mine;
     this.open = true;
-    this.writer = port.writable.getWriter();
+    this.baud = baud;
+    this.writer = mine.writable.getWriter();
     this.done = (async () => {
-      while (this.open && port.readable) {
-        this.reader = port.readable.getReader();
+      while (this.open && mine.readable) {
+        this.reader = mine.readable.getReader();
         try {
           for (;;) {
             const { value, done } = await this.reader.read();
             if (done) break;
-            this.buffer = joined(this.buffer, value);
-            this.wake?.();
+            if (this.frames) {
+              this.buffer = joined(this.buffer, value);
+              this.wake?.();
+            } else this.print?.(value);
           }
         } catch {
           // framing and overrun errors are recoverable: the loop takes a new reader
         } finally {
           this.reader.releaseLock();
+        }
+      }
+      if (this.open) {
+        // the port went away under the reader: unplugged
+        this.open = false;
+        try {
+          this.writer.releaseLock();
+          await mine.close();
+        } catch {
+          // already gone
         }
       }
     })();
@@ -461,14 +744,13 @@ class Line {
     this.open = false;
     await this.reader?.cancel().catch(() => {});
     await this.done;
-    this.writer.releaseLock();
-    await port.close().catch(() => {});
+    try {
+      this.writer.releaseLock();
+    } catch {
+      // released already
+    }
+    await this.port.close().catch(() => {});
     this.buffer = new Uint8Array(0);
-  }
-
-  async speed(baud) {
-    await this.stop();
-    await this.start(baud);
   }
 
   // the next good frame in what came so far, or null; what the console logs in between is skipped
@@ -561,6 +843,56 @@ class Line {
   }
 }
 
+// One link for the page. It stays open after a job, as the firmware's console is used to: flashing closes it.
+const link = new Line();
+{
+  // the console as lines of text, without its colour codes
+  const decoder = new TextDecoder();
+  let rest = "";
+  link.print = (bytes) => {
+    if (!$("watch").checked) return;
+    const lines = (rest + decoder.decode(bytes, { stream: true })).split("\n");
+    rest = lines.pop().slice(-2000);
+    for (const text of lines) {
+      const clean = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trimEnd();
+      if (clean) log(clean, "dev");
+    }
+  };
+}
+
+async function lineAt(baud) {
+  if (link.open && link.baud !== baud) await link.stop();
+  if (!link.open) await link.start(baud);
+}
+
+// One job on the file transfer of the firmware: work(link). fast: at the higher speed, for a whole file.
+async function withFiles(work, fast = false) {
+  if (!port) throw new Error("connect the M9 first, in step 1");
+  await lineAt(115200);
+  link.buffer = new Uint8Array(0);
+  link.frames = true;
+  let fastNow = false;
+  try {
+    if (!(await link.hello())) throw new Error("the M9 does not answer the file transfer. It needs to be running JinxMesh, with no other program on the port.");
+    if (fast) {
+      await link.ask(FILES.BAUD, le(FILE_BAUD, 4));
+      fastNow = true;
+      await sleep(200);
+      await lineAt(FILE_BAUD);
+      link.frames = true;
+      await link.ask(FILES.STAT, new TextEncoder().encode("/"));
+    }
+    return await work(link);
+  } finally {
+    if (link.open) await link.ask(FILES.EXIT, undefined, 2000, 2).catch(() => {}); // the device also goes back by itself after 30 s of silence
+    link.frames = false;
+    if (fastNow) {
+      await sleep(300);
+      await lineAt(115200).catch((e) => log(e.message, "err"));
+    }
+  }
+}
+
 // Copies one file to the card in the device and compares it there. A broken transfer goes on where it stopped.
 async function sendFile(line, blob, path, onProgress) {
   const text = new TextEncoder();
@@ -605,96 +937,153 @@ async function toCable() {
   const list = chosen();
   const all = list.reduce((sum, c) => sum + c.piece.bytes, 0);
   if (!confirm(`The cable moves about 3.5 MB a minute, so ${size(all)} takes about ${duration(all / 58000)}.\nKeep this tab open and the M9 plugged in.\n\nStart?`)) return;
-  setBusy(true);
-  const line = new Line();
-  let before = 0, fast = false;
-  try {
-    await line.start(115200);
-    if (!(await line.hello())) throw new Error("the M9 does not answer the file transfer. It needs JinxMesh, an SD card, and no other program on the port.");
-    await line.ask(FILES.BAUD, le(FILE_BAUD, 4));
-    fast = true;
-    await sleep(200);
-    await line.speed(FILE_BAUD);
-    await line.ask(FILES.STAT, new TextEncoder().encode("/"));
-    for (const { map, piece } of list) {
-      const blob = await fetchPiece(map, piece, (got) => progress("map-progress", before, all, `Downloading ${piece.file}: ${size(got)} of ${size(piece.bytes)}`));
-      await sendFile(line, blob, `/maps/${map.folder}/${piece.file}`, (done, rate) =>
-        progress("map-progress", before + done, all, `${piece.file}: ${size(done)} of ${size(piece.bytes)}, about ${duration((all - before - done) / Math.max(rate, 1))} left`));
-      before += piece.bytes;
-      log(`${piece.file} is on the card and was compared.`, "ok");
+  await job(async () => {
+    let before = 0;
+    try {
+      await withFiles(async (line) => {
+        for (const { map, piece } of list) {
+          const blob = await fetchPiece(map, piece, (got) => progress("map-progress", before, all, `Downloading ${piece.file}: ${size(got)} of ${size(piece.bytes)}`));
+          await sendFile(line, blob, `/maps/${map.folder}/${piece.file}`, (done, rate) =>
+            progress("map-progress", before + done, all, `${piece.file}: ${size(done)} of ${size(piece.bytes)}, about ${duration((all - before - done) / Math.max(rate, 1))} left`));
+          before += piece.bytes;
+          log(`${piece.file} is on the card and was compared.`, "ok");
+        }
+      }, true);
+      progress("map-progress", 1, 1, "Done");
+      log("On the M9: Map, hold OK, Map style, then pick state or province.");
+    } catch (e) {
+      progress("map-progress", before, all, "Stopped");
+      log("The transfer stopped: " + e.message, "err");
+      log("Start it again to go on where it stopped.", "err");
     }
-    progress("map-progress", 1, 1, "Done");
-    log("On the M9: Map, hold OK, Map style, then pick state or province.");
-  } catch (e) {
-    progress("map-progress", before, all, "Stopped");
-    log("The transfer stopped: " + e.message, "err");
-    log("Start it again to go on where it stopped.", "err");
-  } finally {
-    await line.ask(FILES.EXIT, undefined, 2000, 2).catch(() => {}); // the device also goes back by itself after 30 s of silence
-    if (fast) await sleep(300);
-    await line.stop();
-    setBusy(false);
-  }
+  });
 }
 
-// ---------------------------------------------------------------- files and the card
-// Any file to the card, a look at what is on it, and tunes for the buzzer: all over the same file transfer.
+// ---------------------------------------------------------------- files on the card, over the cable
 
-// One job on the device's file transfer. Small things go at the console's own speed; a file to send is worth
-// the change to the fast one.
-async function onCard(what, work, fast = false) {
-  if (busy || !port) return undefined;
-  setBusy(true);
-  const line = new Line();
-  let speedy = false;
-  try {
-    await line.start(115200);
-    if (!(await line.hello())) throw new Error("the M9 does not answer the file transfer. It needs JinxMesh, an SD card, and no other program on the port.");
-    if (fast) {
-      await line.ask(FILES.BAUD, le(FILE_BAUD, 4));
-      speedy = true;
-      await sleep(200);
-      await line.speed(FILE_BAUD);
-      await line.ask(FILES.STAT, new TextEncoder().encode("/"));
-    }
-    return await work(line);
-  } catch (e) {
-    log(`${what} did not work: ${e.message}`, "err");
-    return undefined;
-  } finally {
-    await line.ask(FILES.EXIT, undefined, 2000, 2).catch(() => {}); // the device also goes back by itself after 30 s of silence
-    if (speedy) await sleep(300);
-    await line.stop();
-    setBusy(false);
-  }
-}
-
-// where a file belongs on the card, going by its name
-function pathFor(name) {
+function filePathFor(kind, name) {
+  if (kind === "roads") return "/geo/roads.bin";
+  if (kind === "towns") return "/geo/towns.bin";
   const clean = name.replace(/[^A-Za-z0-9._-]/g, "_");
-  if (/\.lua$/i.test(clean)) return "/plugins/" + clean.toLowerCase();
-  if (/\.rtttl$/i.test(clean)) return "/tones/" + clean;
-  if (/\.pmtiles$/i.test(clean)) return `/maps/${clean.replace(/\.pmtiles$/i, "")}/${clean}`;
-  if (/\.jmv$/i.test(clean)) return "/maps/state/" + clean;
-  if (/^roads.*\.bin$/i.test(clean)) return "/geo/roads.bin";
-  if (/^towns.*\.bin$/i.test(clean)) return "/geo/towns.bin";
+  if (kind === "map") {
+    const style = clean.replace(/\.pmtiles$/i, "");
+    return `/maps/${style}/${style}.pmtiles`;
+  }
+  if (kind === "piece") return "/maps/state/" + clean;
+  if (kind === "plugin") return "/plugins/" + clean.toLowerCase();
+  if (kind === "tune") return "/tones/" + clean;
   return "/" + clean;
 }
 
-async function sendPicked() {
-  const file = $("file").files[0];
-  const path = $("filepath").value.trim();
-  if (!file || !/^\/[^\\]*[^/\\]$/.test(path)) return log("Give the file a place on the card: a path that starts with / and ends with a name.", "err");
-  if (file.size > 2e6 && !confirm(`The cable moves about 3.5 MB a minute, so ${size(file.size)} takes about ${duration(file.size / 58000)}.\nKeep this tab open and the M9 plugged in.\n\nStart?`)) return undefined;
-  const sent = await onCard(`Sending ${file.name}`, async (line) => {
-    await sendFile(line, file, path, (done, rate) =>
-      progress("file-progress", done, file.size, `${size(done)} of ${size(file.size)}, about ${duration((file.size - done) / Math.max(rate, 1))} left`));
-    progress("file-progress", 1, 1, "Done");
-    return true;
-  }, file.size > 100000);
-  if (sent) log(`${file.name} is on the card as ${path} and was compared.`, "ok");
-  else log("Send it again to go on where it stopped.", "err");
-  return sent;
+function fileKindOf(name) {
+  if (/\.lua$/i.test(name)) return "plugin";
+  if (/\.rtttl$/i.test(name)) return "tune";
+  if (/\.pmtiles$/i.test(name)) return "map";
+  if (/\.jmv$/i.test(name)) return "piece";
+  if (/road/i.test(name)) return "roads";
+  if (/town/i.test(name)) return "towns";
+  return "other";
+}
+
+// A path the card takes: from the root, no way up out of a folder, nothing unprintable.
+function cardPathOk(path) {
+  return /^\/[^\x00-\x1f\x7f\\]{1,200}$/.test(path) && !path.split("/").includes("..") && !path.endsWith("/");
+}
+
+// Sends a file (or a Blob with a name) to the card, with the bar and the line of text showing how far it is.
+function runSend(blob, name, path) {
+  if (!cardPathOk(path)) {
+    $("filestate").textContent = "That is no path for the card: it starts with / and names a file, like /geo/roads.bin.";
+    return Promise.resolve();
+  }
+  return job(async () => {
+    const state = $("filestate");
+    log(`Sending ${name} (${size(blob.size)}) to ${path} on the card.`);
+    progress("file-progress", 0, 1, "Asking the M9");
+    try {
+      await withFiles((line) => sendFile(line, blob, path, (done, rate) =>
+        progress("file-progress", done, blob.size, `${size(done)} of ${size(blob.size)}, ${Math.round(rate / 1000)} kB/s, about ${duration((blob.size - done) / Math.max(rate, 1))} left. Keep this tab in front.`)), true);
+      progress("file-progress", 1, 1, "Done");
+      state.textContent = `${name} is on the card as ${path}, and compared: the same.`;
+      log(`${path} is on the card and was compared.`, "ok");
+    } catch (e) {
+      progress("file-progress", 0, 1, "Stopped");
+      state.textContent = `Failed: ${e.message}. Send it again to go on where it stopped.`;
+      log(`Sending ${name} failed: ${e.message}`, "err");
+    }
+  });
+}
+
+// Data files this site has ready (the list flasher.json names as "data"): fetched here, then sent like any other file.
+let serverFiles = [];
+let serverBase = "";
+
+async function loadServerFiles() {
+  if (!config.data) return;
+  try {
+    const at = new URL(config.data, location.href);
+    const read = await (await fetch(at, { cache: "no-cache" })).json();
+    const list = (Array.isArray(read) ? read : read.files || []).filter((e) => e.file && e.bytes > 0 && cardPathOk(String(e.path)));
+    if (!list.length) return;
+    serverFiles = list;
+    serverBase = at;
+    for (const [i, entry] of list.entries()) {
+      const option = document.createElement("option");
+      option.value = i;
+      option.textContent = `${entry.name || entry.file} (${size(entry.bytes)}, to ${entry.path}, about ${duration(entry.bytes / 58000)})`;
+      $("serverfile").append(option);
+    }
+    $("data-row").hidden = false;
+  } catch {
+    // no list: the row stays hidden
+  }
+  refresh();
+}
+
+async function sendServerFile() {
+  const entry = serverFiles[$("serverfile").value], state = $("filestate");
+  if (!entry || busy) return;
+  let blob = null;
+  await job(async () => {
+    try {
+      const response = await fetch(new URL(entry.file, serverBase));
+      if (!response.ok) throw new Error(`the site answered ${response.status}`);
+      const reader = response.body.getReader();
+      const chunks = [];
+      for (let got = 0; ; ) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        got += value.length;
+        progress("file-progress", got, entry.bytes, `Downloading ${entry.file}: ${size(got)} of ${size(entry.bytes)}`);
+      }
+      const whole = new Blob(chunks);
+      if (whole.size !== entry.bytes) throw new Error(`${entry.file} came incomplete (${whole.size} of ${entry.bytes} bytes)`);
+      if (entry.sha256) {
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await whole.arrayBuffer()));
+        if ([...digest].map((b) => b.toString(16).padStart(2, "0")).join("") !== entry.sha256) throw new Error(`${entry.file} arrived damaged; try again`);
+      }
+      blob = whole;
+    } catch (e) {
+      progress("file-progress", 0, 1, "Stopped");
+      state.textContent = `Failed: ${e.message}`;
+      log(`Fetching ${entry.file} failed: ${e.message}`, "err");
+    }
+  });
+  if (blob) await runSend(blob, entry.file, entry.path);
+}
+
+// What is on the card: a folder as a list, folders entered, files saved here or deleted.
+
+let cardPath = "/";
+
+function cardJob(what, work) {
+  if (!port || busy) return Promise.resolve();
+  return job(() =>
+    withFiles(work).catch((e) => {
+      log(`${what} failed: ${e.message}`, "err");
+      $("cardstate").textContent = `Failed: ${e.message}`;
+    }));
 }
 
 async function listFolder(line, path) {
@@ -710,8 +1099,8 @@ async function listFolder(line, path) {
   return entries;
 }
 
-// A file of the card, read block by block; for the small ones: a tune, a log.
-async function readFile(line, path, limit = 8 << 20) {
+// A file of the card, read block by block. Tunes are small; a log to keep (limit given) may be up to 64 MB.
+async function readFile(line, path, limit = 1 << 20, onProgress = null) {
   const parts = [];
   let length = 0;
   for (;;) {
@@ -719,72 +1108,56 @@ async function readFile(line, path, limit = 8 << 20) {
     if (!answer.payload.length) return joined(...parts);
     parts.push(answer.payload);
     length += answer.payload.length;
-    if (length > limit) throw new Error("that file is too large to bring here over the cable");
+    if (onProgress) onProgress(length);
+    if (length > Math.max(limit, 1 << 20) + 4096 || length > 64 << 20) throw new Error("that file is too large to read here");
   }
 }
-
-function saveHere(name, bytes) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function action(text, onClick) {
-  const node = el("button", "", text);
-  node.addEventListener("click", onClick);
-  return node;
-}
-
-let cardPath = "/";
 
 function showCard(path, entries) {
   cardPath = path;
   $("cardpath").textContent = path;
+  $("cardstate").textContent = "";
   const list = $("cardlist");
   list.replaceChildren();
-  const sorted = entries.filter((e) => !e.more).sort((a, b) => (b.folder ? 1 : 0) - (a.folder ? 1 : 0) || a.name.localeCompare(b.name));
+  const join = (name) => (path === "/" ? "" : path) + "/" + name.replace(/^.*\//, "");
+  const sorted = entries.filter((e) => !e.more).sort((a, b) => !!b.folder - !!a.folder || a.name.localeCompare(b.name));
   for (const entry of sorted) {
-    const name = entry.name.replace(/^.*\//, "");
-    const full = (path === "/" ? "" : path) + "/" + name;
-    const row = el("div", "row");
-    row.append(el("span", "name", entry.folder ? name + "/" : name), el("span", "info", entry.folder ? "folder" : size(entry.size)), el("span", "grow"));
-    if (entry.folder) {
-      row.append(action("Open", () => openCard(full)));
-    } else {
-      row.append(
-        action("Save here", () => onCard(`Reading ${name}`, async (line) => saveHere(name, await readFile(line, full)))),
-        action("Delete", async () => {
-          if (!confirm(`Delete ${full} from the card?`)) return;
-          await onCard(`Deleting ${name}`, async (line) => {
-            await line.ask(FILES.DELETE, new TextEncoder().encode(full), 20000, 2);
-            showCard(path, await listFolder(line, path));
+    const row = document.createElement("div");
+    row.className = "row";
+    const full = join(entry.name), short = entry.name.replace(/^.*\//, "");
+    row.append(span("name", short + (entry.folder ? "/" : "")), span("detail", entry.folder ? "folder" : size(entry.size)), span("grow", ""));
+    if (entry.folder) row.append(button("Open", () => openCard(full)));
+    else
+      row.append(button("Save here", () =>
+        cardJob("Saving", async (line) => {
+          $("cardstate").textContent = `Reading ${full} ...`;
+          const bytes = await readFile(line, full, entry.size, (done) => {
+            $("cardstate").textContent = `Reading ${full}: ${size(done)} of ${size(entry.size)}`;
           });
-        }),
-      );
-    }
+          saveHere(short, bytes);
+          log(`Saved ${full} from the M9: ${bytes.length.toLocaleString()} bytes.`, "ok");
+          $("cardstate").textContent = `Saved ${full} to this computer's downloads.`;
+        })));
+    row.append(button("Delete", async () => {
+      if (!confirm(`Delete ${full} from the card?${entry.folder ? " (a folder has to be empty)" : ""}`)) return;
+      await cardJob("Deleting", async (line) => {
+        await line.ask(FILES.DELETE, new TextEncoder().encode(full), 20000, 2);
+        log(`Deleted ${full} on the M9.`);
+        showCard(path, await listFolder(line, path));
+      });
+    }));
     list.append(row);
   }
-  if (!sorted.length) list.append(el("span", "muted", "Nothing in this folder."));
-  if (entries.some((e) => e.more)) list.append(el("span", "muted", "There is more than fits one answer."));
+  if (!sorted.length) list.append(span("empty", "Nothing in this folder."));
+  if (entries.some((e) => e.more)) list.append(span("detail", "There are more files than fit in one answer."));
 }
 
 function openCard(path) {
-  return onCard("Looking at the card", async (line) => showCard(path, await listFolder(line, path)));
+  return cardJob("Reading the card", async (line) => showCard(path, await listFolder(line, path)));
 }
 
 // ---------------------------------------------------------------- tunes
+// An editor for RTTTL text, a player with the sound of a piezo, and the way to the device.
 
 const TUNE_NOTES = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"];
 
@@ -794,12 +1167,12 @@ function parseTune(text) {
   if (parts.length !== 3) throw new Error("a tune has three parts: name, settings, notes, with a colon between");
   let length = 4, octave = 6, tempo = 63;
   for (const setting of parts[1].toLowerCase().split(",").filter(Boolean)) {
-    const [name, value] = setting.split("=");
+    const [key, value] = setting.split("=");
     const number = parseInt(value, 10);
     if (!(number > 0)) throw new Error(`setting ${setting} has no number`);
-    if (name === "d") length = number;
-    else if (name === "o") octave = number;
-    else if (name === "b") tempo = number;
+    if (key === "d") length = number;
+    else if (key === "o") octave = number;
+    else if (key === "b") tempo = number;
     else throw new Error(`unknown setting ${setting}`);
   }
   const whole = (60000 / tempo) * 4;
@@ -811,9 +1184,11 @@ function parseTune(text) {
     if (m[4] || m[6]) ms *= 1.5;
     let hz = 0;
     if (m[2] !== "p") {
-      const index = TUNE_NOTES.indexOf((m[2] === "h" ? "b" : m[2]) + m[3]);
+      const letter = m[2] === "h" ? "b" : m[2];
+      const index = TUNE_NOTES.indexOf(letter + m[3]);
       if (index < 0) throw new Error(`"${token}" is no note`);
-      hz = 440 * 2 ** ((index - 9) / 12 + ((m[5] ? parseInt(m[5], 10) : octave) - 4)); // a4 is 440 Hz
+      const scale = m[5] ? parseInt(m[5], 10) : octave;
+      hz = 440 * 2 ** ((index - 9) / 12 + (scale - 4)); // a4 is 440 Hz
     }
     notes.push({ hz, ms });
   }
@@ -821,7 +1196,8 @@ function parseTune(text) {
   return { name: parts[0], notes };
 }
 
-// One audio context for the page: a browser allows only a few of them.
+// One audio context for the page: a browser allows only a few, and one that was just closed still counts
+// for a moment, so a new one for every note left some notes silent.
 let tuneAudio = null;
 let tuneVoice = null; // the oscillator that plays now
 
@@ -846,7 +1222,7 @@ function playTuneHere(text, minMs = 0) {
   gain.gain.value = 0;
   gain.connect(audio.destination);
   const oscillator = audio.createOscillator();
-  oscillator.type = "square"; // what a buzzer driven by a pin gives
+  oscillator.type = "square"; // what a piezo driven by a pin gives
   oscillator.connect(gain);
   let at = audio.currentTime + 0.03;
   for (const note of notes) {
@@ -879,34 +1255,51 @@ function tuneNotes() {
   return colon < 0 ? text : text.slice(colon + 1);
 }
 
-function tuneChanged() {
-  const text = $("tunetext").value.replace(/\s+/g, "");
-  let state = "";
-  try {
-    const { notes } = parseTune(text);
-    state = `${notes.length} notes · ${(notes.reduce((sum, n) => sum + n.ms, 0) / 1000).toFixed(1)} s · ${text.length} characters`;
-    if (text.length > 399) state += " · too long, 399 at most";
-    else if (text.length > 230) state += ' · too long for "Notification tone" (230), fine for the others';
-  } catch (e) {
-    state = e.message;
-  }
-  $("tunestate").textContent = state;
-}
-
 function setTune(notes) {
   $("tunetext").value = tuneHeader() + notes;
   tuneChanged();
 }
+
+// what the text is, under it: how long, or what is wrong
+function tuneChanged() {
+  const text = $("tunetext").value.replace(/\s+/g, "");
+  let note = "";
+  try {
+    const { notes } = parseTune(text);
+    const seconds = notes.reduce((sum, n) => sum + n.ms, 0) / 1000;
+    note = `${notes.length} notes · ${seconds.toFixed(1)} s · ${text.length} characters`;
+    if (text.length > 399) note += " · too long, 399 at most";
+    else if (text.length > 230) note += ' · too long for "Notification tone" (230), fine for the others';
+  } catch (e) {
+    note = e.message;
+  }
+  $("tunestate").textContent = note;
+}
+
+let liveStopped = false;
 
 // every note is written out with its length and octave, so that the text reads the same whatever its settings say
 function addNote(note, octave) {
   const token = `${$("tunelength").value}${note}${$("tunedotted").checked ? "." : ""}${note === "p" ? "" : octave}`;
   const notes = tuneNotes();
   setTune(notes ? `${notes},${token}` : token);
+  // hear what was pressed: here, and on the device's own buzzer when that is asked for
+  const single = `n:d=4,o=5,b=${parseInt($("tunetempo").value, 10) || 160}:${token}`;
   try {
-    playTuneHere(`n:d=4,o=5,b=${parseInt($("tunetempo").value, 10) || 160}:${token}`, 180); // long enough to hear
+    playTuneHere(single, 180); // long enough to hear, however short the note is
   } catch {
     // no sound, the note is still added
+  }
+  if ($("tunelive").checked && note !== "p" && port && !busy) {
+    // one after the other: the device's console takes one request at a time
+    liveStopped = false;
+    chain = chain
+      .then(() => (busy || liveStopped || !port ? null : withFiles((line) => line.ask(FILES.TONE, new TextEncoder().encode(single), 2000, 1))))
+      .catch((e) => {
+        liveStopped = true; // the notes still waiting are dropped
+        $("tunelive").checked = false;
+        log(`Sounding notes on the M9 stopped: ${e.message}`, "err");
+      });
   }
 }
 
@@ -922,6 +1315,25 @@ function loadTune(text) {
   tuneChanged();
 }
 
+function tuneJob(what, work) {
+  const text = $("tunetext").value.replace(/\s+/g, "");
+  try {
+    parseTune(text);
+    if (text.length > 399) throw new Error("the tune is too long, 399 characters at most");
+  } catch (e) {
+    $("tunestate").textContent = `Failed: ${e.message}`;
+    return Promise.resolve();
+  }
+  return job(async () => {
+    try {
+      $("tunestate").textContent = await withFiles((line) => work(line, text));
+    } catch (e) {
+      log(`${what} failed: ${e.message}`, "err");
+      $("tunestate").textContent = `Failed: ${e.message}`;
+    }
+  });
+}
+
 function showTunes(entries) {
   const list = $("tunelist");
   list.replaceChildren();
@@ -929,14 +1341,15 @@ function showTunes(entries) {
   for (const entry of tunes) {
     const name = entry.name.replace(/^.*\//, "");
     const path = `/tones/${name}`;
-    const row = el("div", "row");
+    const row = document.createElement("div");
+    row.className = "row";
     row.append(
-      el("span", "name", name.replace(/\.rtttl$/i, "")),
-      el("span", "grow"),
-      action("Load", () => onCard("Reading the tune", async (line) => loadTune(new TextDecoder().decode(await readFile(line, path))))),
-      action("Delete", async () => {
+      span("name", name.replace(/\.rtttl$/i, "")),
+      span("grow", ""),
+      button("Load", () => cardJob("Reading the tune", async (line) => loadTune(new TextDecoder().decode(await readFile(line, path))))),
+      button("Delete", async () => {
         if (!confirm(`Delete the tune ${name} from the M9?`)) return;
-        await onCard("Deleting the tune", async (line) => {
+        await cardJob("Deleting the tune", async (line) => {
           await line.ask(FILES.DELETE, new TextEncoder().encode(path), 20000, 2);
           showTunes(await listFolder(line, "/tones"));
         });
@@ -944,84 +1357,68 @@ function showTunes(entries) {
     );
     list.append(row);
   }
-  if (!tunes.length) list.append(el("span", "muted", "No tunes of your own on the M9 yet."));
+  if (!tunes.length) list.append(span("empty", "No tunes of your own on the M9 yet."));
 }
 
-// the tune as it stands, checked; undefined, with the reason said, when it cannot go to the device
-function tuneToSend() {
-  const text = $("tunetext").value.replace(/\s+/g, "");
-  try {
-    parseTune(text);
-    if (text.length > 399) throw new Error("the tune is too long, 399 characters at most");
-    return text;
-  } catch (e) {
-    $("tunestate").textContent = e.message;
-    return undefined;
-  }
-}
-
-function startTunes() {
+function setupTunes() {
+  // The notes as a scale: a row for each octave RTTTL has (4 to 7), the twelve notes from C to B in it.
   const scale = $("scale");
-  scale.append(el("span", "octave", ""));
-  for (const note of TUNE_NOTES) scale.append(el("span", "head", note.toUpperCase()));
+  scale.append(span("octave", ""));
+  for (const note of TUNE_NOTES) scale.append(span("head", note.toUpperCase()));
   for (let octave = 4; octave <= 7; octave++) {
-    scale.append(el("span", "octave", `Octave ${octave}`));
+    scale.append(span("octave", `Octave ${octave}`));
     for (const note of TUNE_NOTES) {
-      const key = action(`${note.toUpperCase()}${octave}`, () => addNote(note, octave));
+      const key = document.createElement("button");
+      key.textContent = `${note.toUpperCase()}${octave}`;
       if (note.endsWith("#")) key.className = "sharp";
+      key.onclick = () => addNote(note, octave);
       scale.append(key);
     }
   }
-  $("tunepause").addEventListener("click", () => addNote("p", 0));
-  $("tuneundo").addEventListener("click", () => setTune(tuneNotes().split(",").slice(0, -1).join(",")));
-  $("tuneclear").addEventListener("click", () => setTune(""));
-  $("tunelength").addEventListener("change", () => setTune(tuneNotes()));
+  $("tunepause").onclick = () => addNote("p", 0);
+  $("tuneundo").onclick = () => setTune(tuneNotes().split(",").slice(0, -1).join(","));
+  $("tuneclear").onclick = () => setTune("");
+  $("tunelength").onchange = () => setTune(tuneNotes());
   // the name and the tempo are part of the text: changing them rewrites its first two parts
-  $("tunename").addEventListener("input", () => setTune(tuneNotes()));
-  $("tunetempo").addEventListener("input", () => setTune(tuneNotes()));
-  $("tunetext").addEventListener("input", tuneChanged);
-  $("tuneplay").addEventListener("click", () => {
+  $("tunename").oninput = $("tunetempo").oninput = () => setTune(tuneNotes());
+  $("tunetext").oninput = tuneChanged;
+  $("tuneplay").onclick = () => {
     try {
       playTuneHere($("tunetext").value);
     } catch (e) {
       $("tunestate").textContent = e.message;
     }
-  });
-  $("tunestop").addEventListener("click", stopTune);
-  $("tunedevice").addEventListener("click", async () => {
-    const text = tuneToSend();
-    if (!text) return;
-    const answer = await onCard("Playing on the M9", (line) => line.ask(FILES.TONE, new TextEncoder().encode(text), 3000, 2));
-    if (answer) $("tunestate").textContent = answer.payload[0] ? "The M9 plays it." : "No sound: sound is switched off on the M9 (Settings, Sounds).";
-  });
-  $("tunesave").addEventListener("click", async () => {
-    const text = tuneToSend();
-    if (!text) return;
-    const name = text.slice(0, text.indexOf(":")).replace(/[^A-Za-z0-9_-]/g, "") || "tune";
-    const path = `/tones/${name}.rtttl`;
-    const saved = await onCard("Saving the tune", async (line) => {
+  };
+  $("tunestop").onclick = stopTune;
+  $("tunedevice").onclick = () =>
+    tuneJob("Playing on the M9", async (line, text) => {
+      const answer = await line.ask(FILES.TONE, new TextEncoder().encode(text), 3000, 2);
+      return answer.payload[0] ? "The M9 plays it." : "No sound: sound is switched off on the M9 (Settings, Sounds).";
+    });
+  $("tunesave").onclick = () =>
+    tuneJob("Saving the tune", async (line, text) => {
+      const name = text.slice(0, text.indexOf(":")).replace(/[^A-Za-z0-9_-]/g, "") || "tune";
+      const path = `/tones/${name}.rtttl`;
       const data = new TextEncoder().encode(text);
       await line.ask(FILES.BEGIN, joined(le(data.length, 8), Uint8Array.of(0), new TextEncoder().encode(path)), 10000);
       await line.ask(FILES.DATA, joined(le(0, 8), data), 5000);
       await line.ask(FILES.END, undefined, 20000);
-      showTunes(await listFolder(line, "/tones").catch(() => []));
-      return true;
-    });
-    if (saved) {
       log(`Saved ${path} on the M9.`, "ok");
-      $("tunestate").textContent = `Saved as ${path}. Pick it on the M9 in Settings, Sounds.`;
-    }
-  });
-  $("tunerefresh").addEventListener("click", () => onCard("Reading the tunes", async (line) => showTunes(await listFolder(line, "/tones").catch(() => []))));
-  $("tunebuiltin").addEventListener("change", () => {
+      showTunes(await listFolder(line, "/tones").catch(() => []));
+      return `Saved as ${path}. Pick it on the M9 in Settings, Sounds.`;
+    });
+  $("tunerefresh").onclick = () => cardJob("Reading the tunes", async (line) => showTunes(await listFolder(line, "/tones").catch(() => [])));
+  $("tunebuiltin").onchange = () => {
     if ($("tunebuiltin").value) loadTune($("tunebuiltin").value);
     $("tunebuiltin").selectedIndex = 0;
-  });
+  };
+  // the tunes the firmware comes with, as a start
   fetch("ringtones.json")
     .then((r) => r.json())
     .then((tones) => {
       for (const tone of tones) {
-        const option = el("option", "", tone.name);
+        const option = document.createElement("option");
+        option.textContent = tone.name;
         option.value = tone.rtttl;
         $("tunebuiltin").append(option);
       }
@@ -1030,32 +1427,294 @@ function startTunes() {
   setTune("8c6,8e6,8g6,4c7");
 }
 
+// ---------------------------------------------------------------- logs and routes over Bluetooth
+// The read-only file service of the JinxMesh firmware (src/jinx/JinxBle.cpp on the firmware branch): one write
+// (where to start, the path) and one read (0, where it starts, the bytes; or 1 and a text) per piece.
+
+const BLE = {
+  MESH: "6ba1b218-15a8-461f-9fa8-5dcae273eafd", // what the device advertises
+  SERVICE: "9971f534-e514-4da7-81ce-e011c4e47254",
+  FILES: "c4f2a44c-dece-403d-851b-8f4ee0c4b4ad",
+  OFFER: "9c6efe0e-fe07-414d-9ee1-e7b101e01d9f", // notifies: the path of a file the device wants to send
+  INBOX: "5d0b7c7e-2f0a-4c55-9d53-6a0c1f1b7e21", // takes a line of text for the screen: a destination, the stops of a route
+};
+let bleFiles = null; // the characteristic while connected
+let bleInbox = null; // where destinations go; null with firmware that has none
+let bleBusy = false;
+let blePath = "/apps/wardrive";
+
+async function blePiece(path, offset) {
+  for (let tries = 0; ; tries++) {
+    try {
+      await bleFiles.writeValueWithResponse(joined(le(offset, 4), new TextEncoder().encode(path)));
+      const view = await bleFiles.readValue();
+      const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+      if (!bytes.length) throw new Error("an empty answer");
+      if (bytes[0] !== 0) throw Object.assign(new Error(new TextDecoder().decode(bytes.subarray(1))), { final: true });
+      if (bytes.length < 5 || new DataView(bytes.buffer, bytes.byteOffset + 1, 4).getUint32(0, true) !== offset) throw new Error("an answer out of step");
+      return bytes.slice(5);
+    } catch (e) {
+      if (e.final || tries >= 3 || !bleFiles || !bleFiles.service.device.gatt.connected) throw e;
+      await sleep(200);
+    }
+  }
+}
+
+async function bleRead(path, onProgress = null) {
+  const parts = [];
+  let length = 0;
+  for (;;) {
+    const piece = await blePiece(path, length);
+    if (!piece.length) return joined(...parts);
+    parts.push(piece);
+    length += piece.length;
+    if (onProgress) onProgress(length);
+    if (length > 64 << 20) throw new Error("that file is too large to read here");
+  }
+}
+
+function bleJob(what, work) {
+  if (bleBusy || !bleFiles) return Promise.resolve();
+  bleBusy = true;
+  return work()
+    .catch((e) => {
+      log(`Bluetooth: ${what} failed: ${e.message}`, "err");
+      $("blestate").textContent = `Failed: ${e.message}`;
+    })
+    .finally(() => {
+      bleBusy = false;
+    });
+}
+
+function bleOpen(path) {
+  return bleJob("reading the folder", async () => {
+    $("blestate").textContent = `Reading ${path} ...`;
+    const text = new TextDecoder().decode(await bleRead(path + "/"));
+    blePath = path;
+    $("blepath").textContent = path;
+    $("bleup").disabled = path === "/apps";
+    const entries = [];
+    for (const row of text.split("\n")) {
+      if (row.startsWith("d ")) entries.push({ name: row.slice(2).replace(/^.*\//, ""), folder: true });
+      else if (row.startsWith("f ")) {
+        const space = row.indexOf(" ", 2);
+        entries.push({ name: row.slice(space + 1).replace(/^.*\//, ""), size: parseInt(row.slice(2, space), 10) });
+      }
+    }
+    entries.sort((a, b) => !!b.folder - !!a.folder || b.name.localeCompare(a.name)); // the newest log first
+    const list = $("blelist");
+    list.replaceChildren();
+    for (const entry of entries) {
+      const full = `${path}/${entry.name}`;
+      const row = document.createElement("div");
+      row.className = "row";
+      row.append(span("name", entry.name + (entry.folder ? "/" : "")), span("detail", entry.folder ? "folder" : size(entry.size)), span("grow", ""));
+      row.append(entry.folder ? button("Open", () => bleOpen(full)) : button("Save here", () => bleSave(full, entry.size)));
+      list.append(row);
+    }
+    if (!entries.length) list.append(span("empty", "Nothing in this folder."));
+    $("blestate").textContent = "";
+  });
+}
+
+// A file by its path, to this computer's downloads.
+function bleSave(full, bytesThere = 0) {
+  return bleJob("saving", async () => {
+    const started = performance.now();
+    const bytes = await bleRead(full, (done) => {
+      $("blestate").textContent = `Reading ${full}: ${size(done)}${bytesThere ? ` of ${size(bytesThere)}` : ""}`;
+    });
+    saveHere(full.replace(/^.*\//, ""), bytes);
+    log(`Bluetooth: saved ${full}: ${bytes.length.toLocaleString()} bytes in ${duration((performance.now() - started) / 1000)}.`, "ok");
+    $("blestate").textContent = `Saved ${full} to this computer's downloads.`;
+  });
+}
+
+// "Send the log by Bluetooth" was chosen on the device: fetch what it names (a folder: show it).
+let bleWaiting = Promise.resolve();
+function bleOffered(event) {
+  const view = event.target.value;
+  const path = new TextDecoder().decode(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+  log(`Bluetooth: the M9 sends ${path}`);
+  bleWaiting = bleWaiting.then(async () => {
+    while (bleBusy) await sleep(300); // after what is running
+    if (!bleFiles) return;
+    if (path.endsWith("/")) await bleOpen(path.slice(0, -1));
+    else await bleSave(path);
+  });
+}
+
+function bleGone() {
+  bleInbox = null;
+  $("gostart").disabled = $("gokeep").disabled = true;
+  $("gostate").textContent = "Connect by Bluetooth above first.";
+  bleFiles = null;
+  $("bleconnect").textContent = "Connect by Bluetooth";
+  $("bleup").disabled = true;
+  $("blestate").textContent = "Not connected.";
+}
+
+async function bleConnect() {
+  if (bleFiles) {
+    bleFiles.service.device.gatt.disconnect();
+    return;
+  }
+  if (!navigator.bluetooth) {
+    $("no-ble").hidden = false;
+    return;
+  }
+  try {
+    const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE.MESH] }], optionalServices: [BLE.SERVICE] });
+    $("blestate").textContent = `Connecting to ${device.name || "the M9"} ...`;
+    device.addEventListener("gattserverdisconnected", bleGone);
+    const server = await device.gatt.connect();
+    let service;
+    try {
+      service = await server.getPrimaryService(BLE.SERVICE);
+    } catch {
+      server.disconnect();
+      throw new Error("this device has no file service: it needs newer JinxMesh firmware");
+    }
+    bleFiles = await service.getCharacteristic(BLE.FILES);
+    try {
+      const offer = await service.getCharacteristic(BLE.OFFER);
+      offer.addEventListener("characteristicvaluechanged", bleOffered);
+      await offer.startNotifications();
+    } catch {
+      log("Bluetooth: this firmware cannot start a send from the M9; fetching from here works.", "dim");
+    }
+    try {
+      bleInbox = await service.getCharacteristic(BLE.INBOX);
+      $("gostart").disabled = $("gokeep").disabled = false;
+      $("gostate").textContent = "";
+    } catch {
+      $("gostate").textContent = "This firmware takes no destinations yet: it needs a newer JinxMesh.";
+    }
+    $("bleconnect").textContent = "Disconnect";
+    log(`Bluetooth: connected to ${device.name || "a device"}.`, "ok");
+    await bleOpen("/apps/wardrive");
+  } catch (e) {
+    if (e.name === "NotFoundError") return; // the chooser was closed
+    log(`Bluetooth: ${e.message}`, "err");
+    $("blestate").textContent = `Failed: ${e.message}`;
+  }
+}
+
+// Navigate: a destination or a route of several stops for the Navigate app of the device, as lines of text
+// (device-ui KeyboardViewAppsRoute.cpp, routeCommand): D lat,lon,c|f,name / R name / S lat,lon,name / G c|f / K.
+
+// "40.7484, -73.9857 Midtown" or "40.7484 -73.9857, Midtown": two numbers, then what the place is called.
+function placeOf(text) {
+  const m = text.trim().match(/^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*[,;]?\s*(.*)$/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180) || (lat === 0 && lon === 0)) return null;
+  return { lat, lon, name: m[3].replace(/,/g, " ").trim().slice(0, 24) };
+}
+
+// The lines for the device from what the visitor wrote: { lines, count } or { error }.
+function routeLines(text, mode, routeName, start) {
+  const places = [];
+  const rows = text.split("\n").filter((row) => row.trim());
+  for (const [i, row] of rows.entries()) {
+    const place = placeOf(row);
+    if (!place) return { error: `Line ${i + 1} is no place: latitude, longitude, name. Like: 40.7484, -73.9857, Empire State Building` };
+    places.push(place);
+  }
+  if (!places.length) return { error: "No place yet: latitude, longitude, name. One line for a destination, several for a route." };
+  if (places.length > 1024) return { error: "At most 1024 stops." };
+  const fixed = (place) => `${place.lat.toFixed(6)},${place.lon.toFixed(6)}`;
+  const name = routeName.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 28);
+  if (places.length === 1 && start && !name) return { lines: [`D ${fixed(places[0])},${mode},${places[0].name}`], count: 1 };
+  return { lines: [`R ${name || "From the page"}`, ...places.map((place, i) => `S ${fixed(place)},${place.name || `Stop ${i + 1}`}`), start ? `G ${mode}` : "K"], count: places.length };
+}
+
+async function bleLines(lines) {
+  for (const row of lines) {
+    await bleInbox.writeValueWithResponse(new TextEncoder().encode(row.slice(0, 150)));
+    // the screen takes them a few at a time: the next one only when it has room, or it would be dropped
+    for (let waited = 0; ; waited += 300) {
+      const room = await bleInbox.readValue();
+      if (!room.byteLength || room.getUint8(0) >= 2) break;
+      if (waited >= 30000) throw new Error("the M9 takes no more lines: is its screen busy? Try again");
+      await sleep(300);
+    }
+  }
+}
+
+function goSend(start) {
+  const made = routeLines($("gostops").value, $("gomode").value, $("goname").value, start);
+  if (made.error) {
+    $("gostate").textContent = made.error;
+    return Promise.resolve();
+  }
+  return bleJob("sending the route", async () => {
+    await bleLines(made.lines);
+    const what = made.count === 1 ? "The destination" : `The route of ${made.count} stops`;
+    $("gostate").textContent = `${what} is on the M9${start ? ": Navigate shows the way" : ", under Navigate, A saved route"}.`;
+    log(`Bluetooth: sent ${made.count} place${made.count === 1 ? "" : "s"} to the M9.`, "ok");
+  });
+}
+
+function setupMore() {
+  $("file").onchange = () => {
+    const file = $("file").files[0];
+    if (file) {
+      $("filekind").value = fileKindOf(file.name);
+      $("filepath").value = filePathFor($("filekind").value, file.name);
+    }
+    refresh();
+  };
+  $("filekind").onchange = () => {
+    $("filepath").value = filePathFor($("filekind").value, $("file").files[0]?.name ?? "file.bin");
+    refresh();
+  };
+  $("filepath").oninput = refresh;
+  $("sendfile").onclick = () => {
+    const file = $("file").files[0];
+    return runSend(file, file.name, $("filepath").value.trim());
+  };
+  $("sendserver").onclick = sendServerFile;
+  $("cardshow").onclick = () => openCard(cardPath);
+  $("cardup").onclick = () => openCard(cardPath.replace(/\/[^/]*$/, "") || "/");
+  $("cardwardrive").onclick = () => openCard("/apps/wardrive");
+  $("bleconnect").onclick = bleConnect;
+  $("bleup").onclick = () => bleOpen(blePath.replace(/\/[^/]*$/, "") || "/apps");
+  $("gostart").onclick = () => goSend(true);
+  $("gokeep").onclick = () => goSend(false);
+  $("watch").onchange = () => job(watch);
+  $("clear").onclick = () => $("log").replaceChildren();
+  if (!navigator.bluetooth) $("no-ble").hidden = false;
+  setupTunes();
+}
+
 // ---------------------------------------------------------------- start
 
 async function start() {
   if (!("serial" in navigator)) $("no-serial").hidden = false;
-  if (!("showDirectoryPicker" in window)) $("no-folders").hidden = false;
   if (!window.isSecureContext) $("no-https").hidden = false;
 
   $("connect").addEventListener("click", connect);
   $("reset").addEventListener("click", reset);
   $("flash-update").addEventListener("click", () => flash(false));
   $("flash-full").addEventListener("click", () => flash(true));
-  $("to-card").addEventListener("click", toCard);
+  $("backup-full").addEventListener("click", () => backup(false));
+  $("backup-settings").addEventListener("click", () => backup(true));
+  $("restore").addEventListener("click", () => $("restore-file").click());
+  $("restore-file").addEventListener("change", () => {
+    const file = $("restore-file").files[0];
+    $("restore-file").value = "";
+    if (file) restore(file);
+  });
   $("to-cable").addEventListener("click", toCable);
   $("as-links").addEventListener("click", asLinks);
   $("filter").addEventListener("input", renderMaps);
-  $("file").addEventListener("change", () => {
-    const file = $("file").files[0];
-    if (file) $("filepath").value = pathFor(file.name);
-    refresh();
-  });
-  $("sendfile").addEventListener("click", sendPicked);
-  $("cardshow").addEventListener("click", () => openCard(cardPath));
-  $("cardup").addEventListener("click", () => openCard(cardPath.replace(/\/[^/]*$/, "") || "/"));
-  startTunes();
+  setupMore();
   navigator.serial?.addEventListener("disconnect", (e) => {
-    if (e.target === port && !busy) (port = null), log("The M9 was unplugged."), refresh();
+    if (e.target !== port) return;
+    port = null; // a job that was running fails by itself
+    log("The M9 was unplugged.");
+    refresh();
   });
 
   try {
@@ -1115,6 +1774,7 @@ async function start() {
     }
   }
   await loadFirmware();
+  loadServerFiles();
   try {
     const index = await (await fetch(config.maps || "../maps/index.json", { cache: "no-cache" })).json();
     catalog = index.maps.sort((a, b) => (a.country === b.country ? a.title.localeCompare(b.title) : a.country === "United States" ? -1 : 1));

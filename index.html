@@ -193,7 +193,7 @@
   <h2>What you get</h2>
   <div class="grid">
     <div class="card"><h3>Chats that keep up</h3><p>Channels and direct messages with unread counts, drafts, quote replies, reactions, quick replies, search and pinned chats. Each message of yours says how far it got.</p></div>
-    <div class="card"><h3>Offline maps</h3><p>Vector maps drawn on the device from files on the SD card: contours, water, roads, trails and names. Ready-made maps cover the United States and Canada.</p></div>
+    <div class="card"><h3>Offline maps</h3><p>Vector maps drawn on the device from files on the SD card: contours, water, roads, trails and names. The maps are modular: every state and province comes in pieces, and you load only the ones you need. Ready-made maps cover the United States and Canada.</p></div>
     <div class="card"><h3>Navigation</h3><p>A route by road or on foot to a node, a waypoint or coordinates, with the next turn, a turn list and the route on the map. Routes of many stops can be saved.</p></div>
     <div class="card"><h3>Apps for the field</h3><p>Nearby nodes with distance and direction, RF monitor, emergency messages in plain words, town locator, trip odometer, signal log, compass, stopwatch and timer.</p></div>
     <div class="card"><h3>Settings on the device</h3><p>Region, modem preset, channels with QR sharing, names, display, position sharing, Bluetooth, Wi-Fi and sounds. No phone needed to set up.</p></div>
@@ -223,9 +223,7 @@
       <p>A team is whoever shares one private channel. To bring another M9 in, pick it under
       <strong>Invite a node</strong>: the channel travels encrypted to that one device, which asks before
       it joins. Phones scan a QR code. No computer, no typing of keys.</p>
-      <p class="note">TAK mode is new. It runs between M9s; it has not been tried against ATAK yet. It
-      and the look in these pictures are in the next build, which is still being tested: the download
-      below is the build of 2026-11-24.</p>
+      <p class="note">TAK mode is new. It runs between M9s; it has not been tried against ATAK yet.</p>
     </div>
     <figure class="device" style="align-self:center"><img src="site/tak.png" width="320" height="240" loading="lazy" alt="The team screen of TAK mode: the device in the middle of a round plot, three teammates as colored dots around it, and beside it the list of teammates with distance and direction"><figcaption>Home in TAK mode</figcaption></figure>
   </div>
@@ -233,7 +231,8 @@
 
 <section id="builds">
   <h2>Two networks, one interface</h2>
-  <p>JinxMesh comes as two firmware builds with the same screens, maps and apps. An M9 runs one of them;
+  <p>JinxMesh comes as two firmware builds, one for Meshtastic and one for Reticulum, with the same screens,
+  maps, and apps. An M9 runs one of them;
   the <a href="flash/">web flasher</a> offers both, and the start screen says which one a device has.</p>
   <div class="two" style="margin-top:22px">
     <div class="card"><h3>JinxMesh-Meshtastic</h3><p>On the Meshtastic mesh: channels, direct messages and
@@ -280,8 +279,9 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
     </li>
     <li>
       <h3>Add maps (optional)</h3>
-      <p>Pick your states or provinces in the <a href="flash/">web flasher</a> and it writes them to
-      the SD card. Or copy the map pieces yourself to <code>/maps/state/</code> or
+      <p>The maps are modular: pick whole states or provinces in the <a href="flash/">web flasher</a>, or
+      only the pieces of them you need, and it sends them to the SD card. Or copy the map pieces yourself to
+      <code>/maps/state/</code> or
       <code>/maps/province/</code>; the
       <a href="https://github.com/arugulax/jinxmesh#maps">README</a> lists where to get them.</p>
     </li>
@@ -308,8 +308,7 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
     <div>
       <h2>Fair warning</h2>
       <p>It is pretty stable, but use it at your own risk. JinxMesh is a hobby project for
-      one board, the ThinkNode M9. Some features have only been tried in the simulator so
-      far. Found a problem? <a href="https://github.com/arugulax/jinxmesh/issues">Open an issue</a>.</p>
+      one board, the ThinkNode M9. Found a problem? <a href="https://github.com/arugulax/jinxmesh/issues">Open an issue</a>.</p>
     </div>
   </div>
 </section>
