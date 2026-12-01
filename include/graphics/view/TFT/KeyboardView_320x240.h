@@ -276,6 +276,7 @@ class KeyboardView_320x240 : public MeshtasticView
         RnsPower,
         RnsInterval,
         RnsStatus,
+        RnsTransport,
         TimerMenu,
         TimerLength,
     };
@@ -583,6 +584,8 @@ class KeyboardView_320x240 : public MeshtasticView
     bool rnsPick(Setting what, uint32_t value);
     bool rnsEdit(Setting what, const std::string &text);
     void rnsTile(TileView &view) const;
+    std::string rnsPathOf(uint32_t nodeNum) const;
+    bool rnsFindPath(uint32_t nodeNum);
     std::string rnsAddressOf(uint32_t nodeNum) const; // the LXMF address behind a node, empty when unknown
     void extraRows(Page of, std::vector<SettingRow> &rows) const;
 

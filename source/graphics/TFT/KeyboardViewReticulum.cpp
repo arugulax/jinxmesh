@@ -49,6 +49,7 @@ typedef struct {
     uint8_t queued;
     uint8_t lora_enabled; // wanted by the settings; lora_online says whether the radio answers
     uint32_t announce_s;  // seconds between announces, 0: only at the start
+    uint8_t transport;    // forwards for others
 } jinxmesh_rns_status_t;
 
 int jinxmesh_rns_status(jinxmesh_rns_status_t *out) __attribute__((weak));
@@ -56,6 +57,8 @@ int jinxmesh_rns_announce(void) __attribute__((weak));
 int jinxmesh_rns_peer_address(uint32_t node, char out[33]) __attribute__((weak));
 int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node) __attribute__((weak));
 int jinxmesh_rns_set(const char *key, const char *value) __attribute__((weak));
+int jinxmesh_rns_path(uint32_t node, uint8_t *hops) __attribute__((weak));
+int jinxmesh_rns_find_path(uint32_t node) __attribute__((weak));
 }
 
 namespace
@@ -204,6 +207,7 @@ void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::RnsCoding, "Coding rate", buf});
         snprintf(buf, sizeof(buf), "%d dBm", (int)s.power_dbm);
         rows.push_back({Setting::RnsPower, "Transmit power", buf});
+        rows.push_back({Setting::RnsTransport, "Relay for others", s.transport ? "On" : "Off"});
         rows.push_back({Setting::RnsServer, "Server on Wi-Fi", s.tcp_host[0] ? s.tcp_host : "None"});
         snprintf(buf, sizeof(buf), "%u", (unsigned)s.tcp_port);
         rows.push_back({Setting::RnsPort, "Server port", buf});
@@ -294,7 +298,7 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             snprintf(buf, sizeof(buf), "%u waiting to go out", (unsigned)s.queued);
             lines.push_back(buf);
         }
-        lines.push_back("This device does not relay for others.");
+        lines.push_back(s.transport ? "This device relays for others." : "This device does not relay for others.");
         openInfo("Reticulum", std::move(lines));
         return true;
     }
@@ -309,6 +313,11 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
     case Setting::RnsLora:
         if (have)
             openPicker(Setting::RnsLora, "LoRa radio", {"On", "Off"}, {1, 0}, s.lora_enabled ? 0 : 1, "After a restart");
+        return true;
+    case Setting::RnsTransport:
+        if (have)
+            openPicker(Setting::RnsTransport, "Relay for others", {"Off", "On"}, {0, 1}, s.transport ? 1 : 0,
+                       "On: a transport node. It costs battery. After a restart");
         return true;
     case Setting::RnsFrequency:
         if (!have)
@@ -381,6 +390,9 @@ bool KeyboardView_320x240::rnsPick(Setting what, uint32_t value)
         break;
     case Setting::RnsLora:
         key = "lora";
+        break;
+    case Setting::RnsTransport:
+        key = "transport";
         break;
     case Setting::RnsBandwidth:
         key = "bandwidth_hz";
@@ -468,6 +480,25 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text)
     }
     dirty = true;
     return true;
+}
+
+
+/** What is known of the way to a node, for its details: "Path: 2 hops" or that none is known. */
+std::string KeyboardView_320x240::rnsPathOf(uint32_t nodeNum) const
+{
+    uint8_t hops = 0;
+    if (!jinxmesh_rns_path || nodeNum == ownNode)
+        return "";
+    if (jinxmesh_rns_path(nodeNum, &hops) != 1)
+        return "No path known: OK held, Find a path";
+    char buf[40];
+    snprintf(buf, sizeof(buf), hops <= 1 ? "Path: direct" : "Path: %u hops", (unsigned)hops);
+    return buf;
+}
+
+bool KeyboardView_320x240::rnsFindPath(uint32_t nodeNum)
+{
+    return jinxmesh_rns_find_path && jinxmesh_rns_find_path(nodeNum) == 1;
 }
 
 #endif

@@ -387,6 +387,9 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         case 2:
             openNodeDetail(target);
             break;
+        case 20:
+            toast(rnsFindPath(target) ? "Asked the network. Look at Details in a moment" : "Reticulum is not running", 3000);
+            break;
         case 3:
             showOnMap(target);
             break;
@@ -668,6 +671,7 @@ void KeyboardView_320x240::openNodeMenu(uint32_t nodeNum)
     if (!own && rnsBuild()) {
         // a favorite is a contact here: kept when the list of those heard is thinned out
         add(favorites.count(nodeNum) ? "Remove from contacts" : "Keep as a contact", 6);
+        add("Find a path", 20);
     } else if (!own) {
         add("Trace route", 4);
         add("Ping", 5);
@@ -697,6 +701,9 @@ void KeyboardView_320x240::openNodeDetail(uint32_t nodeNum)
         // the address others type to reach it, in two halves so that it fits the line
         lines.push_back("LXMF " + address.substr(0, 16));
         lines.push_back("     " + address.substr(16));
+        const std::string path = rnsPathOf(nodeNum);
+        if (!path.empty())
+            lines.push_back(path);
     } else {
         snprintf(buf, sizeof(buf), "!%08x · %s · %s", (unsigned)nodeNum, shortName(nodeNum).c_str(), roleText(node->user.role));
         lines.push_back(buf);
