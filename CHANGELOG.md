@@ -6,6 +6,19 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+A new look, in both builds (not yet in a released image):
+
+- A backdrop that runs from one color into another, rounded tiles and list rows, rounder chat bubbles.
+- Icons: the tabs, the marks in the status bar and every Home tile have one. They are drawn from the
+  Lucide icon set (ISC license); `tools/gen-icons.py` makes the icon fonts.
+- Home: the Inbox tile (it was "Unread") shows the number of unread messages as a small badge and names
+  the chat with the newest one. Every channel can have a tile of its own, with its last message and its
+  own badge: "Add to Home" in the channel's menu, or the tile picker of the Home manager.
+- A single message can be deleted: "Delete this message" in a message's menu. The emergency messages
+  list (MECP) has a menu on OK held: open in its chat, delete this message, delete all emergency
+  messages. A deletion is a record of its own in the stored messages; firmware older than this shows
+  such a record as an empty message.
+
 JinxMesh now comes as two builds from one source: **JinxMesh-Meshtastic** (what it has been) and
 **JinxMesh-Reticulum** (new, experimental). The start screen and About say which one a device runs.
 
