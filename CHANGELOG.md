@@ -6,6 +6,12 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+Plugins (new, interface version 1, in both builds): apps written in Lua, one text file each. They are
+listed on the Apps tab below the firmware's apps and come from `/plugins/` on the card or with the
+firmware. A plugin draws its screen, takes keys, reads the node list and keeps a little data; it cannot
+send, reach files or settings, and an error or an endless loop only closes the plugin. "Radar" comes with
+the firmware: the nodes around the own position on a dial. Described in `docs/PLUGINS.md`.
+
 A new look, in both builds (not yet in a released image):
 
 - A backdrop that runs from one color into another, rounded tiles and list rows, rounder chat bubbles.
