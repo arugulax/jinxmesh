@@ -25,6 +25,14 @@ class KeyboardMapPanel;
  * Note: due to static callbacks in lvgl this class is modeled as
  *       a singleton with static callback members
  */
+// a plugin that comes with the firmware (KeyboardViewPluginsBuiltin.cpp, made from plugins/*.lua)
+struct BuiltinPlugin {
+    const char *id;
+    const char *source;
+};
+size_t builtinPluginCount(void);
+const BuiltinPlugin &builtinPlugin(size_t index);
+
 class KeyboardView_320x240 : public MeshtasticView
 {
   public:
@@ -91,7 +99,7 @@ class KeyboardView_320x240 : public MeshtasticView
     enum class Menu : uint8_t { None, Pick, Edit, Info };
     enum class Page : uint8_t { Root, Radio, Channels, Device, Display, Position, System, Notifications, Wifi, Reticulum };
     // a screen on top of the Home tab
-    enum class App : uint8_t { None, List, Arrange, Nearby, Pointer, Radio, Mecp, MecpNew, Town, Trip, Wardrive, Compass, Stopwatch, Timer, Navigate };
+    enum class App : uint8_t { None, List, Arrange, Nearby, Pointer, Radio, Mecp, MecpNew, Town, Trip, Wardrive, Compass, Stopwatch, Timer, Navigate, Plugin };
     // what a slot of Home can show; the order is that of the catalog in KeyboardViewApps.cpp
     // Empty is the one tile that may stand on Home more than once
     enum class Tile : uint8_t {
@@ -588,6 +596,26 @@ class KeyboardView_320x240 : public MeshtasticView
     void savePrefs(void);
     void openControl(size_t focus = 0);
     void controlStep(uint32_t row, int32_t step);
+    // Plugins: apps written in Lua (KeyboardViewPlugins.cpp)
+    struct PluginInfo {
+        std::string id;    // the file's name without ".lua"
+        std::string name;  // as the file says, or the id
+        std::string about;
+        bool onCard;       // from /plugins on the card; else it came with the firmware
+    };
+    std::vector<PluginInfo> plugins;
+    void scanPlugins(void);
+    void openPlugin(size_t index);
+    void stopPlugin(bool orderly);
+    bool pluginBack(void);
+    void pluginKey(uint32_t key, bool held = false);
+    void pluginTask(void);
+    void renderPlugin(void);
+    const char *pluginTitle(void) const;
+    bool pluginCall(const char *function, int arguments, bool wantResult);
+    void pluginFailed(const char *message);
+    void pluginAfter(void);
+    friend struct PluginApi;
     void lightTask(void);
     void lookTask(void);         // light by day and dark by night, when that is wanted
     void applyLook(bool light);  // switches the look and redraws what keeps its colors

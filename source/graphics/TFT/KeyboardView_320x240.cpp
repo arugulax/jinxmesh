@@ -125,6 +125,7 @@ void KeyboardView_320x240::task_handler(void)
     mapTask();
     lightTask();
     lookTask();
+    pluginTask();
     wifiTask();
     pinsTask();
     radioTask();
@@ -595,8 +596,10 @@ void KeyboardView_320x240::switchTab(Tab to)
     if (trail.size() > c_maxTrail)
         trail.erase(trail.begin());
     tab = to;
-    if (to == Tab::Apps)
+    if (to == Tab::Apps) {
         app = App::None; // the list
+        scanPlugins();   // the card may have been put in, or a file copied, since the last look
+    }
     if (to == Tab::Settings) {
         page = Page::Root;
         settingFocus = settingTop = rootFocus = 0;

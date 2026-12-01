@@ -516,7 +516,7 @@ void KeyboardView_320x240::closeApp(void)
         carrying = false; // the tile stays where it was carried to
         return;
     }
-    if (nearbyBack() || mecpBack() || townBack() || routeBack())
+    if (nearbyBack() || mecpBack() || townBack() || routeBack() || pluginBack())
         return;
     if (app == App::Timer)
         timerRinging = false; // leaving the notice is as good as a key on it
@@ -553,6 +553,8 @@ const char *KeyboardView_320x240::appTitle(void) const
         return "Timer";
     case App::Navigate:
         return "Navigate";
+    case App::Plugin:
+        return pluginTitle();
     default:
         return "Apps";
     }
@@ -624,15 +626,20 @@ uint8_t tileOfApp(uint8_t app)
  */
 void KeyboardView_320x240::appsKey(uint32_t key)
 {
-    const size_t count = sizeof(c_apps) / sizeof(c_apps[0]);
+    // the apps of the firmware, then the plugins
+    const size_t apps = sizeof(c_apps) / sizeof(c_apps[0]), count = apps + plugins.size();
     appsFocus = std::min(appsFocus, count - 1);
+    const auto nameOf = [this, apps](size_t at) { return at < apps ? c_apps[at].name : plugins[at - apps].name.c_str(); };
     if (key == LV_KEY_ENTER) {
-        openApp((App)c_apps[appsFocus].app, true);
+        if (appsFocus < apps)
+            openApp((App)c_apps[appsFocus].app, true);
+        else
+            openPlugin(appsFocus - apps);
     } else if (printable(key) && isalpha((int)key)) {
         // a letter jumps to the next app that starts with it
         for (size_t i = 1; i <= count; i++) {
             const size_t at = (appsFocus + i) % count;
-            if (tolower(c_apps[at].name[0]) == tolower((int)key)) {
+            if (tolower((unsigned char)nameOf(at)[0]) == tolower((int)key)) {
                 appsFocus = at;
                 break;
             }
@@ -656,7 +663,15 @@ void KeyboardView_320x240::appsKey(uint32_t key)
 void KeyboardView_320x240::openAppMenu(void)
 {
     const size_t count = sizeof(c_apps) / sizeof(c_apps[0]);
-    appsFocus = std::min(appsFocus, count - 1);
+    if (appsFocus >= count) {
+        // a plugin: it has no tile yet
+        if (appsFocus - count < plugins.size()) {
+            const PluginInfo &plugin = plugins[appsFocus - count];
+            openInfo(plugin.name.c_str(), {plugin.about.empty() ? "A plugin" : plugin.about,
+                                           plugin.onCard ? "From /plugins/" + plugin.id + ".lua on the card" : "Comes with the firmware"});
+        }
+        return;
+    }
     const uint8_t tile = tileOfApp(c_apps[appsFocus].app);
     std::vector<std::string> items = {"Open"};
     std::vector<uint32_t> values = {0};
@@ -749,6 +764,9 @@ void KeyboardView_320x240::handleAppKey(uint32_t key)
     case App::Navigate:
         routeKey(key);
         break;
+    case App::Plugin:
+        pluginKey(key);
+        break;
     default:
         break;
     }
@@ -757,6 +775,9 @@ void KeyboardView_320x240::handleAppKey(uint32_t key)
 void KeyboardView_320x240::activateApp(void)
 {
     switch (app) {
+    case App::Plugin:
+        pluginKey(LV_KEY_ENTER);
+        break;
     case App::Arrange:
         if (carrying) {
             carrying = false;
@@ -827,6 +848,8 @@ void KeyboardView_320x240::holdApp(void)
         radioActivate();
     else if (app == App::Mecp || app == App::MecpNew)
         mecpHold();
+    else if (app == App::Plugin)
+        pluginKey(0, true);
     else if (app == App::Town)
         townActivate();
     else if (app == App::Trip)
@@ -958,6 +981,10 @@ void KeyboardView_320x240::renderApp(void)
                       (uint8_t)App::Trip == c_appTrip && (uint8_t)App::Wardrive == c_appWardrive && (uint8_t)App::Compass == c_appCompass &&
                       (uint8_t)App::Stopwatch == c_appStopwatch && (uint8_t)App::Timer == c_appTimer,
                   "the Apps list names the screens by number");
+    if (app == App::Plugin) {
+        renderPlugin();
+        return;
+    }
     switch (app) {
     case App::Arrange:
         renderArrange();
@@ -1006,13 +1033,18 @@ void KeyboardView_320x240::renderApp(void)
 
 void KeyboardView_320x240::renderAppList(void)
 {
-    const size_t count = sizeof(c_apps) / sizeof(c_apps[0]);
+    const size_t apps = sizeof(c_apps) / sizeof(c_apps[0]), count = apps + plugins.size();
     appsFocus = std::min(appsFocus, count - 1);
     appsTop = scrollTop(appsTop, appsFocus, count, c_appRows);
     for (size_t i = appsTop; i < count && i < appsTop + c_appRows; i++) {
+        const int32_t y = 2 + (int32_t)(i - appsTop) * c_settingHeight;
+        if (i >= apps) {
+            const PluginInfo &plugin = plugins[i - apps];
+            settingRow(content, y, i == appsFocus, plugin.name.c_str(), plugin.about.empty() ? "Plugin" : plugin.about.c_str(), false);
+            continue;
+        }
         const std::string state = appState((App)c_apps[i].app);
-        settingRow(content, 2 + (int32_t)(i - appsTop) * c_settingHeight, i == appsFocus, c_apps[i].name,
-                   state.empty() ? c_apps[i].about : state.c_str(), false);
+        settingRow(content, y, i == appsFocus, c_apps[i].name, state.empty() ? c_apps[i].about : state.c_str(), false);
     }
     listScrollbar(content, 2, appsTop, count, c_appRows, c_settingHeight);
 }

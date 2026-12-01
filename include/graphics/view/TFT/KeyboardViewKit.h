@@ -297,6 +297,8 @@ constexpr int32_t c_marqueePause = 900; // ms a text stands still before it star
  */
 inline void marquee(lv_obj_t *obj)
 {
+    // 20 pixels a second, half of what the label does by itself
+    lv_obj_set_style_anim_duration(obj, lv_anim_speed_clamped(20, 600, 30000), LV_PART_MAIN);
     lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     lv_anim_t *anim = lv_anim_get(obj, nullptr);
     if (!anim || anim->duration <= 0)
