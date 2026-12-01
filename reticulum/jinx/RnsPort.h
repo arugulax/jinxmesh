@@ -22,6 +22,8 @@ uint64_t jinx_rns_uptime_ms(void);
 bool jinx_rns_random(uint8_t *out, size_t length);
 size_t jinx_rns_heap_size(void);
 size_t jinx_rns_heap_free(void);
+/// The own position, when one is known: degrees times 1e7, meters above sea level, when it was fixed.
+bool jinx_rns_own_position(int32_t *latitude_e7, int32_t *longitude_e7, int32_t *altitude_m, uint32_t *fixed);
 
 typedef struct {
     uint32_t frequency_hz;

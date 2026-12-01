@@ -27,6 +27,9 @@
 #ifdef ARCH_PORTDUINO
 #include "PortduinoFS.h"
 #endif
+#if defined(ARCH_ESP32) && defined(HAS_SDCARD)
+#include <SD.h>
+#endif
 
 namespace
 {
@@ -198,6 +201,8 @@ bool applySetting(const std::string &key, const std::string &value)
         if (number < 0 || (number > 0 && number < 60))
             return false;
         rnsConfig.syncSeconds = (uint32_t)number;
+    } else if (key == "share_position") {
+        rnsConfig.sharePosition = number != 0;
     } else if (key == "transport") {
         rnsConfig.transport = number != 0;
     } else if (key == "announce_s") {
@@ -240,14 +245,14 @@ bool saveSettings()
     const bool ownName = strcmp(rnsConfig.name, owner.long_name) == 0;
     const int length = snprintf(text, sizeof(text),
                                 "name=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
-                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\npnode=%s\nsync_s=%u\n",
+                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\npnode=%s\nsync_s=%u\nshare_position=%d\n",
                                 ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
                                 rnsConfig.lora ? 1 : 0, (unsigned)rnsConfig.profile.frequencyHz,
                                 (unsigned)rnsConfig.profile.bandwidthHz, (unsigned)rnsConfig.profile.spreadingFactor,
                                 (unsigned)rnsConfig.profile.codingRate, (int)rnsConfig.profile.powerDbm,
                                 (unsigned)rnsConfig.announceSeconds, rnsConfig.transport ? 1 : 0,
                                 rnsConfig.propagationNode[0] ? rnsConfig.propagationNode : rnsConfig.autoNode ? "auto" : "none",
-                                (unsigned)rnsConfig.syncSeconds);
+                                (unsigned)rnsConfig.syncSeconds, rnsConfig.sharePosition ? 1 : 0);
     return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
 }
 
@@ -539,6 +544,74 @@ void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool tru
     } while (offset < whole.size());
 }
 
+/* A position that came with a message, in Sideband's telemetry: the node's position, as one heard on a
+ * Meshtastic mesh would be, so the map and the node list show it. */
+void onPosition(const uint8_t from[jinxrns::HASH_LEN], int32_t latitudeE7, int32_t longitudeE7, int32_t altitudeM, uint32_t time)
+{
+    Peer *peer = peerByHash(from);
+    if (!peer)
+        return;
+    meshtastic_Position position = meshtastic_Position_init_default;
+    position.has_latitude_i = position.has_longitude_i = true;
+    position.latitude_i = latitudeE7;
+    position.longitude_i = longitudeE7;
+    position.has_altitude = true;
+    position.altitude = altitudeM;
+    position.time = time ? time : nowSeconds();
+    position.timestamp = position.time;
+    position.location_source = meshtastic_Position_LocSource_LOC_EXTERNAL;
+    position.precision_bits = 32;
+    nodeDB->updatePosition(peer->num, position, RX_SRC_RADIO);
+
+    meshtastic_MeshPacket *p = packetPool.allocZeroed();
+    if (!p)
+        return;
+    p->from = peer->num;
+    p->to = nodeDB->getNodeNum();
+    p->id = generatePacketId();
+    p->rx_time = nowSeconds();
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p->decoded.portnum = meshtastic_PortNum_POSITION_APP;
+    p->decoded.payload.size =
+        pb_encode_to_bytes(p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes), &meshtastic_Position_msg, &position);
+    service->sendToPhone(p); // takes it
+}
+
+/* A file, picture or voice recording that came with a message goes to /attachments/<sender>/ on the card
+ * (in the simulator: of its file system). The message's text says where. */
+void onAttachment(const uint8_t from[jinxrns::HASH_LEN], const char *name, const uint8_t *data, size_t length, char stored[96])
+{
+    stored[0] = '\0';
+    char sender[9];
+    hexOf(from, 4, sender);
+    const std::string folder = std::string("/attachments/") + sender;
+    std::string path = folder + "/" + name;
+    concurrency::LockGuard guard(spiLock);
+#if defined(ARCH_ESP32) && defined(HAS_SDCARD)
+    if (SD.cardType() == CARD_NONE)
+        return;
+    SD.mkdir("/attachments");
+    SD.mkdir(folder.c_str());
+    /* Never over a file that is there: a second "photo.jpg" gets a number. */
+    for (int n = 2; SD.exists(path.c_str()) && n < 100; n++)
+        path = folder + "/" + std::to_string(n) + "-" + name;
+    File file = SD.open(path.c_str(), FILE_WRITE);
+#elif defined(FSCom)
+    FSCom.mkdir("/attachments");
+    FSCom.mkdir(folder.c_str());
+    for (int n = 2; FSCom.exists(path.c_str()) && n < 100; n++)
+        path = folder + "/" + std::to_string(n) + "-" + name;
+    auto file = FSCom.open(path.c_str(), FILE_O_WRITE);
+#endif
+    if (!file)
+        return;
+    const size_t put = file.write(data, length);
+    file.close();
+    if (put == length && path.size() < 96)
+        strcpy(stored, path.c_str());
+    LOG_INFO("Reticulum: attachment %s, %u bytes, %s", path.c_str(), (unsigned)length, put == length ? "stored" : "not stored whole");
+}
+
 void routingToView(uint32_t from, uint32_t requestId, meshtastic_Routing_Error error)
 {
     meshtastic_MeshPacket *p = packetPool.allocZeroed();
@@ -624,7 +697,7 @@ bool startReticulum()
     const bool have = readFile(kIdentityFile, key, sizeof(key)) == sizeof(key);
     uint8_t inUse[jinxrns::IDENTITY_LEN];
     bool created = false;
-    jinxrns::Events events = {onAnnounce, onMessage, onDelivery, onLog};
+    jinxrns::Events events = {onAnnounce, onMessage, onPosition, onAttachment, onDelivery, onLog};
     const bool ok = jinxrns::start(rnsConfig, events, have ? key : nullptr, inUse, &created);
     if (ok && (created || !have)) {
         if (!writeFile(kIdentityFile, inUse, sizeof(inUse)))
@@ -751,6 +824,17 @@ extern "C" uint64_t jinx_rns_time_ms(void)
     return up + (uint64_t)offset;
 }
 
+extern "C" bool jinx_rns_own_position(int32_t *latitude_e7, int32_t *longitude_e7, int32_t *altitude_m, uint32_t *fixed)
+{
+    if (!localPosition.has_latitude_i || !localPosition.has_longitude_i || (localPosition.latitude_i == 0 && localPosition.longitude_i == 0))
+        return false;
+    *latitude_e7 = localPosition.latitude_i;
+    *longitude_e7 = localPosition.longitude_i;
+    *altitude_m = localPosition.altitude;
+    *fixed = localPosition.timestamp ? localPosition.timestamp : localPosition.time;
+    return true;
+}
+
 extern "C" bool jinx_rns_random(uint8_t *out, size_t length)
 {
     return HardwareRNG::fill(out, length);
@@ -813,6 +897,7 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->pnode_cost = (uint8_t)status.propagationCost;
     out->pnode_mode = rnsConfig.propagationNode[0] ? 2 : rnsConfig.autoNode ? 1 : 0;
     out->sync_s = rnsConfig.syncSeconds;
+    out->share_position = rnsConfig.sharePosition;
     out->held = status.held;
     out->collected = status.collected;
     strncpy(out->sync_result, status.syncResult ? status.syncResult : "", sizeof(out->sync_result) - 1);
@@ -894,5 +979,7 @@ extern "C" int jinxmesh_rns_set(const char *key, const char *value)
         return 0;
     if (strcmp(key, "name") == 0)
         jinxrns::setName(rnsConfig.name);
+    if (strcmp(key, "share_position") == 0)
+        jinxrns::setSharePosition(rnsConfig.sharePosition);
     return saveSettings() ? 1 : 0;
 }

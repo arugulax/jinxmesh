@@ -48,6 +48,8 @@ struct Config {
     bool autoNode;
     /// Seconds between collections from the node set; 0: only when asked.
     uint32_t syncSeconds;
+    /// Put the own position (in Sideband's telemetry format) into every message sent.
+    bool sharePosition;
 };
 
 /// HELD: a propagation node has it and keeps it for the recipient; nothing more will be heard of it.
@@ -58,6 +60,11 @@ struct Events {
     void (*announce)(const uint8_t hash[HASH_LEN], const char *name, uint8_t hops);
     /// A message with a valid signature. The text is terminated and safe to show.
     void (*message)(const uint8_t from[HASH_LEN], const char *text, bool truncated, uint64_t timestampMs);
+    /// The sender's position came with a message (Sideband's telemetry). Degrees times 1e7, meters, seconds since 1970.
+    void (*position)(const uint8_t from[HASH_LEN], int32_t latitudeE7, int32_t longitudeE7, int32_t altitudeM, uint32_t time);
+    /// A file, picture or voice recording came with a message. The receiver stores it and writes where into
+    /// `stored` (empty: not stored).
+    void (*attachment)(const uint8_t from[HASH_LEN], const char *name, const uint8_t *data, size_t length, char stored[96]);
     /// What became of a message given to send(): id is the caller's.
     void (*delivery)(uint32_t id, Delivery state, const char *reason);
     /// level: 0 error, 1 warning, 2 info, 3 debug
@@ -104,6 +111,7 @@ bool send(const uint8_t to[HASH_LEN], const char *text, uint32_t id);
 /// Announces on the next pass.
 void announce();
 void setName(const char *name);
+void setSharePosition(bool share);
 void status(Status &out);
 /// Whether a path to the destination is known, and how many hops it has.
 bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops);

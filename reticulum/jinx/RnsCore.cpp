@@ -18,6 +18,7 @@
 #include <microStore/Adapters/UniversalFileSystem.h>
 
 #include <algorithm>
+#include <ctype.h>
 #include <deque>
 #include <errno.h>
 #include <exception>
@@ -77,7 +78,7 @@ constexpr size_t kInboundLinksMax = 6;
 constexpr size_t kIncomingResourcesMax = 2;
 constexpr size_t kOverhead = JINX_LXMF_HASH_LEN + JINX_LXMF_SIGNATURE_LEN;
 /* The longest message taken, as it is carried: airtime, not a protocol limit. */
-constexpr size_t kMessageMax = 16U * 1024U;
+constexpr size_t kMessageMax = 200U * 1024U;
 constexpr size_t kQueueMax = 8;
 
 /* IDs of messages already delivered, kept across restarts: a message sent again, by its sender or by a
@@ -510,6 +511,7 @@ struct Outgoing {
     RNS::Bytes destination;
     std::string text;
     uint64_t timestampMs;
+    RNS::Bytes fields; // the message's fields map, packed; empty for none
 };
 
 struct Pending {
@@ -532,6 +534,7 @@ struct Pending {
     uint64_t timestampMs = 0;
     RNS::Bytes destination;
     std::string text;
+    RNS::Bytes fields;
     /* The tries for a link ran out and it is going to a propagation node, to be held there. */
     bool propagated = false;
     /* The recipient hash and the encrypted rest, then the stamp once it is found. */
@@ -683,6 +686,286 @@ uint64_t senderTimestampMs(double seconds)
     return static_cast<uint64_t>(seconds * 1000.0);
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Fields: what a message carries besides its text. Read straight from msgpack, borrowing from the message.
+// ---------------------------------------------------------------------------------------------------------
+
+constexpr uint64_t kFieldTelemetry = 0x02;
+constexpr uint64_t kFieldFiles = 0x05;
+constexpr uint64_t kFieldImage = 0x06;
+constexpr uint64_t kFieldAudio = 0x07;
+constexpr uint64_t kSensorLocation = 0x02;
+
+struct Pack {
+    const uint8_t *at;
+    const uint8_t *end;
+    bool need(size_t count) const { return (size_t)(end - at) >= count; }
+    uint64_t be(size_t count)
+    {
+        uint64_t value = 0;
+        for (size_t i = 0; i < count; i++)
+            value = (value << 8) | at[i];
+        at += count;
+        return value;
+    }
+};
+
+/* Skips one value of any type. */
+bool packSkip(Pack &p, int depth = 0)
+{
+    if (depth > 8 || !p.need(1))
+        return false;
+    const uint8_t type = *p.at++;
+    size_t length = 0, items = 0;
+    if (type <= 0x7f || type >= 0xe0 || type == 0xc0 || type == 0xc2 || type == 0xc3)
+        return true;
+    if ((type & 0xe0) == 0xa0)
+        length = type & 0x1f;
+    else if ((type & 0xf0) == 0x90)
+        items = type & 0x0f;
+    else if ((type & 0xf0) == 0x80)
+        items = 2U * (type & 0x0f);
+    else {
+        switch (type) {
+        case 0xc4: case 0xd9: if (!p.need(1)) return false; length = (size_t)p.be(1); break;
+        case 0xc5: case 0xda: if (!p.need(2)) return false; length = (size_t)p.be(2); break;
+        case 0xc6: case 0xdb: if (!p.need(4)) return false; length = (size_t)p.be(4); break;
+        case 0xcc: case 0xd0: length = 1; break;
+        case 0xcd: case 0xd1: length = 2; break;
+        case 0xca: case 0xce: case 0xd2: length = 4; break;
+        case 0xcb: case 0xcf: case 0xd3: length = 8; break;
+        case 0xdc: if (!p.need(2)) return false; items = (size_t)p.be(2); break;
+        case 0xdd: if (!p.need(4)) return false; items = (size_t)p.be(4); break;
+        case 0xde: if (!p.need(2)) return false; items = 2U * (size_t)p.be(2); break;
+        case 0xdf: if (!p.need(4)) return false; items = 2U * (size_t)p.be(4); break;
+        case 0xd4: length = 2; break;
+        case 0xd5: length = 3; break;
+        case 0xd6: length = 5; break;
+        case 0xd7: length = 9; break;
+        case 0xd8: length = 17; break;
+        case 0xc7: if (!p.need(1)) return false; length = (size_t)p.be(1) + 1U; break;
+        case 0xc8: if (!p.need(2)) return false; length = (size_t)p.be(2) + 1U; break;
+        case 0xc9: if (!p.need(4)) return false; length = (size_t)p.be(4) + 1U; break;
+        default: return false;
+        }
+    }
+    if (!p.need(length))
+        return false;
+    p.at += length;
+    for (size_t i = 0; i < items; i++) {
+        if (!packSkip(p, depth + 1))
+            return false;
+    }
+    return true;
+}
+
+bool packUint(Pack &p, uint64_t &value)
+{
+    if (!p.need(1))
+        return false;
+    const uint8_t type = *p.at;
+    if (type <= 0x7f) {
+        value = type;
+        p.at++;
+        return true;
+    }
+    const size_t size = type == 0xcc ? 1 : type == 0xcd ? 2 : type == 0xce ? 4 : type == 0xcf ? 8 : 0;
+    if (size == 0 || !p.need(1 + size))
+        return false;
+    p.at++;
+    value = p.be(size);
+    return true;
+}
+
+/* Bytes or text: both are a length and that many bytes. */
+bool packBlob(Pack &p, const uint8_t *&data, size_t &length)
+{
+    if (!p.need(1))
+        return false;
+    const uint8_t type = *p.at;
+    size_t head = 0;
+    if ((type & 0xe0) == 0xa0) {
+        length = type & 0x1f;
+        p.at++;
+    } else {
+        head = (type == 0xc4 || type == 0xd9) ? 1 : (type == 0xc5 || type == 0xda) ? 2 : (type == 0xc6 || type == 0xdb) ? 4 : 0;
+        if (head == 0 || !p.need(1 + head))
+            return false;
+        p.at++;
+        length = (size_t)p.be(head);
+    }
+    if (!p.need(length))
+        return false;
+    data = p.at;
+    p.at += length;
+    return true;
+}
+
+bool packArray(Pack &p, size_t &items)
+{
+    if (!p.need(1))
+        return false;
+    const uint8_t type = *p.at;
+    if ((type & 0xf0) == 0x90) {
+        items = type & 0x0f;
+        p.at++;
+        return true;
+    }
+    if (type == 0xdc && p.need(3)) {
+        p.at++;
+        items = (size_t)p.be(2);
+        return true;
+    }
+    return false;
+}
+
+bool packMap(Pack &p, size_t &pairs)
+{
+    if (!p.need(1))
+        return false;
+    const uint8_t type = *p.at;
+    if ((type & 0xf0) == 0x80) {
+        pairs = type & 0x0f;
+        p.at++;
+        return true;
+    }
+    if (type == 0xde && p.need(3)) {
+        p.at++;
+        pairs = (size_t)p.be(2);
+        return true;
+    }
+    return false;
+}
+
+/* Sideband's telemetry: a map of sensor to reading. The location is seven values, the first three being
+ * latitude and longitude in millionths of a degree and the altitude in centimeters, each as four bytes. */
+void readTelemetry(const uint8_t *from, const uint8_t *data, size_t length)
+{
+    Pack p = {data, data + length};
+    size_t pairs = 0;
+    if (!packMap(p, pairs))
+        return;
+    uint64_t time = 0;
+    for (size_t i = 0; i < pairs; i++) {
+        uint64_t sensor = 0;
+        if (!packUint(p, sensor))
+            return;
+        if (sensor == 0x01) {
+            if (!packUint(p, time))
+                return;
+            continue;
+        }
+        if (sensor != kSensorLocation) {
+            if (!packSkip(p))
+                return;
+            continue;
+        }
+        size_t items = 0;
+        const uint8_t *part[3] = {};
+        size_t size[3] = {};
+        if (!packArray(p, items) || items < 3)
+            return;
+        for (size_t k = 0; k < 3; k++) {
+            if (!packBlob(p, part[k], size[k]) || size[k] != 4)
+                return;
+        }
+        auto signed32 = [](const uint8_t *b) { return (int32_t)(((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3]); };
+        const int32_t lat = signed32(part[0]), lon = signed32(part[1]), alt = signed32(part[2]);
+        if (lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000 || (lat == 0 && lon == 0))
+            return;
+        if (events.position)
+            events.position(from, lat * 10, lon * 10, alt / 100, (uint32_t)time);
+        return;
+    }
+}
+
+/* Hands one attachment to the firmware and says in `note` what became of it, for the message's text. */
+void giveAttachment(const uint8_t *from, const std::string &name, const uint8_t *data, size_t length, std::string &note)
+{
+    char stored[96] = {};
+    if (events.attachment)
+        events.attachment(from, name.c_str(), data, length, stored);
+    char line[200];
+    if (stored[0])
+        snprintf(line, sizeof(line), "\n[%s, %u bytes: %s]", name.c_str(), (unsigned)length, stored);
+    else
+        snprintf(line, sizeof(line), "\n[%s, %u bytes: not kept]", name.c_str(), (unsigned)length);
+    note += line;
+}
+
+/* A name that is safe as a file name: letters, digits, dot, dash and underscore of what was sent. */
+std::string safeName(const uint8_t *text, size_t length, const char *fallback)
+{
+    std::string name;
+    for (size_t i = 0; i < length && name.size() < 40; i++) {
+        const char c = (char)text[i];
+        if (isalnum((unsigned char)c) || c == '.' || c == '-' || c == '_')
+            name += c;
+        else if (c == ' ')
+            name += '_';
+    }
+    while (!name.empty() && name.front() == '.')
+        name.erase(name.begin());
+    return name.empty() ? std::string(fallback) : name;
+}
+
+/* Walks a message's fields: the sender's position, and files, a picture or a voice recording to keep.
+ * True when the message carried telemetry. */
+bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint64_t id, std::string &note)
+{
+    Pack p = {fields, fields + length};
+    size_t pairs = 0;
+    bool telemetry = false;
+    if (fields == nullptr || !packMap(p, pairs))
+        return false;
+    char tag[12];
+    snprintf(tag, sizeof(tag), "%08x", (unsigned)(id & 0xffffffffU));
+    for (size_t i = 0; i < pairs; i++) {
+        uint64_t field = 0;
+        if (!packUint(p, field)) {
+            /* A key that is not a number: skip the pair. */
+            if (!packSkip(p) || !packSkip(p))
+                return telemetry;
+            continue;
+        }
+        const uint8_t *data = nullptr;
+        size_t size = 0, items = 0;
+        if (field == kFieldTelemetry) {
+            if (!packBlob(p, data, size))
+                return telemetry;
+            telemetry = true;
+            readTelemetry(from, data, size);
+        } else if (field == kFieldFiles) {
+            /* a list of [name, bytes] */
+            if (!packArray(p, items))
+                return telemetry;
+            for (size_t k = 0; k < items; k++) {
+                size_t two = 0, nameLen = 0;
+                const uint8_t *name = nullptr;
+                if (!packArray(p, two) || two != 2 || !packBlob(p, name, nameLen) || !packBlob(p, data, size))
+                    return telemetry;
+                giveAttachment(from, safeName(name, nameLen, "file.bin"), data, size, note);
+            }
+        } else if (field == kFieldImage) {
+            /* [format, bytes], the format being the file name's ending */
+            size_t formatLen = 0;
+            const uint8_t *format = nullptr;
+            if (!packArray(p, items) || items != 2 || !packBlob(p, format, formatLen) || !packBlob(p, data, size))
+                return telemetry;
+            giveAttachment(from, std::string("image-") + tag + "." + safeName(format, formatLen, "img"), data, size, note);
+        } else if (field == kFieldAudio) {
+            /* [mode, bytes]: Codec2 below 0x10, Opus in Ogg from there */
+            uint64_t mode = 0;
+            if (!packArray(p, items) || items != 2 || !packUint(p, mode) || !packBlob(p, data, size))
+                return telemetry;
+            giveAttachment(from, std::string("voice-") + tag + (mode >= 0x10 ? ".ogg" : ".c2"), data, size, note);
+        } else if (!packSkip(p)) {
+            return telemetry;
+        }
+    }
+    return telemetry;
+}
+
 uint64_t delivered[kDeliveredMax];
 uint32_t deliveredNext = 0, deliveredCount = 0;
 std::string deliveredPath;
@@ -801,8 +1084,16 @@ bool receiveMessage(const RNS::Bytes &data, bool collected = false)
         used = (size_t)snprintf(inboundText, sizeof(inboundText), "%s\n", payload.title);
     bool truncated = payload.truncated;
     jinx_lxmf_copy_text(payload.content, payload.content_len, &inboundText[used], sizeof(inboundText) - used, &truncated);
+    std::string note;
+    const bool telemetry = readFields(sourceHash.data(), payload.fields, payload.fields_len, id, note);
+    if (inboundText[0] == '\0' && note.empty() && telemetry)
+        return true; // a position and nothing to read: it has gone to the map
+    if (!note.empty()) {
+        const size_t have = strlen(inboundText);
+        snprintf(inboundText + have, sizeof(inboundText) - have, "%s", have ? note.c_str() : note.c_str() + 1);
+    }
     if (inboundText[0] == '\0')
-        strcpy(inboundText, "(no text)"); // fields only: an attachment, say
+        strcpy(inboundText, "(no text)"); // fields this does not know
     counters.received++;
     if (events.message)
         events.message(sourceHash.data(), inboundText, truncated, senderTimestampMs(payload.timestamp_s));
@@ -952,11 +1243,17 @@ bool buildMessage(RNS::Bytes &message)
     uint8_t *packed = payload.writable(room);
     if (packed == nullptr)
         return false;
-    const size_t payloadLen =
+    size_t payloadLen =
         jinx_lxmf_pack_payload((double)pending.timestampMs / 1000.0, "", pending.text.c_str(), packed, room);
     if (payloadLen == 0U)
         return false;
+    if (pending.fields) {
+        /* The payload ends with its fields, packed as an empty map: that byte makes way for the real ones. */
+        payloadLen--;
+    }
     payload.resize(payloadLen);
+    if (pending.fields)
+        payload.append(pending.fields);
     RNS::Bytes hashedPart(pending.destination);
     hashedPart.append(inbound.hash());
     hashedPart.append(payload);
@@ -1182,7 +1479,7 @@ void processOutbound()
             processPropagated();
             return;
         }
-        if (pending.text.size() + kOverhead + 16U <= JINX_LXMF_PACKET_MAX) {
+        if (pending.text.size() + pending.fields.size() + kOverhead + 16U <= JINX_LXMF_PACKET_MAX) {
             logf(2, "LXMF: message 0x%08x: no link; sending it as single packets", (unsigned)pending.id);
             pending.opportunistic = true;
             pending.attempts = 0U;
@@ -1678,6 +1975,7 @@ void startNext()
     pending.timestampMs = next.timestampMs;
     pending.destination = next.destination;
     pending.text = next.text;
+    pending.fields = next.fields;
     processOutbound();
 }
 
@@ -1906,6 +2204,37 @@ bool send(const uint8_t to[HASH_LEN], const char *text, uint32_t id)
     out.destination = RNS::Bytes(to, HASH_LEN);
     out.text = text;
     out.timestampMs = jinx_rns_time_ms();
+    int32_t lat = 0, lon = 0, alt = 0;
+    uint32_t fixed = 0;
+    if (config.sharePosition && jinx_rns_own_position(&lat, &lon, &alt, &fixed)) {
+        /* Fields {telemetry: {time, location: [latitude, longitude, altitude, speed, bearing, accuracy,
+         * time of the fix]}} as Sideband packs them. */
+        const uint32_t now = (uint32_t)(out.timestampMs / 1000ULL);
+        uint8_t t[64];
+        size_t n = 0;
+        auto be32 = [&t, &n](uint32_t v) { t[n++] = (uint8_t)(v >> 24); t[n++] = (uint8_t)(v >> 16); t[n++] = (uint8_t)(v >> 8); t[n++] = (uint8_t)v; };
+        auto bin4 = [&t, &n, &be32](uint32_t v) { t[n++] = 0xc4; t[n++] = 4; be32(v); };
+        t[n++] = 0x82;
+        t[n++] = 0x01;
+        t[n++] = 0xce;
+        be32(now);
+        t[n++] = 0x02;
+        t[n++] = 0x97;
+        bin4((uint32_t)(lat / 10));
+        bin4((uint32_t)(lon / 10));
+        bin4((uint32_t)(alt * 100));
+        bin4(0);
+        bin4(0);
+        t[n++] = 0xc4;
+        t[n++] = 2;
+        t[n++] = 0;
+        t[n++] = 0;
+        t[n++] = 0xce;
+        be32(fixed ? fixed : now);
+        uint8_t head[4] = {0x81, 0x02, 0xc4, (uint8_t)n};
+        out.fields = RNS::Bytes(head, sizeof(head));
+        out.fields.append(t, n);
+    }
     queue.push_back(out);
     return true;
 }
@@ -1921,6 +2250,11 @@ void setName(const char *name)
     config.name[NAME_LIMIT] = '\0';
     if (isRunning)
         announceRequested = true;
+}
+
+void setSharePosition(bool share)
+{
+    config.sharePosition = share;
 }
 
 void status(Status &out)
