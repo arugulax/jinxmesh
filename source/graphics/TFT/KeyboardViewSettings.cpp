@@ -11,6 +11,7 @@
 #include "meshtastic/apponly.pb.h"
 #include "util/ILog.h"
 #include <algorithm>
+#include <strings.h>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -259,8 +260,8 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
 
     switch (of) {
     case Page::Root: {
-        // Radio is first only while the region has to be set. Afterwards it sits near the end: a slip of
-        // the OK key at the top of the list must not land in the settings that take a unit off its mesh.
+        // The order here does not matter: the list is sorted by name below. Radio is first only while the
+        // region has to be set.
         if (noRegion)
             rows.push_back({Setting::PageRadio, "Radio", "Set the region", 0, true});
         size_t used = 0;
@@ -457,6 +458,16 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
     }
     extraRows(of, rows);
     rnsRows(of, rows);
+    if (of == Page::Root) {
+        // The pages by their names, A to Z, with System at the end. One exception stays: while the region is not
+        // set, Radio leads the list, because nothing works until it is.
+        const auto rank = [](const SettingRow &row) { return row.id == Setting::PageRadio && row.alert ? 0 : row.id == Setting::PageSystem ? 2 : 1; };
+        std::stable_sort(rows.begin(), rows.end(), [&rank](const SettingRow &a, const SettingRow &b) {
+            if (rank(a) != rank(b))
+                return rank(a) < rank(b);
+            return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
+        });
+    }
     return rows;
 }
 
