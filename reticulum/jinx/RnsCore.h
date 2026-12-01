@@ -42,9 +42,16 @@ struct Config {
     uint32_t announceSeconds;
     /// Forward other people's traffic between the interfaces (a transport node). Off: a leaf.
     bool transport;
+    /// The propagation node that holds messages for whoever is away: its address as 32 hex digits, or empty.
+    char propagationNode[33];
+    /// With no node set: use the nearest one heard.
+    bool autoNode;
+    /// Seconds between collections from the node set; 0: only when asked.
+    uint32_t syncSeconds;
 };
 
-enum Delivery { SENT = 1, DELIVERED = 2, FAILED = 3 };
+/// HELD: a propagation node has it and keeps it for the recipient; nothing more will be heard of it.
+enum Delivery { SENT = 1, DELIVERED = 2, FAILED = 3, HELD = 4 };
 
 struct Events {
     /// An LXMF delivery destination was heard: someone who can be written to.
@@ -75,6 +82,11 @@ struct Status {
     uint32_t tcpConnects;
     uint32_t exceptions;
     uint8_t queued;
+    char propagationNode[33]; // the one in use, empty for none
+    uint8_t propagationHops;
+    uint32_t propagationCost; // the stamp it asks for, in bits
+    uint32_t held, collected;
+    const char *syncResult;   // how the last collection went
 };
 
 /**
@@ -97,6 +109,8 @@ void status(Status &out);
 bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops);
 /// Asks the network for a path to the destination; the answer shows in pathTo() some seconds later.
 void requestPath(const uint8_t hash[HASH_LEN]);
+/// Collects what the propagation node holds for this device, on the next pass.
+void collect();
 /// Writes what is worth keeping across a restart (paths, known destinations).
 void persist();
 

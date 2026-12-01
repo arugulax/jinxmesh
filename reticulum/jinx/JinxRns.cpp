@@ -130,6 +130,10 @@ void defaults()
     rnsConfig.profile.powerDbm = 14;
     rnsConfig.profile.preamble = 18;
     rnsConfig.announceSeconds = 30 * 60;
+    /* The nearest propagation node heard holds messages for whoever is away; what it holds for this device is
+     * collected only when asked, until a node is set by hand. */
+    rnsConfig.autoNode = true;
+    rnsConfig.syncSeconds = 30 * 60;
 }
 
 bool applySetting(const std::string &key, const std::string &value)
@@ -171,6 +175,29 @@ bool applySetting(const std::string &key, const std::string &value)
         if (number < -9 || number > 22)
             return false;
         rnsConfig.profile.powerDbm = (int8_t)number;
+    } else if (key == "pnode") {
+        /* "auto": the nearest heard; "none" or empty with auto off: none; otherwise an address */
+        std::string hex;
+        for (char c : value) {
+            if (c != ' ' && c != '<' && c != '>')
+                hex += (char)tolower((unsigned char)c);
+        }
+        if (hex.empty() || hex == "auto") {
+            rnsConfig.propagationNode[0] = '\0';
+            rnsConfig.autoNode = true;
+        } else if (hex == "none") {
+            rnsConfig.propagationNode[0] = '\0';
+            rnsConfig.autoNode = false;
+        } else {
+            if (hex.size() != 32 || hex.find_first_not_of("0123456789abcdef") != std::string::npos)
+                return false;
+            strcpy(rnsConfig.propagationNode, hex.c_str());
+            rnsConfig.autoNode = false;
+        }
+    } else if (key == "sync_s") {
+        if (number < 0 || (number > 0 && number < 60))
+            return false;
+        rnsConfig.syncSeconds = (uint32_t)number;
     } else if (key == "transport") {
         rnsConfig.transport = number != 0;
     } else if (key == "announce_s") {
@@ -209,16 +236,18 @@ void loadSettings()
 
 bool saveSettings()
 {
-    char text[512];
+    char text[640];
     const bool ownName = strcmp(rnsConfig.name, owner.long_name) == 0;
     const int length = snprintf(text, sizeof(text),
                                 "name=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
-                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\n",
+                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\npnode=%s\nsync_s=%u\n",
                                 ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
                                 rnsConfig.lora ? 1 : 0, (unsigned)rnsConfig.profile.frequencyHz,
                                 (unsigned)rnsConfig.profile.bandwidthHz, (unsigned)rnsConfig.profile.spreadingFactor,
                                 (unsigned)rnsConfig.profile.codingRate, (int)rnsConfig.profile.powerDbm,
-                                (unsigned)rnsConfig.announceSeconds, rnsConfig.transport ? 1 : 0);
+                                (unsigned)rnsConfig.announceSeconds, rnsConfig.transport ? 1 : 0,
+                                rnsConfig.propagationNode[0] ? rnsConfig.propagationNode : rnsConfig.autoNode ? "auto" : "none",
+                                (unsigned)rnsConfig.syncSeconds);
     return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
 }
 
@@ -550,6 +579,11 @@ void onDelivery(uint32_t id, jinxrns::Delivery state, const char *reason)
         LOG_INFO("Reticulum: message 0x%08x delivered", (unsigned)id);
         routingToView(to ? to : nodeDB->getNodeNum(), id, meshtastic_Routing_Error_NONE);
         break;
+    case jinxrns::HELD:
+        /* A propagation node keeps it for the recipient. The view already shows it as gone out, which is
+         * all that is known: whether it is ever collected is not reported back. */
+        LOG_INFO("Reticulum: message 0x%08x is held by the propagation node", (unsigned)id);
+        break;
     case jinxrns::FAILED:
         LOG_WARN("Reticulum: message 0x%08x failed: %s", (unsigned)id, reason ? reason : "");
         routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_MAX_RETRANSMIT);
@@ -774,6 +808,14 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->lora_enabled = rnsConfig.lora;
     out->announce_s = rnsConfig.announceSeconds;
     out->transport = rnsConfig.transport;
+    strncpy(out->pnode, status.propagationNode, sizeof(out->pnode) - 1);
+    out->pnode_hops = status.propagationHops;
+    out->pnode_cost = (uint8_t)status.propagationCost;
+    out->pnode_mode = rnsConfig.propagationNode[0] ? 2 : rnsConfig.autoNode ? 1 : 0;
+    out->sync_s = rnsConfig.syncSeconds;
+    out->held = status.held;
+    out->collected = status.collected;
+    strncpy(out->sync_result, status.syncResult ? status.syncResult : "", sizeof(out->sync_result) - 1);
     return 1;
 }
 
@@ -791,6 +833,14 @@ extern "C" int jinxmesh_rns_peer_address(uint32_t node, char out[33])
     if (!peer || !out)
         return 0;
     hexOf(peer->hash, jinxrns::HASH_LEN, out);
+    return 1;
+}
+
+extern "C" int jinxmesh_rns_collect(void)
+{
+    if (!jinxrns::running())
+        return 0;
+    jinxrns::collect();
     return 1;
 }
 

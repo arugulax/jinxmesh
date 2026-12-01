@@ -53,6 +53,12 @@ typedef struct {
     uint8_t lora_enabled; // wanted by the settings; lora_online says whether the radio answers
     uint32_t announce_s;  // seconds between announces, 0: only at the start
     uint8_t transport;    // forwards for others
+    char pnode[33];       // the propagation node in use, empty for none
+    uint8_t pnode_hops, pnode_cost;
+    uint8_t pnode_mode;   // 0 none, 1 the nearest heard, 2 set by hand
+    uint32_t sync_s;      // seconds between collections from a node set by hand, 0: only when asked
+    uint32_t held, collected;
+    char sync_result[48]; // how the last collection went
 } jinxmesh_rns_status_t;
 
 /// 1 when filled, 0 when this build has no Reticulum.
@@ -61,6 +67,8 @@ int jinxmesh_rns_status(jinxmesh_rns_status_t *out);
 int jinxmesh_rns_announce(void);
 /// The LXMF address behind a node number, as 32 hex digits. 1 when known.
 int jinxmesh_rns_peer_address(uint32_t node, char out[33]);
+/// Collects what the propagation node holds for this device. 1 when asked.
+int jinxmesh_rns_collect(void);
 /// Whether a path to the node is known, and its hops. 1 when known.
 int jinxmesh_rns_path(uint32_t node, uint8_t *hops);
 /// Asks the network for a path to the node. 1 when asked.
@@ -69,7 +77,7 @@ int jinxmesh_rns_find_path(uint32_t node);
 /// number. 1 when added or already there.
 int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node);
 /// Sets one of: name, tcp_host, tcp_port, lora, frequency_hz, bandwidth_hz, spreading_factor, coding_rate,
-/// power_dbm, announce_s, transport. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
+/// power_dbm, announce_s, transport, pnode (an address, "auto" or "none"), sync_s. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
 int jinxmesh_rns_set(const char *key, const char *value);
 
 #ifdef __cplusplus

@@ -9,6 +9,7 @@
 #include "RnsCore.h"
 
 #include "LxmfFormat.h"
+#include "LxmfStamp.h"
 #include "RnsFrame.h"
 #include "RnsHdlc.h"
 #include "RnsPort.h"
@@ -78,6 +79,25 @@ constexpr size_t kOverhead = JINX_LXMF_HASH_LEN + JINX_LXMF_SIGNATURE_LEN;
 /* The longest message taken, as it is carried: airtime, not a protocol limit. */
 constexpr size_t kMessageMax = 16U * 1024U;
 constexpr size_t kQueueMax = 8;
+
+/* IDs of messages already delivered, kept across restarts: a message sent again, by its sender or by a
+ * propagation node, is taken once. */
+constexpr size_t kDeliveredMax = 256;
+/* Stamp candidates tried per pass of the loop, some tens of milliseconds, so a stamp that takes seconds does
+ * not hold up the radio; and the workblock first, in slices of about the same time. */
+constexpr uint32_t kStampSliceAttempts = 1024;
+constexpr uint32_t kStampSliceRounds = 25;
+/* Each bit doubles the work. A node that was set by hand may ask more than one picked from announces, which
+ * anyone can send. */
+constexpr uint32_t kStampCostMax = 22;
+constexpr uint32_t kStampCostAutoMax = 16;
+constexpr const char *kPropagationAspect = "propagation";
+constexpr uint64_t kNodeRequestIntervalMs = 5ULL * 60ULL * 1000ULL;
+constexpr uint64_t kSyncDeadlineMs = 15ULL * 60ULL * 1000ULL;
+constexpr uint8_t kSyncRoundsMax = 8;
+constexpr size_t kSyncBatch = 8;
+constexpr uint32_t kSyncLimitKb = kMessageMax / 1000U + 1U;
+constexpr const char *kSyncPath = "/get";
 
 Events events = {};
 Config config = {};
@@ -512,6 +532,11 @@ struct Pending {
     uint64_t timestampMs = 0;
     RNS::Bytes destination;
     std::string text;
+    /* The tries for a link ran out and it is going to a propagation node, to be held there. */
+    bool propagated = false;
+    /* The recipient hash and the encrypted rest, then the stamp once it is found. */
+    RNS::Bytes propagationMessage;
+    bool stamped = false;
 };
 
 std::deque<Outgoing> queue;
@@ -536,6 +561,50 @@ uint64_t senderPathLastMs = 0;
  * packet to the receive callback and then asks whether to prove it. */
 bool withholdProof = false;
 char inboundText[TEXT_MAX + 1];
+
+/* The propagation node messages go to: the one set, or the nearest active one heard. */
+struct PropagationNode {
+    RNS::Bytes destination;
+    jinx_lxmf_propagation_node_t info = {};
+    uint8_t hops = 0;
+};
+PropagationNode propagationNode;
+RNS::Bytes setNode;
+uint64_t setNodeRequestedMs = 0;
+uint32_t setNodeRequests = 0;
+RNS::HAnnounceHandler propagationHandler;
+/* The link to the propagation node, kept like the direct one. */
+RNS::Link propagationLink({RNS::Type::NONE});
+RNS::Bytes propagationPeer;
+/* The stamp being searched for, a slice per pass. */
+Stamp stamp;
+bool stampOpen = false;
+bool stampBuilt = false;
+uint8_t stampCandidate[STAMP_SIZE];
+uint32_t stampCost = 0;
+
+enum class SyncStep : uint8_t { idle, linking, listing, getting };
+/* Collecting what the propagation node holds: ask what it holds, ask for those, then say which arrived so it
+ * can delete them. */
+struct Sync {
+    SyncStep step = SyncStep::idle;
+    uint8_t tries = 0;
+    uint64_t nextTryMs = 0;
+    uint64_t deadlineMs = 0;
+    uint64_t lastMs = 0;
+    RNS::Bytes request; // the request an answer is awaited for
+    size_t listed = 0;
+    bool more = false; // the node held more than it sent: collect again at once
+    uint8_t rounds = 0;
+};
+Sync syncState;
+bool syncRequested = false;
+/* A collection that left a message on the node (its sender was not known yet) is repeated a few times. */
+constexpr uint8_t kSyncRetriesMax = 3;
+constexpr uint64_t kSyncRetryWaitMs = 30000;
+uint8_t syncRetries = 0;
+uint64_t syncRetryAtMs = 0;
+const char *syncResult = "";
 
 bool anyInterfaceOnline()
 {
@@ -614,12 +683,67 @@ uint64_t senderTimestampMs(double seconds)
     return static_cast<uint64_t>(seconds * 1000.0);
 }
 
-/* A message from its sender hash on: the recipient hash is implied. */
-void receiveMessage(const RNS::Bytes &data)
+uint64_t delivered[kDeliveredMax];
+uint32_t deliveredNext = 0, deliveredCount = 0;
+std::string deliveredPath;
+
+/* The first eight bytes of a message hash; never 0. */
+uint64_t messageId(const RNS::Bytes &messageHash)
+{
+    uint64_t id = 0U;
+    memcpy(&id, messageHash.data(), messageHash.size() < sizeof(id) ? messageHash.size() : sizeof(id));
+    return id != 0U ? id : 1U;
+}
+
+bool deliveredHas(uint64_t id)
+{
+    for (uint32_t i = 0; i < deliveredCount; i++) {
+        if (delivered[i] == id)
+            return true;
+    }
+    return false;
+}
+
+void deliveredLoad()
+{
+    deliveredNext = deliveredCount = 0;
+    FILE *file = fopen(deliveredPath.c_str(), "rb");
+    if (file == nullptr)
+        return;
+    uint32_t head[2] = {};
+    if (fread(head, sizeof(head), 1, file) == 1 && head[0] < kDeliveredMax && head[1] <= kDeliveredMax &&
+        fread(delivered, sizeof(uint64_t), head[1], file) == head[1]) {
+        deliveredNext = head[0];
+        deliveredCount = head[1];
+    }
+    fclose(file);
+}
+
+void deliveredAdd(uint64_t id)
+{
+    if (deliveredHas(id))
+        return;
+    delivered[deliveredNext] = id;
+    deliveredNext = (deliveredNext + 1U) % kDeliveredMax;
+    if (deliveredCount < kDeliveredMax)
+        deliveredCount++;
+    /* Messages are rare next to announces: one small write each. */
+    FILE *file = fopen(deliveredPath.c_str(), "wb");
+    if (file != nullptr) {
+        const uint32_t head[2] = {deliveredNext, deliveredCount};
+        fwrite(head, sizeof(head), 1, file);
+        fwrite(delivered, sizeof(uint64_t), deliveredCount, file);
+        fclose(file);
+    }
+}
+
+/* A message from its sender hash on: the recipient hash is implied. collected: from a propagation node,
+ * which has no sender to try again. False: not taken, and worth offering again (the sender is not known yet). */
+bool receiveMessage(const RNS::Bytes &data, bool collected = false)
 {
     if (data.size() <= kOverhead || data.size() > kMessageMax) {
         counters.rejected++;
-        return;
+        return true;
     }
     const RNS::Bytes sourceHash = data.mid(0U, JINX_LXMF_HASH_LEN);
     const RNS::Bytes signature = data.mid(JINX_LXMF_HASH_LEN, JINX_LXMF_SIGNATURE_LEN);
@@ -629,9 +753,16 @@ void receiveMessage(const RNS::Bytes &data)
     if (!jinx_lxmf_unpack_payload(payloadBytes, payloadLen, &payload)) {
         counters.rejected++;
         logf(1, "LXMF: dropped a malformed message");
-        return;
+        return true;
     }
     RNS::Identity source = RNS::Identity::recall(sourceHash);
+    if (!source && collected) {
+        /* Its signature cannot be checked yet. The sender's announce is asked for and the message is left
+         * on the node: the next collection, a little later, can check it. */
+        requestSenderPath(sourceHash);
+        logf(1, "LXMF: a collected message is from a sender not heard yet; it stays on the node for now");
+        return false;
+    }
     if (!source) {
         /* Its signature can't be checked yet. Leave it unproven so the sender tries again, and ask for the
          * path that brings back the sender's announce, so the next try can be verified. */
@@ -639,7 +770,7 @@ void receiveMessage(const RNS::Bytes &data)
         requestSenderPath(sourceHash);
         counters.rejected++;
         logf(1, "LXMF: held back a message from an unannounced sender; asked for its path");
-        return;
+        return false;
     }
     /* The signature covers the payload without any stamp, which differs from the payload as sent only in
      * its first byte. */
@@ -648,18 +779,23 @@ void receiveMessage(const RNS::Bytes &data)
     if (signedBytes == nullptr ||
         jinx_lxmf_signed_payload(payloadBytes, &payload, signedBytes, payload.signed_len) == 0U) {
         counters.rejected++;
-        return;
+        return true;
     }
     RNS::Bytes hashedPart(inbound.hash());
     hashedPart.append(sourceHash);
     hashedPart.append(signedPayload);
     RNS::Bytes signedPart(hashedPart);
-    signedPart.append(RNS::Identity::full_hash(hashedPart));
+    const RNS::Bytes messageHash = RNS::Identity::full_hash(hashedPart);
+    signedPart.append(messageHash);
     if (!source.validate(signature, signedPart)) {
         counters.rejected++;
         logf(1, "LXMF: dropped a message with an invalid signature");
-        return;
+        return true;
     }
+    const uint64_t id = messageId(messageHash);
+    if (deliveredHas(id))
+        return true; // delivered before: proven again, shown once
+    deliveredAdd(id);
     size_t used = 0U;
     if (payload.title[0] != '\0')
         used = (size_t)snprintf(inboundText, sizeof(inboundText), "%s\n", payload.title);
@@ -670,6 +806,7 @@ void receiveMessage(const RNS::Bytes &data)
     counters.received++;
     if (events.message)
         events.message(sourceHash.data(), inboundText, truncated, senderTimestampMs(payload.timestamp_s));
+    return true;
 }
 
 /* Proves every message except one held back by receiveMessage. */
@@ -684,7 +821,7 @@ bool provePacket(const RNS::Packet &)
  * addressed to. */
 void receivePacket(const RNS::Bytes &data, const RNS::Packet &)
 {
-    receiveMessage(data);
+    (void)receiveMessage(data);
 }
 
 /* Over a link the whole message arrives, recipient hash first. This is how an LXMF client sends by default. */
@@ -692,7 +829,7 @@ void receiveWhole(const RNS::Bytes &data)
 {
     if (data.size() <= JINX_LXMF_HASH_LEN || !inbound || data.mid(0U, JINX_LXMF_HASH_LEN) != inbound.hash())
         return;
-    receiveMessage(data.mid(JINX_LXMF_HASH_LEN));
+    (void)receiveMessage(data.mid(JINX_LXMF_HASH_LEN));
 }
 
 void receiveOverLink(const RNS::Bytes &data, const RNS::Packet &)
@@ -785,6 +922,8 @@ void conclude(uint32_t id, Delivery state, const char *reason)
     pending.active = false;
     if (state == DELIVERED)
         counters.delivered++;
+    else if (state == HELD)
+        counters.held++;
     else
         counters.failed++;
     if (events.delivery)
@@ -916,6 +1055,13 @@ void dropLink()
 /* The outbound job waits out its interval; a link that has come up is what it was waiting for. */
 void linkReady(RNS::Link &link)
 {
+    if (propagationLink && propagationLink.hash() == link.hash()) {
+        logf(2, "LXMF: link to the propagation node up");
+        lastProcessMs = 0;
+        if (pending.active && pending.propagated && !pending.sending)
+            pending.nextAttemptMs = 0;
+        return;
+    }
     if (direct && direct.hash() == link.hash()) {
         logf(2, "LXMF: link up");
         lastProcessMs = 0;
@@ -932,7 +1078,8 @@ void resourceSent(const RNS::Resource &resource)
         return;
     sendingResource = RNS::Bytes();
     if (resource.status() == RNS::Type::Resource::COMPLETE) {
-        conclude(pending.id, DELIVERED, nullptr);
+        /* A propagation node holds it; only the recipient delivers. */
+        conclude(pending.id, pending.propagated ? HELD : DELIVERED, nullptr);
         return;
     }
     pending.sending = false;
@@ -991,8 +1138,14 @@ void sendOverLink()
  * for a path if there is not, and count the tries. A message that fits one packet is sent without a link
  * once the tries for one run out, which is what reaches a peer that can hear a packet and not hold a link.
  */
+void processPropagated();
+
 void processOutbound()
 {
+    if (pending.propagated) {
+        processPropagated();
+        return;
+    }
     if (pending.opportunistic) {
         processOpportunistic();
         return;
@@ -1019,6 +1172,16 @@ void processOutbound()
     if (now <= pending.nextAttemptMs)
         return;
     if (pending.attempts >= kMaxDeliveryAttempts) {
+        /* A recipient that holds no link is likely away: a propagation node keeps the message for it, where
+         * a lone packet would be lost. */
+        if (propagationNode.destination) {
+            logf(2, "LXMF: message 0x%08x: no link; it goes to the propagation node", (unsigned)pending.id);
+            pending.propagated = true;
+            pending.attempts = 0U;
+            pending.nextAttemptMs = 0;
+            processPropagated();
+            return;
+        }
         if (pending.text.size() + kOverhead + 16U <= JINX_LXMF_PACKET_MAX) {
             logf(2, "LXMF: message 0x%08x: no link; sending it as single packets", (unsigned)pending.id);
             pending.opportunistic = true;
@@ -1044,6 +1207,465 @@ void processOutbound()
     directPeer = pending.destination;
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Propagation node: messages for whoever is away, and collecting what it holds for this device
+// ---------------------------------------------------------------------------------------------------------
+
+void dropPropagationLink()
+{
+    if (propagationLink) {
+        try {
+            propagationLink.teardown();
+        } catch (const std::exception &failure) {
+            logf(1, "LXMF: link not closed: %s", failure.what());
+        }
+    }
+    propagationLink = RNS::Link({RNS::Type::NONE});
+    propagationPeer = RNS::Bytes();
+    if (pending.propagated)
+        sendingResource = RNS::Bytes();
+    if (pending.active && pending.propagated && pending.sending) {
+        /* What was in flight went with the link: this try is over. */
+        pending.sending = false;
+        pending.nextAttemptMs = jinx_rns_uptime_ms() + kDeliveryRetryWaitMs;
+    }
+}
+
+RNS::Destination propagationDestination(const RNS::Identity &node)
+{
+    return RNS::Destination(node, RNS::Type::Destination::OUT, RNS::Type::Destination::SINGLE, kAppName, kPropagationAspect);
+}
+
+void usePropagationNode(const PropagationNode &node)
+{
+    if (node.destination != propagationNode.destination) {
+        if (node.destination)
+            logf(2, "LXMF: propagation node <%s>, %u hops, stamp cost %u", node.destination.toHex().c_str(), (unsigned)node.hops,
+                 (unsigned)node.info.stamp_cost);
+        else
+            logf(2, "LXMF: no propagation node now");
+    }
+    propagationNode = node;
+}
+
+class PropagationAnnounces final : public RNS::AnnounceHandler
+{
+  public:
+    PropagationAnnounces() : RNS::AnnounceHandler("lxmf.propagation") {}
+    void received_announce(const RNS::Bytes &destinationHash, const RNS::Identity &, const RNS::Bytes &appData) override
+    {
+        jinx_lxmf_propagation_node_t info;
+        if ((!setNode && !config.autoNode) || (setNode && destinationHash != setNode) ||
+            !jinx_lxmf_parse_propagation_announce(appData.data(), appData.size(), &info))
+            return;
+        const uint8_t hops = RNS::Transport::hops_to(destinationHash);
+        const bool current = propagationNode.destination == destinationHash;
+        if (!info.active) {
+            if (current)
+                usePropagationNode(PropagationNode());
+        } else if (current || !propagationNode.destination || hops < propagationNode.hops) {
+            PropagationNode node;
+            node.destination = destinationHash;
+            node.info = info;
+            node.hops = hops;
+            usePropagationNode(node);
+        }
+    }
+};
+
+/* A node that is set is the only one used. Until its announce is heard, it is asked for: a path request
+ * brings back its announce data, which is all that choosing it needs. */
+void followPropagationSetting()
+{
+    if (!setNode || propagationNode.destination == setNode)
+        return;
+    const RNS::Bytes appData = RNS::Identity::recall_app_data(setNode);
+    jinx_lxmf_propagation_node_t info;
+    if (appData && jinx_lxmf_parse_propagation_announce(appData.data(), appData.size(), &info) && info.active &&
+        RNS::Transport::has_path(setNode)) {
+        PropagationNode node;
+        node.destination = setNode;
+        node.info = info;
+        node.hops = RNS::Transport::hops_to(setNode);
+        usePropagationNode(node);
+        return;
+    }
+    /* Asked only with an interface up (a request before that goes nowhere), a few times close together,
+     * then every few minutes. */
+    if (!anyInterfaceOnline())
+        return;
+    const uint64_t now = jinx_rns_uptime_ms();
+    const uint64_t wait = setNodeRequests < 3 ? 20000ULL : kNodeRequestIntervalMs;
+    if (setNodeRequestedMs == 0 || now - setNodeRequestedMs >= wait) {
+        setNodeRequests++;
+        setNodeRequestedMs = now ? now : 1;
+        logf(2, "LXMF: asking for the propagation node set (%s)",
+             !appData ? "never heard" : RNS::Transport::has_path(setNode) ? "its announce is not a propagation node's" : "no path");
+        RNS::Transport::request_path(setNode);
+    }
+}
+
+/* Encrypts the message for its recipient, as only the recipient may read what a propagation node holds, and
+ * starts the search for its stamp. False while the recipient's identity, which the encryption needs, is asked for. */
+bool preparePropagation()
+{
+    RNS::Identity peer = RNS::Identity::recall(pending.destination);
+    if (!peer) {
+        RNS::Transport::request_path(pending.destination);
+        return false;
+    }
+    RNS::Bytes message;
+    if (!buildMessage(message)) {
+        conclude(pending.id, FAILED, "could not be packed");
+        return false;
+    }
+    if (propagationNode.info.stamp_cost > (setNode ? kStampCostMax : kStampCostAutoMax)) {
+        conclude(pending.id, FAILED, "the propagation node asks for too costly a stamp");
+        return false;
+    }
+    RNS::Bytes lxmfData(pending.destination);
+    lxmfData.append(deliveryDestination(peer).encrypt(message));
+    const RNS::Bytes transientId = RNS::Identity::full_hash(lxmfData);
+    stampBuilt = false;
+    if (!stamp.start(transientId.data(), transientId.size(), STAMP_ROUNDS_PROPAGATION) ||
+        !jinx_rns_random(stampCandidate, sizeof(stampCandidate))) {
+        conclude(pending.id, FAILED, "stamp could not be made");
+        return false;
+    }
+    stampOpen = true;
+    stampCost = propagationNode.info.stamp_cost;
+    pending.propagationMessage = lxmfData;
+    pending.attempts = 0U;
+    return true;
+}
+
+/* One slice of the stamp search. Runs on every pass of the loop, not on the outbound job's interval. */
+void stampStep()
+{
+    if (!stampBuilt) {
+        stampBuilt = stamp.build(kStampSliceRounds);
+        return;
+    }
+    if (!stamp.search(stampCost, stampCandidate, kStampSliceAttempts))
+        return;
+    stampOpen = false;
+    pending.propagationMessage.append(stampCandidate, sizeof(stampCandidate));
+    pending.stamped = true;
+    lastProcessMs = 0;
+}
+
+/* Gives the stamped message to the propagation node: in one packet if it fits, as a resource if it does not. */
+void sendToPropagationNode()
+{
+    const RNS::Bytes &message = pending.propagationMessage;
+    const size_t room = message.size() + 16U;
+    RNS::Bytes wire;
+    uint8_t *out = wire.writable(room);
+    const size_t length = out == nullptr ? 0U
+                                         : jinx_lxmf_pack_propagation((double)jinx_rns_time_ms() / 1000.0, message.data(),
+                                                                      message.size(), out, room);
+    if (length == 0U) {
+        conclude(pending.id, FAILED, "could not be packed");
+        return;
+    }
+    wire.resize(length);
+    const uint32_t id = pending.id;
+    if (wire.size() <= JINX_LXMF_LINK_PACKET_MAX) {
+        RNS::Packet packet(propagationLink, wire);
+        RNS::PacketReceipt receipt = packet.receipt_send();
+        if (!receipt)
+            return;
+        receipt.set_timeout(kProofTimeoutSeconds);
+        receipt.set_delivery_handler([id](const RNS::PacketReceipt &) { conclude(id, HELD, nullptr); });
+        receipt.set_timeout_handler([id](const RNS::PacketReceipt &) {
+            if (pending.active && pending.id == id) {
+                pending.sending = false;
+                pending.linkFailed = true;
+            }
+        });
+    } else {
+        RNS::Resource resource(wire, propagationLink, true, false, resourceSent);
+        if (!resource)
+            return;
+        sendingResource = resource.hash();
+    }
+    reportSent();
+    pending.sending = true;
+}
+
+/*
+ * One step of a message going to a propagation node: encrypted for the recipient and stamped, then given to
+ * the node over a link. A node that turns the stamp down closes the link, which this counts as a failed try.
+ * Taken is all a sender learns: the node holds the message until the recipient asks for it.
+ */
+void processPropagated()
+{
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (!pending.propagationMessage) {
+        if (now <= pending.nextAttemptMs)
+            return;
+        if (pending.attempts >= kMaxDeliveryAttempts) {
+            conclude(pending.id, FAILED, "the peer is unknown");
+            return;
+        }
+        pending.attempts++;
+        pending.nextAttemptMs = now + kPathRequestWaitMs;
+        (void)preparePropagation();
+        return;
+    }
+    if (!pending.stamped)
+        return;
+    if (propagationLink && (pending.linkFailed || propagationPeer != propagationNode.destination))
+        dropPropagationLink();
+    pending.linkFailed = false;
+    if (propagationLink) {
+        switch (propagationLink.status()) {
+        case RNS::Type::Link::ACTIVE:
+            if (!pending.sending && now > pending.nextAttemptMs)
+                sendToPropagationNode();
+            return;
+        case RNS::Type::Link::CLOSED:
+            dropPropagationLink();
+            pending.sending = false;
+            pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
+            return;
+        default:
+            return; // still being established
+        }
+    }
+    if (now <= pending.nextAttemptMs)
+        return;
+    if (!propagationNode.destination) {
+        conclude(pending.id, FAILED, "no propagation node to hold it");
+        return;
+    }
+    if (pending.propagationMessage.size() + 32U > (size_t)propagationNode.info.transfer_limit_kb * 1000U) {
+        conclude(pending.id, FAILED, "too long for the propagation node");
+        return;
+    }
+    if (pending.attempts >= kMaxDeliveryAttempts) {
+        conclude(pending.id, FAILED, "the propagation node did not take it");
+        return;
+    }
+    pending.attempts++;
+    pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
+    RNS::Identity node = RNS::Identity::recall(propagationNode.destination);
+    if (!node || !RNS::Transport::has_path(propagationNode.destination)) {
+        RNS::Transport::request_path(propagationNode.destination);
+        pending.nextAttemptMs = now + kPathRequestWaitMs;
+        return;
+    }
+    propagationLink = RNS::Link(propagationDestination(node), linkReady);
+    propagationPeer = propagationNode.destination;
+}
+
+/* Ends a collection; a null result is one that went as it should. */
+void finishSync(const char *result)
+{
+    const bool more = result == nullptr && syncState.more && ++syncState.rounds < kSyncRoundsMax;
+    if (!more)
+        syncState.rounds = 0U;
+    syncState.step = SyncStep::idle;
+    syncState.request = RNS::Bytes();
+    syncResult = result != nullptr ? result : "done";
+    if (result != nullptr)
+        logf(1, "LXMF: collection: %s", result);
+    if (more)
+        syncRequested = true;
+}
+
+void syncAnswered(const RNS::RequestReceipt &receipt);
+void syncFailed(const RNS::RequestReceipt &receipt);
+
+bool sendSyncRequest(const uint8_t *packed, size_t length)
+{
+    const RNS::RequestReceipt receipt =
+        propagationLink.request(RNS::Bytes(kSyncPath), RNS::Bytes(packed, length), syncAnswered, syncFailed);
+    if (!receipt)
+        return false;
+    syncState.request = receipt.request_id();
+    return true;
+}
+
+/* What the node holds: ask for it. */
+void syncListed(const jinx_lxmf_blob_t *items, size_t count)
+{
+    syncState.listed = count;
+    if (count == 0U) {
+        finishSync(nullptr);
+        return;
+    }
+    uint8_t wants[kSyncBatch * JINX_LXMF_TRANSIENT_ID_LEN];
+    size_t wantCount = 0U;
+    for (size_t i = 0; i < count && i < kSyncBatch; i++) {
+        if (items[i].len == JINX_LXMF_TRANSIENT_ID_LEN) {
+            memcpy(&wants[wantCount * JINX_LXMF_TRANSIENT_ID_LEN], items[i].data, JINX_LXMF_TRANSIENT_ID_LEN);
+            wantCount++;
+        }
+    }
+    uint8_t packed[sizeof(wants) + 16U];
+    const uint8_t none = 0U;
+    const size_t length = jinx_lxmf_pack_sync_request(wants, wantCount, &none, 0U, kSyncLimitKb, packed, sizeof(packed));
+    if (length == 0U || !sendSyncRequest(packed, length)) {
+        finishSync("the request could not be sent");
+        return;
+    }
+    syncState.step = SyncStep::getting;
+}
+
+/* The messages, as the node holds them: recipient hash, then encrypted for the recipient. Each that arrived
+ * is named in haves, so the node deletes it. */
+void syncReceived(const jinx_lxmf_blob_t *items, size_t count)
+{
+    uint8_t haves[kSyncBatch * JINX_LXMF_TRANSIENT_ID_LEN];
+    size_t haveCount = 0U;
+    for (size_t i = 0; i < count && i < kSyncBatch; i++) {
+        const RNS::Bytes lxmfData(items[i].data, items[i].len);
+        if (lxmfData.size() > JINX_LXMF_HASH_LEN && lxmfData.mid(0U, JINX_LXMF_HASH_LEN) == inbound.hash()) {
+            const RNS::Bytes plain = inbound.decrypt(lxmfData.mid(JINX_LXMF_HASH_LEN));
+            bool taken = true;
+            if (plain) {
+                const uint32_t before = counters.received;
+                taken = receiveMessage(plain, true);
+                counters.collected += counters.received - before;
+            }
+            /* Nothing is proven here: a held-back message must not carry over to the next packet. */
+            withholdProof = false;
+            if (!taken) {
+                /* Left on the node, and asked for again a few times while its sender is looked up. */
+                if (syncRetries < kSyncRetriesMax) {
+                    syncRetries++;
+                    syncRetryAtMs = jinx_rns_uptime_ms() + kSyncRetryWaitMs;
+                }
+                continue;
+            }
+        }
+        memcpy(&haves[haveCount * JINX_LXMF_TRANSIENT_ID_LEN], RNS::Identity::full_hash(lxmfData).data(),
+               JINX_LXMF_TRANSIENT_ID_LEN);
+        haveCount++;
+    }
+    syncState.more = haveCount > 0U && count > 0U && syncState.listed > count;
+    if (haveCount > 0U) {
+        uint8_t packed[sizeof(haves) + 16U];
+        const size_t length = jinx_lxmf_pack_sync_request(nullptr, 0U, haves, haveCount, 0U, packed, sizeof(packed));
+        /* Unanswered, as the LXMF router sends it: a node that missed it offers the same messages again, and
+         * they are taken once. */
+        if (length > 0U)
+            (void)propagationLink.request(RNS::Bytes(kSyncPath), RNS::Bytes(packed, length));
+    }
+    finishSync(nullptr);
+}
+
+void syncAnswered(const RNS::RequestReceipt &receipt)
+{
+    if (!syncState.request || syncState.request != receipt.request_id())
+        return;
+    syncState.request = RNS::Bytes();
+    const RNS::Bytes response = receipt.get_response();
+    jinx_lxmf_blob_t items[kSyncBatch];
+    size_t count = 0U;
+    uint32_t error = 0U;
+    if (!jinx_lxmf_parse_sync_response(response.data(), response.size(), items, kSyncBatch, &count, &error))
+        finishSync("the node's answer was not understood");
+    else if (error == JINX_LXMF_SYNC_NO_IDENTITY)
+        finishSync("the node did not learn who was asking");
+    else if (error == JINX_LXMF_SYNC_NO_ACCESS)
+        finishSync("the node refused this identity");
+    else if (error != 0U)
+        finishSync("the node refused the request");
+    else if (syncState.step == SyncStep::listing)
+        syncListed(items, count);
+    else
+        syncReceived(items, count);
+}
+
+/* No answer in time: ask again, on a new link if this one has gone. */
+void syncFailed(const RNS::RequestReceipt &receipt)
+{
+    if (!syncState.request || syncState.request != receipt.request_id())
+        return;
+    syncState.request = RNS::Bytes();
+    if (++syncState.tries > kMaxDeliveryAttempts) {
+        finishSync("the node did not answer");
+        return;
+    }
+    syncState.step = SyncStep::linking;
+}
+
+/* One step of collecting from the propagation node: unasked every so often, or when asked. The link is the
+ * one messages go to the node on, opened here if there is none. */
+void processSync()
+{
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (syncState.step == SyncStep::idle) {
+        const bool asked = syncRequested;
+        syncRequested = false;
+        if (!propagationNode.destination) {
+            if (asked)
+                syncResult = setNode || config.autoNode ? "no propagation node heard" : "no propagation node set";
+            return;
+        }
+        /* Unasked, only from a node that was set by hand. */
+        const bool due = config.syncSeconds != 0 && setNode &&
+                         (syncState.lastMs == 0 || now - syncState.lastMs >= (uint64_t)config.syncSeconds * 1000ULL);
+        const bool again = syncRetryAtMs != 0 && now >= syncRetryAtMs;
+        if (!asked && !due && !again)
+            return;
+        syncRetryAtMs = 0;
+        if (asked || due)
+            syncRetries = 0;
+        const uint8_t rounds = syncState.rounds;
+        syncState = Sync();
+        syncState.rounds = rounds;
+        syncState.lastMs = now ? now : 1;
+        syncState.step = SyncStep::linking;
+        syncState.deadlineMs = now + kSyncDeadlineMs;
+        syncResult = "collecting";
+    }
+    if (now > syncState.deadlineMs) {
+        finishSync("the node did not answer in time");
+        return;
+    }
+    const bool linkUp = propagationLink && propagationLink.status() == RNS::Type::Link::ACTIVE;
+    if (syncState.step != SyncStep::linking) {
+        if (linkUp)
+            return; // awaiting the answer
+        syncState.request = RNS::Bytes();
+        syncState.step = SyncStep::linking;
+    }
+    if (propagationLink && propagationPeer != propagationNode.destination)
+        dropPropagationLink();
+    if (linkUp) {
+        propagationLink.identify(identity);
+        uint8_t packed[8];
+        const size_t length = jinx_lxmf_pack_sync_request(nullptr, 0U, nullptr, 0U, 0U, packed, sizeof(packed));
+        if (sendSyncRequest(packed, length))
+            syncState.step = SyncStep::listing;
+        return;
+    }
+    if (propagationLink) {
+        if (propagationLink.status() != RNS::Type::Link::CLOSED)
+            return; // still being established
+        dropPropagationLink();
+    }
+    if (now <= syncState.nextTryMs)
+        return;
+    if (syncState.tries >= kMaxDeliveryAttempts) {
+        finishSync("no link to the propagation node");
+        return;
+    }
+    syncState.tries++;
+    syncState.nextTryMs = now + kDeliveryRetryWaitMs;
+    RNS::Identity node = RNS::Identity::recall(propagationNode.destination);
+    if (!node || !RNS::Transport::has_path(propagationNode.destination)) {
+        RNS::Transport::request_path(propagationNode.destination);
+        syncState.nextTryMs = now + kPathRequestWaitMs;
+        return;
+    }
+    propagationLink = RNS::Link(propagationDestination(node), linkReady);
+    propagationPeer = propagationNode.destination;
+}
+
 void startNext()
 {
     if (queue.empty())
@@ -1062,6 +1684,8 @@ void startNext()
 void tickMessages()
 {
     const uint64_t now = jinx_rns_uptime_ms();
+    if (pending.active && pending.propagated && stampOpen)
+        stampStep();
     if (lastProcessMs != 0 && now - lastProcessMs < kProcessingIntervalMs && !(queue.size() && !pending.active))
         return;
     lastProcessMs = now ? now : 1;
@@ -1073,13 +1697,21 @@ void tickMessages()
         if (!pending.active && direct &&
             (direct.status() == RNS::Type::Link::CLOSED || direct.no_data_for() > kLinkIdleSeconds))
             dropLink();
+        followPropagationSetting();
+        processSync();
+        if (!pending.active && syncState.step == SyncStep::idle && propagationLink &&
+            (propagationLink.status() == RNS::Type::Link::CLOSED || propagationLink.no_data_for() > kLinkIdleSeconds))
+            dropPropagationLink();
     } catch (const std::exception &failure) {
         logf(0, "LXMF: %s", failure.what());
         counters.exceptions++;
         if (pending.active) {
             /* Often passing (no interface up yet): count it as a try, and let the tries run out as for any
              * other failure. */
-            dropLink();
+            if (pending.propagated)
+                dropPropagationLink();
+            else
+                dropLink();
             pending.sending = false;
             pending.attempts++;
             pending.nextAttemptMs = jinx_rns_uptime_ms() + kDeliveryRetryWaitMs;
@@ -1092,6 +1724,9 @@ void teardown()
 {
     try {
         dropLink();
+        dropPropagationLink();
+        stampOpen = false;
+        syncState = Sync();
         if (tcpInterface) {
             tcpInterface.stop();
             RNS::Transport::deregister_interface(tcpInterface);
@@ -1165,6 +1800,20 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
             announceHandler = std::make_shared<DeliveryAnnounces>();
             RNS::Transport::register_announce_handler(announceHandler);
         }
+        if (!propagationHandler) {
+            propagationHandler = std::make_shared<PropagationAnnounces>();
+            RNS::Transport::register_announce_handler(propagationHandler);
+        }
+        deliveredPath = std::string(config.storage) + "/lxmf_delivered.bin";
+        deliveredLoad();
+        setNode = RNS::Bytes();
+        if (strlen(config.propagationNode) == 2 * HASH_LEN)
+            setNode.assignHex(config.propagationNode);
+        setNodeRequestedMs = 0;
+        setNodeRequests = 0;
+        propagationNode = PropagationNode();
+        syncRequested = false;
+        syncResult = "";
         inbound = RNS::Destination(identity, RNS::Type::Destination::IN, RNS::Type::Destination::SINGLE, kAppName, kAspect);
         inbound.set_packet_callback(receivePacket);
         inbound.set_link_established_callback(linkEstablished);
@@ -1279,6 +1928,14 @@ void status(Status &out)
     out = counters;
     out.running = isRunning;
     out.queued = (uint8_t)(queue.size() + (pending.active ? 1 : 0));
+    out.syncResult = syncResult;
+    out.propagationNode[0] = '\0';
+    if (propagationNode.destination) {
+        strncpy(out.propagationNode, propagationNode.destination.toHex().c_str(), sizeof(out.propagationNode) - 1);
+        out.propagationNode[sizeof(out.propagationNode) - 1] = '\0';
+        out.propagationHops = propagationNode.hops;
+        out.propagationCost = propagationNode.info.stamp_cost;
+    }
     strncpy(out.tcpHost, config.tcpHost, sizeof(out.tcpHost) - 1);
     out.tcpPort = config.tcpPort;
     try {
@@ -1326,6 +1983,14 @@ void requestPath(const uint8_t hash[HASH_LEN])
         RNS::Transport::request_path(RNS::Bytes(hash, HASH_LEN));
     } catch (const std::exception &failure) {
         logf(1, "Reticulum: path not asked for: %s", failure.what());
+    }
+}
+
+void collect()
+{
+    if (isRunning) {
+        syncRequested = true;
+        lastProcessMs = 0;
     }
 }
 
