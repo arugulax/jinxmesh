@@ -158,9 +158,14 @@ void markRow(lv_obj_t *parent, int32_t y, int32_t height, bool focused, uint32_t
     lv_obj_set_style_radius(box(row, 6, 5, 6, height - 12, color), 2, LV_PART_MAIN);
     const int32_t rightWidth = right && right[0] ? 86 : 0;
     const int32_t width = c_width - 6 - 20 - 8 - rightWidth;
-    label(row, 20, sub ? 1 : (height - lv_font_get_line_height(font14)) / 2 - 1, width, font14, c_text, title);
-    if (sub)
-        label(row, 20, 18, width + rightWidth, font12, focused ? c_focusMuted : c_muted, sub);
+    lv_obj_t *titleLabel = label(row, 20, sub ? 1 : (height - lv_font_get_line_height(font14)) / 2 - 1, width, font14, c_text, title);
+    if (focused)
+        marquee(titleLabel);
+    if (sub) {
+        lv_obj_t *subLabel = label(row, 20, 18, width + rightWidth, font12, focused ? c_focusMuted : c_muted, sub);
+        if (focused)
+            marquee(subLabel);
+    }
     if (rightWidth)
         label(row, c_width - 6 - 8 - rightWidth, 5, rightWidth, font12, focused ? c_focusMuted : c_muted, right,
               LV_TEXT_ALIGN_RIGHT);

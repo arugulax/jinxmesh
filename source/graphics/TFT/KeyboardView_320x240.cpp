@@ -202,6 +202,7 @@ void KeyboardView_320x240::onKeyEvent(lv_event_t *e)
     }
     if (lv_event_get_code(e) == LV_EVENT_KEY && lv_event_get_key(e) == c_noKey)
         return; // not a key
+    c_marqueeStart = lv_tick_get(); // the focus may move: what scrolls starts over
     switch (lv_event_get_code(e)) {
     case LV_EVENT_KEY:
         view->handleKey(lv_event_get_key(e));

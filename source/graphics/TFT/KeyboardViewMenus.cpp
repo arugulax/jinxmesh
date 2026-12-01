@@ -291,7 +291,9 @@ void KeyboardView_320x240::renderMenu(void)
                 lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_PART_MAIN);
                 focusFrame(row, true, 4);
             }
-            label(row, focused ? 6 : 8, focused ? 2 : 4, c_pickWidth - 46, font14, c_text, popup.items[i].c_str());
+            lv_obj_t *item = label(row, focused ? 6 : 8, focused ? 2 : 4, c_pickWidth - 46, font14, c_text, popup.items[i].c_str());
+            if (focused)
+                marquee(item);
             if ((int32_t)i == popup.current)
                 lv_obj_set_style_radius(box(row, c_pickWidth - 32, focused ? 7 : 9, 6, 6, c_blue), 3, LV_PART_MAIN);
         }

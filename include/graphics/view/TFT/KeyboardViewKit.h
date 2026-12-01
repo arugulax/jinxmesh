@@ -286,6 +286,25 @@ inline lv_obj_t *label(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, const 
     return obj;
 }
 
+// when the focus last moved: what scrolls starts over from there, and not with every redraw
+inline uint32_t c_marqueeStart = 0;
+constexpr int32_t c_marqueePause = 900; // ms a text stands still before it starts to scroll
+
+/**
+ * Text of the focused item that does not fit its place scrolls through it, round and round, instead of ending
+ * in dots. The screen is drawn anew on every change, so the scrolling is put back to where it was: it runs
+ * by the time since the focus came here. Text that fits stays as it is. Call it once the label has its size.
+ */
+inline void marquee(lv_obj_t *obj)
+{
+    lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_anim_t *anim = lv_anim_get(obj, nullptr);
+    if (!anim || anim->duration <= 0)
+        return;
+    const int32_t since = (int32_t)lv_tick_elaps(c_marqueeStart);
+    anim->act_time = since < c_marqueePause ? since - c_marqueePause : (since - c_marqueePause) % anim->duration;
+}
+
 inline void flexRow(lv_obj_t *obj, lv_flex_align_t mainAlign, int32_t gap)
 {
     lv_obj_set_flex_flow(obj, LV_FLEX_FLOW_ROW);
@@ -435,8 +454,12 @@ inline void listRow(lv_obj_t *parent, int32_t y, bool focused, const RowSpec &sp
 
     // larger text needs a wider right column for a date to fit
     const int32_t rightWidth = c_largeText ? 78 : 64, leftWidth = 250 - rightWidth;
-    label(row, 52, 0, leftWidth, font14, c_text, spec.title);
-    label(row, 52, 18, leftWidth, font12, muted, spec.sub);
+    lv_obj_t *title = label(row, 52, 0, leftWidth, font14, c_text, spec.title);
+    lv_obj_t *sub = label(row, 52, 18, leftWidth, font12, muted, spec.sub);
+    if (focused) {
+        marquee(title);
+        marquee(sub);
+    }
     label(row, 306 - rightWidth, 2, rightWidth, font12, c_text, spec.right, LV_TEXT_ALIGN_RIGHT);
     if (spec.badge) {
         char buf[8];
@@ -491,6 +514,10 @@ inline void settingRow(lv_obj_t *parent, int32_t y, bool focused, const char *ti
     lv_obj_set_size(titleLabel, titleWidth, lv_font_get_line_height(font14));
     lv_obj_set_size(valueLabel, room - titleWidth, lv_font_get_line_height(font12));
     lv_obj_set_x(valueLabel, 8 + titleWidth + 10);
+    if (focused) {
+        marquee(titleLabel);
+        marquee(valueLabel);
+    }
 }
 
 /**

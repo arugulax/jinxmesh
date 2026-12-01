@@ -384,9 +384,9 @@ void KeyboardView_320x240::renderTiles(int32_t focus, bool carried)
         label(tile, 4, 4, 0, icons16, ink, c_tiles[(uint8_t)homeTiles[i]].icon);
         // a name that is too long ends at the tile's edge; dots would cost it two more letters
         const std::string name = tileTitle(homeTiles[i]);
-        lv_label_set_long_mode(label(tile, 22, 4, c_tileWidth - (badgeWidth ? 26 + badgeWidth : 25), font12, focused ? c_focusMuted : c_muted,
-                                     name.c_str()),
-                               LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_t *title = label(tile, 22, 4, c_tileWidth - (badgeWidth ? 26 + badgeWidth : 25), font12,
+                                focused ? c_focusMuted : c_muted, name.c_str());
+        lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_CLIP);
         // long values such as preset names step down a size instead of being cut
         const size_t length = view.value.size();
         const lv_font_t *valueFont = length > 7 ? font12 : length > 5 ? font14 : font16;
@@ -397,6 +397,12 @@ void KeyboardView_320x240::renderTiles(int32_t focus, bool carried)
         lv_obj_t *sub = label(tile, 5, 40, room, font12, focused ? c_focusMuted : c_muted, view.sub.c_str());
         lv_obj_set_height(sub, lv_font_get_line_height(font12));
         lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
+        // on the tile that has the focus, what does not fit scrolls through
+        if (focused) {
+            marquee(title);
+            marquee(value);
+            marquee(sub);
+        }
     }
 }
 
