@@ -94,18 +94,20 @@ class KeyboardView_320x240 : public MeshtasticView
   protected:
     static constexpr uint8_t c_viewAll = 0xFF;
     static constexpr uint8_t c_viewFavorites = 0xFE;
+    static constexpr uint8_t c_viewTeam = 0xFD; // the members of the TAK team
 
     enum class Tab : uint8_t { Home, Chats, Nodes, Map, Apps, Settings, Count };
     enum class Menu : uint8_t { None, Pick, Edit, Info };
     enum class Page : uint8_t { Root, Radio, Channels, Device, Display, Position, System, Notifications, Wifi, Reticulum };
     // a screen on top of the Home tab
-    enum class App : uint8_t { None, List, Arrange, Nearby, Pointer, Radio, Mecp, MecpNew, Town, Trip, Wardrive, Compass, Stopwatch, Timer, Navigate, Plugin };
+    enum class App : uint8_t { None, List, Arrange, Nearby, Pointer, Radio, Mecp, MecpNew, Town, Trip, Wardrive, Compass, Stopwatch, Timer, Navigate, Plugin, Team };
     // what a slot of Home can show; the order is that of the catalog in KeyboardViewApps.cpp
     // Empty is the one tile that may stand on Home more than once
     enum class Tile : uint8_t {
         Time, Unread, Radio, Gps, Battery, Nodes, Nearby, Airtime, Town, Trip,
         Mecp, Compass, Wardrive, Stopwatch, Timer, Navigate,
         Channel0, Channel1, Channel2, Channel3, Channel4, Channel5, Channel6, Channel7, // one channel each
+        Team,
         Empty, Count
     };
     static bool isChannelTile(Tile tile) { return tile >= Tile::Channel0 && tile <= Tile::Channel7; }
@@ -265,6 +267,8 @@ class KeyboardView_320x240 : public MeshtasticView
         MecpReference,
         MecpDuration,
         MecpNote,
+        TakTeam,
+        TakRole,
         MecpTo,
         MecpMenu,
         MecpDeleteAll,
@@ -467,6 +471,8 @@ class KeyboardView_320x240 : public MeshtasticView
 
     // what the view keeps for itself, in a file next to the message log
     struct Prefs {
+        bool takMode = false;   // the position goes out as a TAK team member, and the team is shown
+        uint8_t takTeam = 0, takRole = 0; // a meshtastic_Team and a meshtastic_MemberRole; 0: cyan, team member
         uint8_t keyLight = 2;   // 0 off, 1 on, 2 on while keys are in use
         uint16_t keyLightSecs = 10; // how long the keys stay lit after a key, in the mode "while in use"
         uint8_t lookMode = 0;   // 0: the look is the one chosen (light, below); 1: light by day, dark by night
@@ -596,6 +602,32 @@ class KeyboardView_320x240 : public MeshtasticView
     void savePrefs(void);
     void openControl(size_t focus = 0);
     void controlStep(uint32_t row, int32_t step);
+    // Team: TAK on the mesh (KeyboardViewTeam.cpp)
+    struct TakMember {
+        std::string callsign;
+        uint8_t team = 10; // cyan, what a member is that names no team
+        uint8_t role = 1;
+        uint32_t heard = 0;
+        uint8_t battery = 0;
+        bool hasBattery = false;
+        uint8_t alert = 0; // a meshtastic_EmergencyAlert_Type while the member's alarm is up
+    };
+    std::map<uint32_t, TakMember> takMembers; // by node number
+    uint32_t takUnread = 0;                   // packets that could not be read: aircraft tracks, fragments, damaged ones
+    size_t teamFocus = 0, teamTop = 0;
+    static uint32_t teamColor(uint8_t team);
+    void applyTak(void);
+    bool takAvailable(void) const;
+    void handleTak(const meshtastic_MeshPacket &p);
+    std::string takName(uint32_t nodeNum) const;
+    std::vector<uint32_t> takRoster(void) const;
+    size_t takAlerts(void) const;
+    TileView teamTile(void) const;
+    void renderTeam(void);
+    void teamKey(uint32_t key);
+    void teamActivate(void);
+    bool teamPick(Setting what, uint32_t value, uint32_t target);
+    void demoTeam(void); // the demo data's team members, through the same packets the mesh brings
     // Plugins: apps written in Lua (KeyboardViewPlugins.cpp)
     struct PluginInfo {
         std::string id;    // the file's name without ".lua"

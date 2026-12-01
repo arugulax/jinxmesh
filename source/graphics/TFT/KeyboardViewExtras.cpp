@@ -253,6 +253,12 @@ void KeyboardView_320x240::loadPrefs(void)
         const int number = atoi(value.c_str());
         if (key == "keyLight")
             prefs.keyLight = (uint8_t)std::min(std::max(number, 0), 2);
+        else if (key == "takMode")
+            prefs.takMode = number != 0;
+        else if (key == "takTeam")
+            prefs.takTeam = (uint8_t)std::clamp(number, 0, 14);
+        else if (key == "takRole")
+            prefs.takRole = (uint8_t)std::clamp(number, 0, 8);
         else if (key == "keyLightSecs")
             prefs.keyLightSecs = (uint16_t)std::clamp(number, 2, 3600);
         else if (key == "lookMode")
@@ -416,6 +422,7 @@ void KeyboardView_320x240::loadPrefs(void)
     c_backdropLight = prefs.backdropLight;
     setLargeText(prefs.largeText);
     setTheme(prefs.light);
+    applyTak();
     if (!passwordLost)
         rememberNetwork(); // a file from before there was a list
     ILOG_INFO("view preferences loaded, %u waypoints", (unsigned)waypoints.size());
@@ -440,6 +447,9 @@ void KeyboardView_320x240::savePrefs(void)
     out += buf;
     snprintf(buf, sizeof(buf), "keyLightSecs=%u\nlookMode=%u\ndayStart=%u\nnightStart=%u\n", (unsigned)prefs.keyLightSecs,
              (unsigned)prefs.lookMode, (unsigned)prefs.dayStart, (unsigned)prefs.nightStart);
+    out += buf;
+    snprintf(buf, sizeof(buf), "takMode=%u\ntakTeam=%u\ntakRole=%u\n", (unsigned)prefs.takMode, (unsigned)prefs.takTeam,
+             (unsigned)prefs.takRole);
     out += buf;
     snprintf(buf, sizeof(buf), "backdropDark=%u\nbackdropLight=%u\nlargeText=%u\n", (unsigned)prefs.backdropDark,
              (unsigned)prefs.backdropLight, (unsigned)prefs.largeText);
@@ -1301,7 +1311,7 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         return true;
     default:
         return mapPick(what, value, target) || filesPick(what, value, target) || appsPick(what, value, target) ||
-               mecpPick(what, value, target) || tripPick(what, value, target) ||
+               mecpPick(what, value, target) || tripPick(what, value, target) || teamPick(what, value, target) ||
                compassPick(what, value, target) || clockPick(what, value, target) || routePick(what, value, target);
     }
 }

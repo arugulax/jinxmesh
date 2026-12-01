@@ -663,6 +663,10 @@ std::pair<uint32_t, uint32_t> KeyboardView_320x240::colorOf(uint32_t nodeNum)
     const auto set = nodeColors.find(nodeNum);
     if (set != nodeColors.end() && set->second > 0 && set->second < c_paletteSize)
         return {c_palette[set->second], inkOn(c_palette[set->second])};
+    // a member of the TAK team has the team's color
+    const auto member = takMembers.find(nodeNum);
+    if (prefs.takMode && member != takMembers.end())
+        return {teamColor(member->second.team), inkOn(teamColor(member->second.team))};
     const auto [bg, fg] = nodeColor(nodeNum);
     return {bg, fg};
 }

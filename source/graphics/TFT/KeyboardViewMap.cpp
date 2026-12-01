@@ -471,6 +471,8 @@ void KeyboardView_320x240::handleMapKey(uint32_t key)
         std::vector<uint8_t> views{c_viewAll};
         if (!favorites.empty())
             views.push_back(c_viewFavorites);
+        if (prefs.takMode && !takMembers.empty())
+            views.push_back(c_viewTeam);
         for (uint8_t i = 0; i < c_max_channels; i++) {
             if (channelInfo[i].enabled)
                 views.push_back(i);
@@ -707,6 +709,8 @@ bool KeyboardView_320x240::inMapView(uint32_t nodeNum, uint8_t view) const
         return true;
     if (view == c_viewFavorites)
         return favorites.count(nodeNum) > 0;
+    if (view == c_viewTeam)
+        return takMembers.count(nodeNum) > 0;
     const auto heard = heardOn.find(nodeNum);
     return view < c_max_channels && heard != heardOn.end() && (heard->second & (1u << view));
 }
@@ -715,6 +719,8 @@ std::string KeyboardView_320x240::mapViewName(uint8_t view) const
 {
     if (view == c_viewFavorites)
         return "Favorites";
+    if (view == c_viewTeam)
+        return "Team";
     return view < c_max_channels ? "#" + chatName(view) : "All nodes";
 }
 
@@ -738,6 +744,8 @@ void KeyboardView_320x240::resolveMapView(void)
     uint8_t view = c_viewAll;
     if (prefs.mapView == "fav") {
         view = c_viewFavorites;
+    } else if (prefs.mapView == "team") {
+        view = prefs.takMode ? c_viewTeam : c_viewAll;
     } else if (!prefs.mapView.empty() && prefs.mapView[0] == '#') {
         for (uint8_t i = 0; i < c_max_channels && view == c_viewAll; i++) {
             if (channelInfo[i].enabled && !prefs.mapView.compare(1, std::string::npos, channelInfo[i].name))
@@ -752,9 +760,10 @@ void KeyboardView_320x240::resolveMapView(void)
 
 void KeyboardView_320x240::setMapView(uint8_t view)
 {
-    if (view != c_viewFavorites && (view >= c_max_channels || !channelInfo[view].enabled))
+    if (view != c_viewFavorites && view != c_viewTeam && (view >= c_max_channels || !channelInfo[view].enabled))
         view = c_viewAll;
-    const std::string name = view == c_viewAll ? "all" : view == c_viewFavorites ? "fav" : "#" + channelInfo[view].name;
+    const std::string name =
+        view == c_viewAll ? "all" : view == c_viewFavorites ? "fav" : view == c_viewTeam ? "team" : "#" + channelInfo[view].name;
     if (name != prefs.mapView) {
         prefs.mapView = name;
         savePrefs();

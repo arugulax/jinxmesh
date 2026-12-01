@@ -41,6 +41,7 @@ const TileName c_tiles[] = {{"time", "Time", KB_ICON_CLOCK, 5},           {"unre
                             {"ch2", "Channel 3", KB_ICON_HASH, 4},        {"ch3", "Channel 4", KB_ICON_HASH, 3},
                             {"ch4", "Channel 5", KB_ICON_HASH, 2},        {"ch5", "Channel 6", KB_ICON_HASH, 8},
                             {"ch6", "Channel 7", KB_ICON_HASH, 7},        {"ch7", "Channel 8", KB_ICON_HASH, 1},
+                            {"team", "Team", KB_ICON_USERS_ROUND, 5},
                             {"empty", "Empty", KB_ICON_PLUS, 0}};
 
 constexpr int32_t c_tileWidth = 76;
@@ -236,6 +237,8 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
         return townTile();
     case Tile::Trip:
         return tripTile();
+    case Tile::Team:
+        return teamTile();
     default:
         if (isChannelTile(tile)) {
             // a channel: who wrote last and what, and how much of it is unread
@@ -303,6 +306,9 @@ void KeyboardView_320x240::openTile(Tile tile)
         break;
     case Tile::Empty:
         openApp(App::Arrange); // on the place that is free
+        break;
+    case Tile::Team:
+        openApp(App::Team);
         break;
     case Tile::Channel0: case Tile::Channel1: case Tile::Channel2: case Tile::Channel3:
     case Tile::Channel4: case Tile::Channel5: case Tile::Channel6: case Tile::Channel7:
@@ -493,6 +499,8 @@ void KeyboardView_320x240::openApp(App which, bool fromList)
         nearbyFilter.clear();
     if (which == App::Mecp)
         mecpListFocus = mecpListTop = 0;
+    if (which == App::Team)
+        teamFocus = prefs.takMode && !takMembers.empty() ? 3 : 0, teamTop = 0;
     if (which == App::Town) {
         townSearch.clear();
         townHits.clear();
@@ -555,6 +563,8 @@ const char *KeyboardView_320x240::appTitle(void) const
         return "Navigate";
     case App::Plugin:
         return pluginTitle();
+    case App::Team:
+        return "Team";
     default:
         return "Apps";
     }
@@ -571,10 +581,11 @@ struct AppRow {
 
 constexpr uint8_t c_appArrange = 2, c_appNearby = 3, c_appRadio = 5, c_appMecp = 6, c_appTown = 8, c_appTrip = 9,
                   c_appWardrive = 10, c_appCompass = 11, c_appStopwatch = 12,
-                  c_appTimer = 13, c_appNavigate = 14;
+                  c_appTimer = 13, c_appNavigate = 14, c_appTeam = 16;
 
 // the Apps list, in its order
 const AppRow c_apps[] = {{c_appMecp, "MECP", "Emergency messages in plain words"},
+                         {c_appTeam, "Team", "TAK mode: your team on the mesh"},
                          {c_appNearby, "Nearby", "Who is close, how far, which way"},
                          {c_appNavigate, "Navigate", "By road or trail to a node, turn by turn"},
                          {c_appTown, "Town locator", "Which town this is, and the towns around"},
@@ -612,6 +623,8 @@ uint8_t tileOfApp(uint8_t app)
         return 13;
     case c_appTimer:
         return 14;
+    case c_appTeam:
+        return 24; // behind the eight tiles of the channels
     case c_appNavigate:
         return 15;
     default:
@@ -767,6 +780,9 @@ void KeyboardView_320x240::handleAppKey(uint32_t key)
     case App::Plugin:
         pluginKey(key);
         break;
+    case App::Team:
+        teamKey(key);
+        break;
     default:
         break;
     }
@@ -777,6 +793,9 @@ void KeyboardView_320x240::activateApp(void)
     switch (app) {
     case App::Plugin:
         pluginKey(LV_KEY_ENTER);
+        break;
+    case App::Team:
+        teamActivate();
         break;
     case App::Arrange:
         if (carrying) {
@@ -870,6 +889,14 @@ void KeyboardView_320x240::holdApp(void)
 std::string KeyboardView_320x240::appState(App which) const
 {
     switch (which) {
+    case App::Team: {
+        if (!prefs.takMode)
+            return "";
+        const size_t alerts = takAlerts();
+        if (alerts)
+            return std::to_string(alerts) + (alerts == 1 ? " alert" : " alerts");
+        return takMembers.empty() ? "TAK mode on, no one heard" : std::to_string(takMembers.size()) + " on the team";
+    }
     case App::Nearby: {
         const TileView tile = nearbyTile();
         const NodeRecord *own = nodeStore.find(ownNode);
@@ -985,6 +1012,11 @@ void KeyboardView_320x240::renderApp(void)
         renderPlugin();
         return;
     }
+    if (app == App::Team) {
+        renderTeam();
+        return;
+    }
+    static_assert((uint8_t)App::Team == c_appTeam && (uint8_t)Tile::Team == 24, "the Team app and its tile, by number");
     switch (app) {
     case App::Arrange:
         renderArrange();
