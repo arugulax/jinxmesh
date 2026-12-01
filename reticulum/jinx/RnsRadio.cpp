@@ -76,22 +76,29 @@ extern "C" bool jinx_radio_start(const jinx_radio_config_t *config)
     LR11x0VersionInfo_t version = {};
     if (lora->getVersionInfo(&version) == RADIOLIB_ERR_NONE)
         LOG_INFO("Reticulum radio: LR1110 firmware %d.%d", version.fwMajor, version.fwMinor);
+    /* Each step is reported by itself: a refusal names the step, and the ones after it are still tried. */
+    bool refused = false;
+    auto step = [&refused](const char *what, int16_t outcome) {
+        if (outcome != RADIOLIB_ERR_NONE) {
+            LOG_ERROR("Reticulum radio: %s refused (%d)", what, (int)outcome);
+            refused = true;
+        }
+    };
     if (tcxo > 0)
-        lora->setStandbyXOSC(true);
-    result = lora->setCRC(2);
-    if (result == RADIOLIB_ERR_NONE)
-        result = lora->setRegulatorDCDC();
+        step("oscillator kept on in standby", lora->setStandbyXOSC(true));
+    step("checksum", lora->setCRC(2));
+    step("DC-DC regulator", lora->setRegulatorDCDC());
 #ifdef LR11X0_DIO_AS_RF_SWITCH
     lora->setRfSwitchTable(rfswitch_dio_pins, rfswitch_table);
 #endif
-    if (result == RADIOLIB_ERR_NONE)
-        result = lora->forceLDRO(config->low_data_rate);
-    if (result == RADIOLIB_ERR_NONE)
-        result = lora->setRxBoostedGainMode(true);
-    if (result != RADIOLIB_ERR_NONE) {
-        LOG_ERROR("Reticulum radio: LR1110 refused its settings (%d)", result);
+    /* Low-data-rate optimize is the driver's own choice wherever that is also an RNode's: both leave it off
+     * below a 16 ms symbol. It is forced only where the two differ (see jinx_rnode_low_data_rate). */
+    const bool driverChoice = (float)(1UL << config->spreading_factor) / ((float)config->bandwidth_hz / 1e3f) >= 16.0f;
+    if (driverChoice != config->low_data_rate)
+        step("low-data-rate optimize", lora->forceLDRO(config->low_data_rate));
+    step("receiver gain", lora->setRxBoostedGainMode(true));
+    if (refused)
         return false;
-    }
     LOG_INFO("Reticulum radio: %.3f MHz, %.1f kHz, SF%u, 4/%u, %d dBm, preamble %u", (double)config->frequency_hz / 1e6,
              (double)config->bandwidth_hz / 1e3, (unsigned)config->spreading_factor, (unsigned)config->coding_rate,
              (int)config->power_dbm, (unsigned)config->preamble);
