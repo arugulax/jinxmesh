@@ -1,0 +1,478 @@
+#if HAS_TFT && defined(USE_KEYBOARD_VIEW)
+
+/*
+ * JinxMesh on MeshCore: what the view shows and sets of the MeshCore side. The firmware built on MeshCore has
+ * the jinxmesh_mc_* functions; every other firmware has none of them, and nothing of this shows.
+ *
+ * The view itself goes on speaking Meshtastic's messages to the firmware: contacts are nodes, MeshCore's
+ * channels are the channels, and what the Team screen sends travels as datagrams on a private channel.
+ */
+
+#include "graphics/view/TFT/KeyboardView_320x240.h"
+#include "graphics/view/TFT/KeyboardViewKit.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+typedef struct {
+    uint8_t running;
+    uint8_t radio_online;
+    uint8_t radio_heard;
+    char key[65];
+    char name[33];
+    uint32_t frequency_hz, bandwidth_hz;
+    uint8_t spreading_factor, coding_rate;
+    int8_t power_dbm;
+    uint32_t contacts;
+    uint32_t adverts_sent, adverts_received;
+    uint32_t sent, delivered, failed, received;
+    uint32_t rx, tx, crc_errors;
+    int16_t rssi;
+    int8_t snr;
+    uint8_t queued;
+    uint32_t advert_s;
+    uint8_t share_position;
+    uint32_t airtime_ms;
+} jinxmesh_mc_status_t;
+
+int jinxmesh_mc_status(jinxmesh_mc_status_t *out) __attribute__((weak));
+int jinxmesh_mc_advert(int flood) __attribute__((weak));
+int jinxmesh_mc_contact(uint32_t node, char key[65], uint8_t *type, uint8_t *path_hops) __attribute__((weak));
+int jinxmesh_mc_reset_path(uint32_t node) __attribute__((weak));
+int jinxmesh_mc_forget(uint32_t node) __attribute__((weak));
+int jinxmesh_mc_set(const char *key, const char *value) __attribute__((weak));
+}
+
+using namespace kbview;
+
+namespace
+{
+
+const uint32_t c_bandwidths[] = {62500, 125000, 250000, 500000};
+const int32_t c_powers[] = {2, 5, 8, 11, 14, 17, 20, 22};
+const uint32_t c_intervals[] = {0, 3600, 6 * 3600, 12 * 3600, 24 * 3600}; // seconds between flooded adverts; 0: never by itself
+
+/* The settings MeshCore networks use, by where: frequency in Hz, bandwidth in Hz, spreading factor, coding rate. */
+struct Preset {
+    const char *name;
+    uint32_t frequency, bandwidth;
+    uint8_t spread, coding;
+};
+const Preset c_presets[] = {
+    {"USA and Canada", 910525000, 62500, 7, 5},
+    {"Europe and UK (narrow)", 869618000, 62500, 8, 8},
+    {"Australia and New Zealand (narrow)", 916575000, 62500, 7, 8},
+};
+
+bool status(jinxmesh_mc_status_t &out)
+{
+    return jinxmesh_mc_status && jinxmesh_mc_status(&out) == 1;
+}
+
+std::string grouped(const char *text, size_t from, size_t count)
+{
+    std::string out;
+    for (size_t i = from; i < from + count && text[i]; i++) {
+        if (i > from && (i - from) % 4 == 0)
+            out += ' ';
+        out += text[i];
+    }
+    return out;
+}
+
+std::string megahertz(uint32_t hz)
+{
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%.3f MHz", hz / 1e6);
+    return buf;
+}
+
+std::string kilohertz(uint32_t hz)
+{
+    char buf[24];
+    if (hz % 1000)
+        snprintf(buf, sizeof(buf), "%.1f kHz", hz / 1e3);
+    else
+        snprintf(buf, sizeof(buf), "%u kHz", (unsigned)(hz / 1000));
+    return buf;
+}
+
+std::string intervalName(uint32_t seconds)
+{
+    if (seconds == 0)
+        return "Only when asked";
+    char buf[24];
+    snprintf(buf, sizeof(buf), "Every %u h", (unsigned)(seconds / 3600));
+    return buf;
+}
+
+std::string linkText(const jinxmesh_mc_status_t &s)
+{
+    if (!s.running)
+        return "Not running";
+    if (!s.radio_online)
+        return "No radio";
+    return s.radio_heard ? "On the air" : "Listening";
+}
+
+const char *typeName(uint8_t type)
+{
+    switch (type) {
+    case 2:
+        return "Repeater";
+    case 3:
+        return "Room server";
+    case 4:
+        return "Sensor";
+    default:
+        return "Chat";
+    }
+}
+
+} // namespace
+
+bool KeyboardView_320x240::mcBuild(void)
+{
+    return jinxmesh_mc_status != nullptr;
+}
+
+/**
+ * The Radio tile of Home.
+ */
+void KeyboardView_320x240::mcTile(TileView &view) const
+{
+    jinxmesh_mc_status_t s;
+    if (!status(s)) {
+        view.value = "--";
+        return;
+    }
+    char buf[40];
+    view.value = linkText(s);
+    snprintf(buf, sizeof(buf), "%.1f · SF%u", s.frequency_hz / 1e6, (unsigned)s.spreading_factor);
+    view.sub = buf;
+}
+
+/**
+ * What Details says about a contact: its key, what it is, and how it is reached.
+ */
+void KeyboardView_320x240::mcDetail(uint32_t nodeNum, std::vector<std::string> &lines) const
+{
+    char key[65] = {};
+    uint8_t type = 0, hops = 0xFF;
+    if (nodeNum == ownNode) {
+        jinxmesh_mc_status_t s;
+        if (status(s) && s.running) {
+            lines.push_back("Key " + grouped(s.key, 0, 16));
+            lines.push_back("    " + grouped(s.key, 16, 16) + " ...");
+        }
+        return;
+    }
+    if (!jinxmesh_mc_contact || jinxmesh_mc_contact(nodeNum, key, &type, &hops) != 1) {
+        lines.push_back("Known by name only, from a channel");
+        return;
+    }
+    lines.push_back(std::string(typeName(type)) + " · key " + grouped(key, 0, 12) + " ...");
+    char buf[48];
+    if (hops == 0xFF)
+        snprintf(buf, sizeof(buf), "No path yet: the next message floods");
+    else if (hops == 0)
+        snprintf(buf, sizeof(buf), "Path: direct");
+    else
+        snprintf(buf, sizeof(buf), "Path: over %u repeater%s", (unsigned)hops, hops == 1 ? "" : "s");
+    lines.push_back(buf);
+}
+
+bool KeyboardView_320x240::mcNodeAction(uint32_t value, uint32_t nodeNum)
+{
+    if (!mcBuild())
+        return false;
+    switch (value) {
+    case 22:
+        toast(jinxmesh_mc_reset_path && jinxmesh_mc_reset_path(nodeNum) == 1 ? "Path forgotten: the next message finds a new one"
+                                                                             : "No path to forget",
+              3000);
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
+ * Rows of the settings: the MeshCore page, and its entry on the first page in place of Radio.
+ */
+void KeyboardView_320x240::mcRows(Page of, std::vector<SettingRow> &rows) const
+{
+    jinxmesh_mc_status_t s;
+    if (!mcBuild())
+        return;
+    const bool have = status(s);
+    char buf[64];
+    switch (of) {
+    case Page::Root: {
+        // the radio's settings are MeshCore's here: Meshtastic's presets and slots mean nothing
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const SettingRow &row) { return row.id == Setting::PageRadio; }), rows.end());
+        auto after = std::find_if(rows.begin(), rows.end(), [](const SettingRow &row) {
+            return row.id == Setting::PageNotifications || row.id == Setting::PagePosition || row.id == Setting::PageSystem;
+        });
+        rows.insert(after, SettingRow{Setting::PageMeshCore, "MeshCore", have ? linkText(s) : "", 0, have && (!s.running || !s.radio_online)});
+        break;
+    }
+    case Page::MeshCore: {
+        if (!have)
+            break;
+        rows.push_back({Setting::McKey, "My key", s.running ? grouped(s.key, 0, 8) + " ..." : "none", 0, !s.running});
+        rows.push_back({Setting::McName, "Name others see", s.name});
+        rows.push_back({Setting::McAdvert, "Advert to the neighbors", ""});
+        rows.push_back({Setting::McAdvertFlood, "Advert through the mesh", ""});
+        snprintf(buf, sizeof(buf), s.contacts == 1 ? "%s · %u contact" : "%s · %u contacts", linkText(s).c_str(), (unsigned)s.contacts);
+        rows.push_back({Setting::McStatus, "Status", buf});
+        rows.push_back({Setting::McSharePosition, "My position in adverts", s.share_position ? "On" : "Off"});
+        rows.push_back({Setting::McInterval, "Advert by itself", intervalName(s.advert_s)});
+        rows.push_back({Setting::McPreset, "Radio settings by region", ""});
+        rows.push_back({Setting::McFrequency, "Frequency", megahertz(s.frequency_hz)});
+        rows.push_back({Setting::McBandwidth, "Bandwidth", kilohertz(s.bandwidth_hz)});
+        snprintf(buf, sizeof(buf), "SF%u", (unsigned)s.spreading_factor);
+        rows.push_back({Setting::McSpread, "Spreading factor", buf});
+        snprintf(buf, sizeof(buf), "4/%u", (unsigned)s.coding_rate);
+        rows.push_back({Setting::McCoding, "Coding rate", buf});
+        snprintf(buf, sizeof(buf), "%d dBm", (int)s.power_dbm);
+        rows.push_back({Setting::McPower, "Transmit power", buf});
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+bool KeyboardView_320x240::mcSetting(const SettingRow &row)
+{
+    if (!mcBuild())
+        return false;
+    jinxmesh_mc_status_t s;
+    const bool have = status(s);
+    char buf[64];
+    std::vector<std::string> items;
+    std::vector<uint32_t> values;
+    int32_t current = -1;
+    auto add = [&items, &values, &current](const std::string &name, uint32_t value, bool isCurrent = false) {
+        if (isCurrent)
+            current = (int32_t)items.size();
+        items.push_back(name);
+        values.push_back(value);
+    };
+
+    switch (row.id) {
+    case Setting::PageMeshCore:
+        rootFocus = settingFocus;
+        page = Page::MeshCore;
+        settingFocus = settingTop = 0;
+        return true;
+    case Setting::McKey: {
+        if (!have || !s.running) {
+            toast("MeshCore is not running");
+            return true;
+        }
+        std::vector<std::string> lines;
+        lines.push_back("Public key");
+        for (size_t from = 0; from < 64; from += 16)
+            lines.push_back(grouped(s.key, from, 16));
+        lines.push_back(s.name);
+        openInfo("My key", std::move(lines));
+        return true;
+    }
+    case Setting::McName:
+        if (have)
+            openEditor(Setting::McName, "Name others see", s.name, 31, "Name", "Sent with every advert. Empty: the device's name");
+        return true;
+    case Setting::McAdvert:
+        toast(jinxmesh_mc_advert && jinxmesh_mc_advert(0) == 1 ? "Advert sent to the neighbors" : "MeshCore is not running");
+        return true;
+    case Setting::McAdvertFlood:
+        toast(jinxmesh_mc_advert && jinxmesh_mc_advert(1) == 1 ? "Advert sent through the mesh" : "MeshCore is not running");
+        return true;
+    case Setting::McSharePosition:
+        if (have && jinxmesh_mc_set)
+            toast(jinxmesh_mc_set("share_position", s.share_position ? "0" : "1") == 1
+                      ? (s.share_position ? "Your position stays here" : "Everyone who hears your adverts sees where you are")
+                      : "Not saved",
+                  3000);
+        dirty = true;
+        return true;
+    case Setting::McStatus: {
+        if (!have)
+            return true;
+        std::vector<std::string> lines;
+        lines.push_back(std::string("Radio: ") + linkText(s));
+        if (s.radio_heard) {
+            snprintf(buf, sizeof(buf), "Last heard at %d dBm, SNR %d", (int)s.rssi, (int)s.snr);
+            lines.push_back(buf);
+        }
+        snprintf(buf, sizeof(buf), "Frames: %u in, %u out, %u bad", (unsigned)s.rx, (unsigned)s.tx, (unsigned)s.crc_errors);
+        lines.push_back(buf);
+        snprintf(buf, sizeof(buf), "Messages: %u in, %u out", (unsigned)s.received, (unsigned)s.sent);
+        lines.push_back(buf);
+        snprintf(buf, sizeof(buf), "Delivered %u, failed %u, waiting %u", (unsigned)s.delivered, (unsigned)s.failed, (unsigned)s.queued);
+        lines.push_back(buf);
+        snprintf(buf, sizeof(buf), "Adverts: %u in, %u out", (unsigned)s.adverts_received, (unsigned)s.adverts_sent);
+        lines.push_back(buf);
+        snprintf(buf, sizeof(buf), s.contacts == 1 ? "%u contact · %u s on the air" : "%u contacts · %u s on the air", (unsigned)s.contacts,
+                 (unsigned)(s.airtime_ms / 1000));
+        lines.push_back(buf);
+        openInfo("MeshCore", std::move(lines));
+        return true;
+    }
+    case Setting::McInterval:
+        if (!have)
+            return true;
+        for (uint32_t seconds : c_intervals)
+            add(intervalName(seconds), seconds, seconds == s.advert_s);
+        openPicker(Setting::McInterval, "Advert through the mesh by itself", std::move(items), std::move(values), current,
+                   "Rarely is enough: every advert is repeated by every repeater. After a restart");
+        return true;
+    case Setting::McPreset:
+        if (!have)
+            return true;
+        for (uint32_t i = 0; i < sizeof(c_presets) / sizeof(c_presets[0]); i++)
+            add(c_presets[i].name, i,
+                c_presets[i].frequency == s.frequency_hz && c_presets[i].bandwidth == s.bandwidth_hz &&
+                    c_presets[i].spread == s.spreading_factor && c_presets[i].coding == s.coding_rate);
+        openPicker(Setting::McPreset, "Radio settings by region", std::move(items), std::move(values), current,
+                   "What the MeshCore network there uses. Check your local group. After a restart");
+        return true;
+    case Setting::McFrequency:
+        if (!have)
+            return true;
+        snprintf(buf, sizeof(buf), "%.3f", s.frequency_hz / 1e6);
+        openEditor(Setting::McFrequency, "Frequency in MHz", buf, 8, "910.525", "As the others on your mesh have it. After a restart");
+        return true;
+    case Setting::McBandwidth:
+        if (!have)
+            return true;
+        for (uint32_t hz : c_bandwidths)
+            add(kilohertz(hz), hz, hz == s.bandwidth_hz);
+        openPicker(Setting::McBandwidth, "Bandwidth", std::move(items), std::move(values), current, "After a restart");
+        return true;
+    case Setting::McSpread:
+        if (!have)
+            return true;
+        for (uint32_t sf = 7; sf <= 12; sf++) {
+            snprintf(buf, sizeof(buf), "SF%u", (unsigned)sf);
+            add(buf, sf, sf == s.spreading_factor);
+        }
+        openPicker(Setting::McSpread, "Spreading factor", std::move(items), std::move(values), current,
+                   "Higher reaches further and is slower. After a restart");
+        return true;
+    case Setting::McCoding:
+        if (!have)
+            return true;
+        for (uint32_t cr = 5; cr <= 8; cr++) {
+            snprintf(buf, sizeof(buf), "4/%u", (unsigned)cr);
+            add(buf, cr, cr == s.coding_rate);
+        }
+        openPicker(Setting::McCoding, "Coding rate", std::move(items), std::move(values), current, "After a restart");
+        return true;
+    case Setting::McPower:
+        if (!have)
+            return true;
+        for (int32_t power : c_powers) {
+            snprintf(buf, sizeof(buf), "%d dBm", (int)power);
+            add(buf, (uint32_t)power, power == s.power_dbm);
+        }
+        openPicker(Setting::McPower, "Transmit power", std::move(items), std::move(values), current,
+                   "Keep to what is legal where you are. After a restart");
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
+{
+    if (!mcBuild() || !jinxmesh_mc_set)
+        return false;
+    const char *key = nullptr;
+    switch (what) {
+    case Setting::McInterval:
+        key = "advert_s";
+        break;
+    case Setting::McBandwidth:
+        key = "bandwidth_hz";
+        break;
+    case Setting::McSpread:
+        key = "spreading_factor";
+        break;
+    case Setting::McCoding:
+        key = "coding_rate";
+        break;
+    case Setting::McPower:
+        key = "power_dbm";
+        break;
+    case Setting::McPreset: {
+        if (value >= sizeof(c_presets) / sizeof(c_presets[0]))
+            return true;
+        const Preset &preset = c_presets[value];
+        char number[16];
+        bool ok = true;
+        snprintf(number, sizeof(number), "%u", (unsigned)preset.frequency);
+        ok = jinxmesh_mc_set("frequency_hz", number) == 1 && ok;
+        snprintf(number, sizeof(number), "%u", (unsigned)preset.bandwidth);
+        ok = jinxmesh_mc_set("bandwidth_hz", number) == 1 && ok;
+        snprintf(number, sizeof(number), "%u", (unsigned)preset.spread);
+        ok = jinxmesh_mc_set("spreading_factor", number) == 1 && ok;
+        snprintf(number, sizeof(number), "%u", (unsigned)preset.coding);
+        ok = jinxmesh_mc_set("coding_rate", number) == 1 && ok;
+        toast(ok ? "Saved. It applies after a restart" : "Not saved", 3000);
+        dirty = true;
+        return true;
+    }
+    default:
+        return false;
+    }
+    char number[16];
+    snprintf(number, sizeof(number), "%d", (int)value);
+    toast(jinxmesh_mc_set(key, number) == 1 ? "Saved. It applies after a restart" : "Not saved", 3000);
+    dirty = true;
+    return true;
+}
+
+bool KeyboardView_320x240::mcEdit(Setting what, const std::string &text, uint32_t)
+{
+    if (!mcBuild())
+        return false;
+    std::string value = text;
+    while (!value.empty() && value.back() == ' ')
+        value.pop_back();
+    while (!value.empty() && value.front() == ' ')
+        value.erase(value.begin());
+
+    switch (what) {
+    case Setting::McName:
+        if (jinxmesh_mc_set && jinxmesh_mc_set("name", value.c_str()) == 1) {
+            if (jinxmesh_mc_advert)
+                jinxmesh_mc_advert(0);
+            toast("Saved and told to the neighbors");
+        } else {
+            toast("Not saved");
+        }
+        break;
+    case Setting::McFrequency: {
+        char *end = nullptr;
+        const double mhz = strtod(value.c_str(), &end);
+        char hz[16];
+        snprintf(hz, sizeof(hz), "%u", (unsigned)(mhz * 1e6 + 0.5));
+        if (end == value.c_str() || mhz < 137.0 || mhz > 1020.0 || !jinxmesh_mc_set || jinxmesh_mc_set("frequency_hz", hz) != 1)
+            toast("Type a frequency in MHz, like 910.525", 3000);
+        else
+            toast("Saved. It applies after a restart", 3000);
+        break;
+    }
+    default:
+        return false;
+    }
+    dirty = true;
+    return true;
+}
+
+#endif

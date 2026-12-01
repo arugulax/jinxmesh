@@ -393,6 +393,9 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
             openEditor(Setting::RnsPaper, "Paper message", "", 80, "A short text", "It is shown as a QR code for the other side to scan",
                        target);
             break;
+        case 22:
+            mcNodeAction(22, target);
+            break;
         case 20:
             toast(rnsFindPath(target) ? "Asked the network. Look at Details in a moment" : "Reticulum is not running", 3000);
             break;
@@ -700,6 +703,14 @@ void KeyboardView_320x240::openNodeMenu(uint32_t nodeNum)
         add(favorites.count(nodeNum) ? "Remove from contacts" : "Keep as a contact", 6);
         add("Find a path", 20);
         add("Paper message (QR code)", 21);
+    } else if (!own && mcBuild()) {
+        // a favorite is a contact that is kept; a path that stopped working is forgotten by hand
+        add(favorites.count(nodeNum) ? "Remove from favorites" : "Add to favorites", 6);
+        add("Forget the path", 22);
+        add(mutedNodes.count(nodeNum) ? "Unmute" : "Mute", 9);
+        add("Color", 13);
+        add(ignoredNodes.count(nodeNum) ? "Stop ignoring" : "Ignore", 7);
+        add("Remove", 8);
     } else if (!own) {
         add("Trace route", 4);
         add("Ping", 5);
@@ -732,6 +743,8 @@ void KeyboardView_320x240::openNodeDetail(uint32_t nodeNum)
         const std::string path = rnsPathOf(nodeNum);
         if (!path.empty())
             lines.push_back(path);
+    } else if (mcBuild()) {
+        mcDetail(nodeNum, lines);
     } else {
         snprintf(buf, sizeof(buf), "!%08x · %s · %s", (unsigned)nodeNum, shortName(nodeNum).c_str(), roleText(node->user.role));
         lines.push_back(buf);

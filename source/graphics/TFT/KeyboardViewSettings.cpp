@@ -461,6 +461,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
     }
     extraRows(of, rows);
     rnsRows(of, rows);
+    mcRows(of, rows);
     if (of == Page::Root) {
         // The pages by their names, A to Z, with System at the end. One exception stays: while the region is not
         // set, Radio leads the list, because nothing works until it is.
@@ -552,7 +553,7 @@ void KeyboardView_320x240::renderTakeover(void)
         const int32_t logoTop = std::max<int32_t>(0, (c_height - 26 - (int32_t)kbview_logo.header.h) / 2);
         lv_obj_set_pos(logo, (c_width - (int32_t)kbview_logo.header.w) / 2, logoTop);
         label(panel, 0, std::min<int32_t>(c_height - 24, logoTop + (int32_t)kbview_logo.header.h + 4), c_width, font16, c_text,
-              rnsBuild() ? "Reticulum" : "Meshtastic", LV_TEXT_ALIGN_CENTER);
+              rnsBuild() ? "Reticulum" : mcBuild() ? "MeshCore" : "Meshtastic", LV_TEXT_ALIGN_CENTER);
         return;
     }
     if (locked && !restarting) {
@@ -629,7 +630,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         settingFocus = settingTop = 0;
     };
 
-    if (rnsSetting(row) || extraSetting(row))
+    if (rnsSetting(row) || mcSetting(row) || extraSetting(row))
         return;
     switch (row.id) {
     case Setting::PageWifi:
@@ -998,8 +999,8 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         break;
     case Setting::About: {
         std::vector<std::string> lines;
-        lines.push_back(rnsBuild() ? "JinxMesh-Reticulum" : "JinxMesh-Meshtastic");
-        lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : "Meshtastic, keyboard first");
+        lines.push_back(rnsBuild() ? "JinxMesh-Reticulum" : mcBuild() ? "JinxMesh-MeshCore" : "JinxMesh-Meshtastic");
+        lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : mcBuild() ? "MeshCore, keyboard first" : "Meshtastic, keyboard first");
         lines.push_back(c_homePage);
         lines.push_back("Firmware " + (firmwareVersion.empty() ? std::string("unknown") : firmwareVersion));
         lines.push_back(std::string("Built ") + keyboardViewBuildStamp());
@@ -1015,6 +1016,10 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         snprintf(buf, sizeof(buf), "%u nodes, %u chats", (unsigned)nodeStore.size(), (unsigned)conversations.size());
         lines.push_back(buf);
         lines.push_back("Down: license and credits");
+        if (mcBuild()) {
+            for (const char *line : {"MeshCore by Scott Powell and the", "MeshCore developers, MIT.", "Not affiliated with the MeshCore project.", ""})
+                lines.push_back(line);
+        }
         if (rnsBuild()) {
             for (const char *line : {"Reticulum by microReticulum (Chad", "Attermann), Apache-2.0. LXMF and radio",
                                      "framing after SolarOS, Apache-2.0.", "Not affiliated with the Reticulum project.", ""})
@@ -1034,7 +1039,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
 
 void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t target)
 {
-    if (rnsPick(what, value) || applyMenuPick(what, value, target))
+    if (rnsPick(what, value) || mcPick(what, value) || applyMenuPick(what, value, target))
         return;
 
     char buf[64];
@@ -1376,7 +1381,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
     char buf[64];
     const std::string value = trimmed(text);
 
-    if (rnsEdit(what, text, target) || extraEdit(what, text, target))
+    if (rnsEdit(what, text, target) || mcEdit(what, text, target) || extraEdit(what, text, target))
         return;
     switch (what) {
     case Setting::Slot: {

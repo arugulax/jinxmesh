@@ -171,7 +171,7 @@ const char *const c_tabIcons[] = {KB_ICON_HOUSE, KB_ICON_MESSAGE_SQUARE, KB_ICON
 const lv_font_t *const icons16 = &kbview_icons_16;
 const lv_font_t *const icons20 = &kbview_icons_20;
 constexpr lv_opa_t c_glass = 150; // how solid a surface is over the backdrop
-const char *const c_pageNames[] = {"Settings", "Radio", "Channels", "Device", "Display", "Position", "System", "Sounds", "Wi-Fi and files", "Reticulum"};
+const char *const c_pageNames[] = {"Settings", "Radio", "Channels", "Device", "Display", "Position", "System", "Sounds", "Wi-Fi and files", "Reticulum", "MeshCore"};
 
 const uint32_t c_timeouts[] = {0, 15, 30, 60, 120, 300, 900}; // screen off after, seconds; 0: never
 

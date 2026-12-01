@@ -132,6 +132,10 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
             rnsTile(view);
             break;
         }
+        if (mcBuild()) {
+            mcTile(view);
+            break;
+        }
         if (hasLora && lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
             // without a region the radio neither sends nor listens
             view.value = "No region";

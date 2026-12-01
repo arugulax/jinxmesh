@@ -98,7 +98,7 @@ class KeyboardView_320x240 : public MeshtasticView
 
     enum class Tab : uint8_t { Home, Chats, Nodes, Map, Apps, Settings, Count };
     enum class Menu : uint8_t { None, Pick, Edit, Info };
-    enum class Page : uint8_t { Root, Radio, Channels, Device, Display, Position, System, Notifications, Wifi, Reticulum };
+    enum class Page : uint8_t { Root, Radio, Channels, Device, Display, Position, System, Notifications, Wifi, Reticulum, MeshCore };
     // a screen on top of the Home tab
     enum class App : uint8_t { None, List, Arrange, Nearby, Pointer, Radio, Mecp, MecpNew, Town, Trip, Wardrive, Compass, Stopwatch, Timer, Navigate, Plugin, Team };
     // what a slot of Home can show; the order is that of the catalog in KeyboardViewApps.cpp
@@ -319,6 +319,21 @@ class KeyboardView_320x240 : public MeshtasticView
         RnsTcpNetwork,
         RnsTcpPassphrase,
         RnsPaper,
+        // MeshCore (the firmware built on MeshCore instead of the Meshtastic mesh)
+        PageMeshCore,
+        McKey,
+        McName,
+        McAdvert,
+        McAdvertFlood,
+        McStatus,
+        McSharePosition,
+        McInterval,
+        McPreset,
+        McFrequency,
+        McBandwidth,
+        McSpread,
+        McCoding,
+        McPower,
         TimerMenu,
         TimerLength,
     };
@@ -725,6 +740,15 @@ class KeyboardView_320x240 : public MeshtasticView
     bool extraPick(Setting what, uint32_t value, uint32_t target);
     bool extraEdit(Setting what, const std::string &text, uint32_t target);
     bool extraSetting(const SettingRow &row);
+    // MeshCore: KeyboardViewMeshCore.cpp
+    static bool mcBuild(void); // this firmware talks MeshCore, not the Meshtastic mesh
+    bool mcSetting(const SettingRow &row);
+    void mcRows(Page of, std::vector<SettingRow> &rows) const;
+    bool mcPick(Setting what, uint32_t value);
+    bool mcEdit(Setting what, const std::string &text, uint32_t target);
+    void mcTile(TileView &view) const;
+    void mcDetail(uint32_t nodeNum, std::vector<std::string> &lines) const;
+    bool mcNodeAction(uint32_t value, uint32_t nodeNum);
     // Reticulum: KeyboardViewReticulum.cpp
     static bool rnsBuild(void); // this firmware talks Reticulum and LXMF, not the Meshtastic mesh
     bool rnsSetting(const SettingRow &row);
