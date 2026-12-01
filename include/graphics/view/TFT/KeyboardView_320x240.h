@@ -285,6 +285,7 @@ class KeyboardView_320x240 : public MeshtasticView
         RnsLoraPassphrase,
         RnsTcpNetwork,
         RnsTcpPassphrase,
+        RnsPaper,
         TimerMenu,
         TimerLength,
     };
@@ -590,7 +591,7 @@ class KeyboardView_320x240 : public MeshtasticView
     bool rnsSetting(const SettingRow &row);
     void rnsRows(Page of, std::vector<SettingRow> &rows) const;
     bool rnsPick(Setting what, uint32_t value);
-    bool rnsEdit(Setting what, const std::string &text);
+    bool rnsEdit(Setting what, const std::string &text, uint32_t target);
     void rnsTile(TileView &view) const;
     std::string rnsPathOf(uint32_t nodeNum) const;
     bool rnsFindPath(uint32_t nodeNum);

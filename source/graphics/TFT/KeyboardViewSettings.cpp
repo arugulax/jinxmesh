@@ -1352,7 +1352,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
     char buf[64];
     const std::string value = trimmed(text);
 
-    if (rnsEdit(what, text) || extraEdit(what, text, target))
+    if (rnsEdit(what, text, target) || extraEdit(what, text, target))
         return;
     switch (what) {
     case Setting::Slot: {

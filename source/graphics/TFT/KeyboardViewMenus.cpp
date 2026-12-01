@@ -387,6 +387,10 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         case 2:
             openNodeDetail(target);
             break;
+        case 21:
+            openEditor(Setting::RnsPaper, "Paper message", "", 80, "A short text", "It is shown as a QR code for the other side to scan",
+                       target);
+            break;
         case 20:
             toast(rnsFindPath(target) ? "Asked the network. Look at Details in a moment" : "Reticulum is not running", 3000);
             break;
@@ -672,6 +676,7 @@ void KeyboardView_320x240::openNodeMenu(uint32_t nodeNum)
         // a favorite is a contact here: kept when the list of those heard is thinned out
         add(favorites.count(nodeNum) ? "Remove from contacts" : "Keep as a contact", 6);
         add("Find a path", 20);
+        add("Paper message (QR code)", 21);
     } else if (!own) {
         add("Trace route", 4);
         add("Ping", 5);

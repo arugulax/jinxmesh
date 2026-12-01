@@ -68,6 +68,7 @@ int jinxmesh_rns_peer_address(uint32_t node, char out[33]) __attribute__((weak))
 int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node) __attribute__((weak));
 int jinxmesh_rns_set(const char *key, const char *value) __attribute__((weak));
 int jinxmesh_rns_collect(void) __attribute__((weak));
+int jinxmesh_rns_paper(uint32_t node, const char *text, char *out, unsigned capacity) __attribute__((weak));
 int jinxmesh_rns_path(uint32_t node, uint8_t *hops) __attribute__((weak));
 int jinxmesh_rns_find_path(uint32_t node) __attribute__((weak));
 }
@@ -482,7 +483,7 @@ bool KeyboardView_320x240::rnsPick(Setting what, uint32_t value)
     return true;
 }
 
-bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text)
+bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text, uint32_t target)
 {
     if (!rnsBuild())
         return false;
@@ -537,6 +538,18 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text)
             toast("Type a frequency in MHz, like 915.000", 3000);
         else
             toast("Saved. It applies after a restart", 3000);
+        break;
+    }
+    case Setting::RnsPaper: {
+        // short on purpose: every letter makes the code denser, and the screen is small
+        static char uri[700];
+        if (value.empty())
+            break;
+        if (!jinxmesh_rns_paper || jinxmesh_rns_paper(target, value.c_str(), uri, sizeof(uri)) <= 0) {
+            toast("Not yet: its announce must be heard once first", 3000);
+            break;
+        }
+        openInfo("Paper message", {"For " + chatName(target), "Scan it into", "Sideband or", "another LXMF", "program."}, uri);
         break;
     }
     case Setting::RnsAddPeer: {
