@@ -9,7 +9,10 @@ const FLASH_BAUD = 230400;
 
 let port = null; // the serial port the visitor picked
 let busy = false;
-let firmware = null; // firmware/latest.json
+let firmware = null; // latest.json of the chosen firmware line
+// flasher.json beside this page lists the firmware lines and the map list; without it there is one line, as below
+let config = { lines: [{ id: "default", dir: "../firmware/" }], maps: "../maps/index.json" };
+let line = config.lines[0]; // the chosen line
 let catalog = []; // maps/index.json, its maps
 const picked = new Set(); // "<map name>/<piece file>"
 
@@ -100,14 +103,30 @@ const loaderTerminal = {
   write() {},
 };
 
+// What the device runs now, read from the head of its app image (ESP-IDF's app description): { version, project },
+// or null when it cannot be read. Only used to tell the visitor, and to stop an update across firmware lines.
+async function installed(loader) {
+  try {
+    const head = await loader.readFlash(0x10020, 256);
+    if (head[0] !== 0x32 || head[1] !== 0x54 || head[2] !== 0xcd || head[3] !== 0xab) return null;
+    const text = (from) => new TextDecoder().decode(head.subarray(from, from + 32)).split("\0")[0];
+    return { version: text(16), project: text(48) };
+  } catch {
+    return null;
+  }
+}
+
 async function flash(full) {
   const part = full ? firmware.full : firmware.update;
-  if (full && !confirm("A full install erases everything on the M9: settings, channels, keys and chats.\n\nGo on?")) return;
+  if (!part) return log("This build has no " + (full ? "first-install" : "update") + " file.", "err");
+  const several = config.lines.length > 1;
+  if (full && !confirm(`A full install erases everything on the M9: settings, channels, keys and chats.${several ? `\n\nIt installs ${line.title}.` : ""}${line.warning ? "\n\n" + line.warning : ""}\n\nGo on?`)) return;
+  if (!full && several && !confirm(`An update is only right when the M9 already runs ${line.title}. Coming from another firmware, use the first install.\n\nUpdate?`)) return;
   setBusy(true);
   let transport = null;
   try {
     progress("flash-progress", 0, 1, "Downloading " + part.file);
-    const response = await fetch("../firmware/" + part.file, { cache: "no-cache" });
+    const response = await fetch(line.dir + part.file, { cache: "no-cache" });
     if (!response.ok) throw new Error(`the firmware file could not be downloaded (${response.status})`);
     const image = new Uint8Array(await response.arrayBuffer());
     if (image.length !== part.bytes || SparkMD5.ArrayBuffer.hash(image.buffer) !== part.md5) throw new Error("the downloaded firmware file is damaged; reload the page and try again");
@@ -116,7 +135,12 @@ async function flash(full) {
     transport = new Transport(port, false);
     const loader = new ESPLoader({ transport, baudrate: FLASH_BAUD, romBaudrate: 115200, terminal: loaderTerminal });
     await loader.main();
-    if (!/ESP32-S3/.test(loader.chip.CHIP_NAME)) throw new Error(`this is a ${loader.chip.CHIP_NAME}, not the ESP32-S3 of a ThinkNode M9. Nothing was written.`);
+    const chip = firmware.chip || "ESP32-S3";
+    if (!loader.chip.CHIP_NAME.includes(chip)) throw new Error(`this is a ${loader.chip.CHIP_NAME}, not the ${chip} of a ${firmware.board || "ThinkNode M9"}. Nothing was written.`);
+    const before = await installed(loader);
+    if (before) log(`The M9 was running ${before.version || "an unnamed build"}.`, "dim");
+    if (!full && before && firmware.project && before.project && before.project !== firmware.project)
+      throw new Error(`the M9 runs other firmware (${before.project}), so an update would not keep anything useful. Use the first install. Nothing was written.`);
     const started = performance.now();
     await loader.writeFlash({
       fileArray: [{ data: image, address: parseInt(part.offset, 16) }],
@@ -134,7 +158,7 @@ async function flash(full) {
     await loader.after("hard_reset");
     progress("flash-progress", 1, 1, "Done");
     log(`Wrote and verified ${size(image.length)} in ${duration((performance.now() - started) / 1000)}. The M9 restarts.`, "ok");
-    log(full ? "Next: set your region under Settings, Radio, Region." : "Your settings, channels and chats were kept.", "ok");
+    log(full ? line.afterFull || "Next: set your region under Settings, Radio, Region." : line.afterUpdate || "Your settings, channels and chats were kept.", "ok");
     log('If the screen stays dark, press "Restart the M9".');
   } catch (e) {
     progress("flash-progress", 0, 1, "Failed");
@@ -630,13 +654,64 @@ async function start() {
   });
 
   try {
-    firmware = await (await fetch("../firmware/latest.json", { cache: "no-cache" })).json();
-    $("version").textContent = `Build ${firmware.build.slice(0, 10)} (${firmware.version}), ${size(firmware.update.bytes)}`;
+    const read = await (await fetch("flasher.json", { cache: "no-cache" })).json();
+    if (Array.isArray(read.lines) && read.lines.length && read.lines.every((l) => l.id && l.dir)) config = { ...config, ...read };
   } catch {
-    $("version").textContent = "The firmware list could not be loaded. Reload the page.";
+    // no flasher.json: one firmware line in ../firmware/
   }
+  const plainHint = $("flash-hint").textContent;
+  const loadFirmware = async () => {
+    firmware = null;
+    refresh();
+    $("line-note").hidden = !line.warning;
+    $("line-note").textContent = line.warning || "";
+    $("flash-hint").textContent = line.hint || plainHint;
+    try {
+      firmware = await (await fetch(line.dir + "latest.json", { cache: "no-cache" })).json();
+      const bytes = (firmware.update || firmware.full).bytes;
+      $("version").textContent = `${line.title ? line.title + ": build" : "Build"} ${firmware.build.slice(0, 10)} (${firmware.version}), ${size(bytes)}`;
+      $("flash-update").hidden = !firmware.update;
+    } catch {
+      $("version").textContent = "The firmware list could not be loaded. Reload the page.";
+    }
+    refresh();
+  };
+  const wanted = new URLSearchParams(location.search).get("line") || localStorage.getItem("jinxmesh-flasher-line");
+  line = config.lines.find((l) => l.id === wanted) || config.lines[0];
+  if (config.lines.length > 1) {
+    const box = $("lines");
+    box.hidden = false;
+    for (const l of config.lines) {
+      const label = document.createElement("label");
+      const radio = document.createElement("input");
+      radio.type = "radio", radio.name = "line", radio.value = l.id, radio.checked = l === line;
+      const title = document.createElement("strong");
+      title.textContent = l.title || l.id;
+      label.append(radio, title);
+      if (l.experimental) {
+        const tag = document.createElement("span");
+        tag.className = "tag", tag.textContent = "experimental";
+        label.append(tag);
+      }
+      if (l.summary) {
+        const what = document.createElement("span");
+        what.className = "what", what.textContent = l.summary;
+        label.append(what);
+      }
+      label.classList.toggle("on", l === line);
+      radio.addEventListener("change", () => {
+        if (busy) return void (radio.checked = false), (box.querySelector(`input[value="${line.id}"]`).checked = true);
+        line = l;
+        localStorage.setItem("jinxmesh-flasher-line", l.id);
+        for (const other of box.children) other.classList.toggle("on", other === label);
+        loadFirmware();
+      });
+      box.append(label);
+    }
+  }
+  await loadFirmware();
   try {
-    const index = await (await fetch("../maps/index.json", { cache: "no-cache" })).json();
+    const index = await (await fetch(config.maps || "../maps/index.json", { cache: "no-cache" })).json();
     catalog = index.maps.sort((a, b) => (a.country === b.country ? a.title.localeCompare(b.title) : a.country === "United States" ? -1 : 1));
   } catch {
     catalog = [];

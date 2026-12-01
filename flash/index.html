@@ -76,6 +76,13 @@
   #log .dim { color: #8497b8; } #log .ok { color: #7fe0ae; } #log .err { color: #ffa093; }
   ol.how { padding-left: 20px; margin: 8px 0 0; color: var(--muted); font-size: 15.5px; }
   footer { color: var(--muted); font-size: 14px; padding-top: 10px; }
+  #lines { margin: 10px 0 4px; }
+  #lines label { display: block; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 0 0 8px; cursor: pointer; }
+  #lines label.on { border-color: var(--blue); }
+  #lines input { accent-color: var(--blue); margin-right: 8px; }
+  #lines .what { display: block; color: var(--muted); font-size: 15px; margin-left: 26px; }
+  #lines .tag { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--err);
+                border: 1px solid var(--err); border-radius: 999px; padding: 1px 8px; margin-left: 8px; }
 </style>
 </head>
 <body>
@@ -103,6 +110,8 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
 <section class="card" aria-labelledby="h-flash">
   <div class="step">Step 1</div>
   <h2 id="h-flash">Firmware</h2>
+  <div id="lines" role="radiogroup" aria-label="Which JinxMesh" hidden></div>
+  <p class="hint" id="line-note" hidden></p>
   <p class="muted" id="version">Loading the firmware list.</p>
   <ol class="how">
     <li>Plug the M9 into this computer with a USB-C data cable.</li>
@@ -119,7 +128,7 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
     <button id="reset" disabled>Restart the M9</button>
   </p>
   <div id="flash-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
-  <p class="hint">A first install wipes settings, channels, keys and chats, and is what a device coming
+  <p class="hint" id="flash-hint">A first install wipes settings, channels, keys and chats, and is what a device coming
   from stock Meshtastic needs. An update keeps them. Only flash a ThinkNode M9: the page checks the chip,
   but not the board.</p>
 </section>
