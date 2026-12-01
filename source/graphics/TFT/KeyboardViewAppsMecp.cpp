@@ -623,6 +623,20 @@ void KeyboardView_320x240::mecpActivate(void)
  */
 void KeyboardView_320x240::mecpHold(void)
 {
+    if (app == App::Mecp) {
+        // on a message of the list: open it, delete it, or delete them all
+        const std::vector<Jump> found = mecpMessages();
+        if (mecpListFocus == 0 || mecpListFocus - 1 >= found.size()) {
+            mecpActivate();
+            return;
+        }
+        mecpMenuFor = found[mecpListFocus - 1];
+        std::vector<std::string> items = {"Open in its chat", "Delete this message"};
+        if (found.size() > 1)
+            items.push_back("Delete all " + std::to_string(found.size()) + " emergency messages");
+        openPicker(Setting::MecpMenu, "Emergency message", std::move(items), {}, -1, "");
+        return;
+    }
     if (app != App::MecpNew)
         return;
     if (mecpStep == 3 && mecpFocus == 1) {
@@ -682,6 +696,48 @@ bool KeyboardView_320x240::mecpBack(void)
 
 bool KeyboardView_320x240::mecpPick(Setting what, uint32_t value, uint32_t)
 {
+    if (what == Setting::MecpMenu) {
+        if (value == 0) {
+            openChatAt(mecpMenuFor);
+        } else if (value == 1) {
+            // the sender is needed to find a message that was logged without a packet id
+            uint32_t from = 0;
+            const auto chat = conversations.find(mecpMenuFor.key);
+            if (chat != conversations.end()) {
+                for (const Message &msg : chat->second.messages) {
+                    if (msg.id == mecpMenuFor.id && msg.time == mecpMenuFor.time)
+                        from = msg.from;
+                }
+            }
+            toast(deleteMessage(mecpMenuFor.key, mecpMenuFor.id, mecpMenuFor.time, from) ? "Message deleted"
+                                                                                           : "The message is gone already");
+        } else {
+            openPicker(Setting::MecpDeleteAll, "Delete all emergency messages?", {"No, keep them", "Yes, delete them"}, {}, -1,
+                       "Other messages of the chats stay");
+        }
+        return true;
+    }
+    if (what == Setting::MecpDeleteAll) {
+        if (value != 1)
+            return true;
+        // collected first: deleting changes the chats that are being gone through
+        struct Target {
+            uint32_t key, id, time, from;
+        };
+        std::vector<Target> targets;
+        for (const auto &[key, chat] : conversations) {
+            for (const Message &msg : chat.messages) {
+                if (strncmp(msg.text.c_str(), "MECP/", 5) == 0 && !mecpSummary(msg.text.c_str()).empty())
+                    targets.push_back(Target{key, msg.id, msg.time, msg.from});
+            }
+        }
+        size_t deleted = 0;
+        for (const Target &target : targets)
+            deleted += deleteMessage(target.key, target.id, target.time, target.from) ? 1 : 0;
+        mecpListFocus = mecpListTop = 0;
+        toast((std::to_string(deleted) + (deleted == 1 ? " message deleted" : " messages deleted")).c_str());
+        return true;
+    }
     if (what != Setting::MecpTo)
         return false;
     mecpTo = value;
@@ -731,7 +787,7 @@ void KeyboardView_320x240::renderMecpList(void)
         const int32_t y = 2 + (int32_t)(i - mecpListTop) * c_listRowHeight;
         if (i == 0) {
             markRow(content, y, c_listRowHeight, mecpListFocus == 0, c_focus, "New message",
-                    found.empty() ? "No emergency message has come in" : "Written in plain words, sent as MECP", "");
+                    found.empty() ? "No emergency message has come in" : "Hold OK on a message below to delete it", "");
             continue;
         }
         const Jump &jump = found[i - 1];

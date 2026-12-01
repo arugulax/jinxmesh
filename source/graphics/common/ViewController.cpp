@@ -18,6 +18,7 @@ const size_t DATA_PAYLOAD_LEN = meshtastic_Constants_DATA_PAYLOAD_LEN;
 constexpr const char *logDir = "/messages";
 // the last byte of a logged message, present when it is not an ordinary text
 constexpr uint8_t c_logReaction = 1;
+constexpr uint8_t c_logDeleted = 2; // no text: the message with this id (or this time) was deleted
 
 #if defined(USE_KEYBOARD_VIEW)
 // the keyboard view pages through its history instead of building a widget per message, so it can keep much more
@@ -521,7 +522,7 @@ void ViewController::setConfigRequested(bool required)
 /**
  * Text as it goes into the message log: the packet id and the id it replies to follow the text behind a NUL,
  * where views that read the entry as a C string never look. Texts too long for that are logged without.
- * One more byte follows for what is not an ordinary text (c_logReaction).
+ * One more byte follows for what is not an ordinary text (c_logReaction, c_logDeleted).
  */
 static size_t logPayload(uint8_t out[messagePayloadSize], const uint8_t *text, size_t len, uint32_t id, uint32_t replyId,
                          uint8_t kind = 0)
@@ -803,6 +804,18 @@ void ViewController::restoreTextMessages(void)
 void ViewController::removeTextMessages(uint32_t from, uint32_t to, uint8_t ch)
 {
     if (!messageLog.remove(from, to, ch))
+        ILOG_ERROR("Message log is shutting down; deletion not persisted");
+}
+
+/**
+ * Deletes one message for good. The log is only ever added to, so the deletion is a record of its own that
+ * follows the message; a view that reads the log back drops the message when it meets the record.
+ */
+void ViewController::removeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id)
+{
+    uint8_t logged[messagePayloadSize];
+    const size_t loggedLen = logPayload(logged, (const uint8_t *)"", 0, id, 0, c_logDeleted);
+    if (!messageLog.append(std::make_unique<LogMessageEnv>(from, to, ch, msgTime, LogMessage::eDeleted, false, loggedLen, logged)))
         ILOG_ERROR("Message log is shutting down; deletion not persisted");
 }
 

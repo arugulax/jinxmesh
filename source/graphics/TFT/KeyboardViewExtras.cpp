@@ -848,6 +848,8 @@ void KeyboardView_320x240::openMessageMenu(void)
         items = {"Details"};
         values = {3};
     }
+    items.push_back("Delete this message");
+    values.push_back(5);
     mecpMessageMenu(msg, items, values);
     const std::string title = msg.own ? std::string("My message") : "Message from " + senderName(msg.from);
     openPicker(Setting::MessageMenu, title.c_str(), std::move(items), std::move(values), -1, "", (uint32_t)convSelect);
@@ -1078,6 +1080,12 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         const Message &msg = chat.messages[target];
         if (mecpMessagePick(value, msg))
             return true;
+        if (value == 5) {
+            // msg is gone after this
+            if (deleteMessage(convKey, msg.id, msg.time, msg.from))
+                toast("Message deleted");
+            return true;
+        }
         if (value == 1 && msg.id) {
             chat.replyTo = msg.id;
             convSelect = -1;

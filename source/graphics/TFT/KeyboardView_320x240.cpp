@@ -1398,10 +1398,63 @@ void KeyboardView_320x240::restoreMessage(const LogMessage &msg)
         addReaction(key, ids[1], msg.from, std::string((const char *)msg.bytes, length).c_str());
         return;
     }
+    if (kind == 2) {
+        // the message was deleted after it was logged
+        dropMessage(key, ids[0], (uint32_t)msg.time, msg.from);
+        return;
+    }
     appendMessage(key, Message{msg.from, (uint32_t)msg.time, 0, msg.status, own, std::string((const char *)msg.bytes, length),
                                ids[0], ids[1]});
     if (!own && msg.status == LogMessage::eUnread)
         chatFor(key).unread++;
+}
+
+/**
+ * Takes a message off the screen: by its packet id, or by its time and sender when it was logged without one.
+ * Reactions to it go with it.
+ */
+void KeyboardView_320x240::dropMessage(uint32_t key, uint32_t id, uint32_t time, uint32_t from)
+{
+    const auto it = conversations.find(key);
+    if (it == conversations.end())
+        return;
+    Chat &chat = it->second;
+    const auto at = std::find_if(chat.messages.begin(), chat.messages.end(), [=](const Message &m) {
+        return id ? m.id == id : (!m.id && m.time == time && m.from == from);
+    });
+    if (at == chat.messages.end())
+        return;
+    // an unread message that goes is one less to read; the unread ones are the last of the chat
+    if (!at->own && chat.unread && (size_t)(chat.messages.end() - at) <= chat.unread)
+        chat.unread--;
+    chat.messages.erase(at);
+    if (id)
+        chat.reactions.erase(std::remove_if(chat.reactions.begin(), chat.reactions.end(),
+                                            [id](const Reaction &r) { return r.target == id; }),
+                             chat.reactions.end());
+    if (chat.replyTo == id)
+        chat.replyTo = 0;
+    chat.unread = std::min<uint32_t>(chat.unread, (uint32_t)chat.messages.size());
+    chat.lastTime = chat.messages.empty() ? 0 : chat.messages.back().time;
+    dirty = true;
+}
+
+bool KeyboardView_320x240::deleteMessage(uint32_t key, uint32_t id, uint32_t time, uint32_t from)
+{
+    const auto it = conversations.find(key);
+    if (it == conversations.end())
+        return false;
+    const size_t before = it->second.messages.size();
+    dropMessage(key, id, time, from);
+    if (it->second.messages.size() == before)
+        return false;
+    // logged the way the message was, so that reading the log back files the deletion under the same chat
+    const bool channel = key < c_max_channels;
+    const bool own = from == ownNode;
+    controller->removeTextMessage(from, channel ? UINT32_MAX : own ? key : ownNode, channel ? (uint8_t)key : 0, time, id);
+    if (inConversation && convKey == key)
+        convSelect = -1;
+    return true;
 }
 
 void KeyboardView_320x240::notifyConnected(const char *info)
@@ -1424,18 +1477,17 @@ void KeyboardView_320x240::createFrame(void)
     root = lv_obj_create(nullptr);
     lv_obj_remove_style_all(root);
     lv_obj_set_scrollable(root, false);
-    lv_obj_set_style_bg_color(root, lv_color_hex(c_ground), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, LV_PART_MAIN);
+    backdrop(root);
 
     const int32_t contentHeight = c_height - c_statusHeight - c_tabHeight;
-    statusBar = box(root, 0, 0, c_width, c_statusHeight, c_surface);
+    statusBar = glass(root, 0, 0, c_width, c_statusHeight, c_ground);
     content = plain(root, 0, c_statusHeight, c_width, contentHeight);
     // the map keeps its tiles between two renders, so it lives beside the content and not in it
     mapLayer = box(root, 0, c_statusHeight, c_width, contentHeight, c_ground);
     lv_obj_set_hidden(mapLayer, true);
     mapHud = plain(root, 0, c_statusHeight, c_width, contentHeight);
     lv_obj_set_hidden(mapHud, true);
-    tabBar = box(root, 0, c_height - c_tabHeight, c_width, c_tabHeight, c_surface);
+    tabBar = glass(root, 0, c_height - c_tabHeight, c_width, c_tabHeight, c_ground);
     overlay = plain(root, 0, 0, c_width, c_height);
 
     keySink = plain(root, 0, 0, 1, 1);
@@ -1451,9 +1503,9 @@ void KeyboardView_320x240::createFrame(void)
 void KeyboardView_320x240::render(void)
 {
     // what was made once takes the colors of the look that is on now
-    lv_obj_set_style_bg_color(root, lv_color_hex(c_ground), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(statusBar, lv_color_hex(c_surface), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(tabBar, lv_color_hex(c_surface), LV_PART_MAIN);
+    backdrop(root);
+    lv_obj_set_style_bg_color(statusBar, lv_color_hex(c_ground), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(tabBar, lv_color_hex(c_ground), LV_PART_MAIN);
     lv_obj_set_style_bg_color(mapLayer, lv_color_hex(c_ground), LV_PART_MAIN);
     lv_obj_clean(statusBar);
     lv_obj_clean(content);
@@ -1498,17 +1550,18 @@ void KeyboardView_320x240::render(void)
                 renderHome();
             break;
         }
-        box(tabBar, 0, 0, c_width, 1, c_border);
+        // the tabs as icons; the one that is open carries its name as well
         const int32_t w = c_width / (int32_t)Tab::Count;
         for (uint8_t i = 0; i < (uint8_t)Tab::Count; i++) {
             const bool active = i == (uint8_t)tab;
-            if (active && barFocus) {
-                box(tabBar, i * w, 0, w, c_tabHeight, c_focusTint);
-                box(tabBar, i * w, 0, w, 2, c_focus);
-            } else if (active) {
-                box(tabBar, i * w, 0, w, 2, c_blue);
+            if (active) {
+                lv_obj_t *pill = box(tabBar, i * w + 3, 2, w - 6, c_tabHeight - 4, barFocus ? c_focusTint : c_raised);
+                lv_obj_set_style_radius(pill, 10, LV_PART_MAIN);
+                if (barFocus)
+                    outline(pill, c_focus, 2, 10);
             }
-            label(tabBar, i * w, 5, w, font12, active ? c_text : c_muted, c_tabNames[i], LV_TEXT_ALIGN_CENTER);
+            label(tabBar, i * w, 4, w, icons16, active ? (barFocus ? c_focus : c_blue) : c_muted, c_tabIcons[i],
+                  LV_TEXT_ALIGN_CENTER);
         }
     }
     if (takeover)
@@ -1523,8 +1576,6 @@ void KeyboardView_320x240::render(void)
 
 void KeyboardView_320x240::renderStatusBar(void)
 {
-    box(statusBar, 0, c_statusHeight - 1, c_width, 1, c_border);
-
     // the marks on the right take what they need, the title gets the rest
     lv_obj_t *right = plain(statusBar, 0, 0, LV_SIZE_CONTENT, c_statusHeight - 1);
     flexRow(right, LV_FLEX_ALIGN_END, 8);
@@ -1532,8 +1583,12 @@ void KeyboardView_320x240::renderStatusBar(void)
     lv_obj_t *unreadMark = nullptr, *alertMark = nullptr, *wifiMark = nullptr, *gpsMark = nullptr;
     const uint32_t unread = totalUnread();
     if (unread) {
-        snprintf(buf, sizeof(buf), "%u new", (unsigned)unread);
-        unreadMark = label(right, 0, 0, 0, font12, c_blue, buf);
+        // an envelope and how many wait
+        unreadMark = plain(right, 0, 0, LV_SIZE_CONTENT, 16);
+        flexRow(unreadMark, LV_FLEX_ALIGN_START, 2);
+        label(unreadMark, 0, 0, 0, icons16, c_blue, KB_ICON_MAIL);
+        snprintf(buf, sizeof(buf), unread > 99 ? "99+" : "%u", (unsigned)unread);
+        label(unreadMark, 0, 0, 0, font12, c_blue, buf);
     }
     if (!connected)
         label(right, 0, 0, 0, font12, c_focus, "No radio");
@@ -1546,12 +1601,12 @@ void KeyboardView_320x240::renderStatusBar(void)
     if (prefs.wardrive)
         label(right, 0, 0, 0, font12, c_focus, "Log"); // the signal log is being written
     // symbols for the radios that are on: bright when they have what they are for, dim while they look for it
-    const lv_font_t *symbols = &lv_font_montserrat_16;
+    const lv_font_t *symbols = icons16;
     if (hasBluetooth && bluetooth.enabled)
-        label(right, 0, 0, 0, symbols, c_blue, LV_SYMBOL_BLUETOOTH);
+        label(right, 0, 0, 0, symbols, c_blue, KB_ICON_BLUETOOTH);
     if (prefs.wifi || network.wifi_enabled) {
         lv_obj_t *mark = label(right, 0, 0, 0, symbols, uploading ? c_focus : wifiUp || network.wifi_enabled ? c_blue : c_muted,
-                               LV_SYMBOL_WIFI);
+                               KB_ICON_WIFI);
         if (!uploading)
             wifiMark = mark;
     }
@@ -1559,16 +1614,7 @@ void KeyboardView_320x240::renderStatusBar(void)
     const bool fix = own && own->position.hasCoordinates();
     if (fix || (hasPosition && position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED))
     {
-        // a map pin, drawn: the fonts have none
-        static const lv_point_precise_t pin[] = {{5, 14}, {1, 7}, {1, 4}, {3, 2}, {7, 2}, {9, 4}, {9, 7}, {5, 14}};
-        const uint32_t color = fix ? c_status : c_muted;
-        gpsMark = plain(right, 0, 0, 11, 16);
-        lv_obj_t *outline = lv_line_create(gpsMark);
-        lv_line_set_points(outline, pin, sizeof(pin) / sizeof(pin[0]));
-        lv_obj_set_style_line_width(outline, 2, LV_PART_MAIN);
-        lv_obj_set_style_line_color(outline, lv_color_hex(color), LV_PART_MAIN);
-        lv_obj_set_style_line_rounded(outline, true, LV_PART_MAIN);
-        lv_obj_set_style_radius(box(gpsMark, 4, 4, 3, 3, color), 1, LV_PART_MAIN);
+        gpsMark = label(right, 0, 0, 0, symbols, fix ? c_status : c_muted, KB_ICON_MAP_PIN);
     }
     if (own && own->hasDeviceMetrics) {
         if (own->deviceMetrics.battery_level > 100)
@@ -1864,16 +1910,17 @@ void KeyboardView_320x240::renderConversation(void)
         lv_obj_t *row = plain(list, 0, 0, lv_pct(100), LV_SIZE_CONTENT);
         lv_obj_t *bubble = box(row, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT, msg.own ? c_ownBubble : c_raised);
         lv_obj_set_style_max_width(bubble, c_bubbleWidth, LV_PART_MAIN);
-        lv_obj_set_style_pad_hor(bubble, 6, LV_PART_MAIN);
-        lv_obj_set_style_pad_ver(bubble, 2, LV_PART_MAIN);
+        lv_obj_set_style_pad_hor(bubble, 8, LV_PART_MAIN);
+        lv_obj_set_style_pad_ver(bubble, 3, LV_PART_MAIN);
         lv_obj_set_flex_flow(bubble, LV_FLEX_FLOW_COLUMN);
 
         if (msg.own) {
-            outline(bubble, c_ownBorder, 1, 6);
+            outline(bubble, c_ownBorder, 1, 10);
             lv_obj_set_align(bubble, LV_ALIGN_TOP_RIGHT);
             lv_obj_set_flex_align(bubble, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START);
         } else {
-            lv_obj_set_style_radius(bubble, 6, LV_PART_MAIN);
+            lv_obj_set_style_radius(bubble, 10, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(bubble, 215, LV_PART_MAIN);
             lv_obj_t *header = plain(bubble, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             flexRow(header, LV_FLEX_ALIGN_START, 8);
             if (isChannel) {

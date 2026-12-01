@@ -24,20 +24,31 @@ namespace
 struct TileName {
     const char *key;  // in the preferences file
     const char *name; // on screen
+    const char *icon;
+    uint8_t color; // of the icon while the user has given the tile none: an index into the palette
 };
 
 // in the order of KeyboardView_320x240::Tile
-const TileName c_tiles[] = {{"time", "Time"},           {"unread", "Unread"},   {"radio", "Radio"},
-                            {"gps", "GPS"},             {"battery", "Battery"}, {"nodes", "Nodes"},
-                            {"nearby", "Nearby"},       {"airtime", "Airtime"}, {"town", "Town"},
-                            {"trip", "Trip"},           {"mecp", "MECP"},       {"compass", "Compass"},
-                            {"wardrive", "Wardrive"},   {"stopwatch", "Stopwatch"}, {"timer", "Timer"},
-                            {"navigate", "Navigate"},   {"empty", "Empty"}};
+const TileName c_tiles[] = {{"time", "Time", KB_ICON_CLOCK, 5},           {"unread", "Inbox", KB_ICON_MESSAGE_SQUARE, 6},
+                            {"radio", "Radio", KB_ICON_RADIO_TOWER, 2},   {"gps", "GPS", KB_ICON_SATELLITE, 4},
+                            {"battery", "Battery", KB_ICON_BATTERY_MEDIUM, 4}, {"nodes", "Nodes", KB_ICON_USERS, 6},
+                            {"nearby", "Nearby", KB_ICON_RADAR, 5},       {"airtime", "Airtime", KB_ICON_ACTIVITY, 3},
+                            {"town", "Town", KB_ICON_BUILDING_2, 7},      {"trip", "Trip", KB_ICON_FOOTPRINTS, 4},
+                            {"mecp", "MECP", KB_ICON_SIREN, 1},           {"compass", "Compass", KB_ICON_COMPASS, 2},
+                            {"wardrive", "Wardrive", KB_ICON_CAR, 8},     {"stopwatch", "Stopwatch", KB_ICON_TIMER, 3},
+                            {"timer", "Timer", KB_ICON_HOURGLASS, 2},     {"navigate", "Navigate", KB_ICON_NAVIGATION, 6},
+                            {"ch0", "Channel 1", KB_ICON_HASH, 6},        {"ch1", "Channel 2", KB_ICON_HASH, 5},
+                            {"ch2", "Channel 3", KB_ICON_HASH, 4},        {"ch3", "Channel 4", KB_ICON_HASH, 3},
+                            {"ch4", "Channel 5", KB_ICON_HASH, 2},        {"ch5", "Channel 6", KB_ICON_HASH, 8},
+                            {"ch6", "Channel 7", KB_ICON_HASH, 7},        {"ch7", "Channel 8", KB_ICON_HASH, 1},
+                            {"empty", "Empty", KB_ICON_PLUS, 0}};
 
-constexpr int32_t c_tileWidth = 74;
+constexpr int32_t c_tileWidth = 76;
 constexpr int32_t c_tileHeight = 58;
-constexpr int32_t c_tileGap = 4;
+constexpr int32_t c_tileGap = 3;
 constexpr int32_t c_tileRowGap = 5;
+constexpr int32_t c_tileRadius = 10;
+constexpr uint32_t c_badge = 0xE5484D; // the small number on a tile
 
 const char *tileName(uint8_t tile)
 {
@@ -47,6 +58,21 @@ const char *tileName(uint8_t tile)
 } // namespace
 
 // -------- Home tiles --------
+
+std::string KeyboardView_320x240::tileTitle(Tile tile) const
+{
+    if (isChannelTile(tile) && channelInfo[channelOfTile(tile)].enabled)
+        return chatName(channelOfTile(tile));
+    return tileName((uint8_t)tile);
+}
+
+/**
+ * A channel has a tile while it is switched on; Reticulum has no channels at all.
+ */
+bool KeyboardView_320x240::tileOffered(Tile tile) const
+{
+    return !isChannelTile(tile) || (!rnsBuild() && channelInfo[channelOfTile(tile)].enabled);
+}
 
 /**
  * What a tile says right now. A tile whose data is missing says so in plain words.
@@ -73,8 +99,10 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
         }
         break;
     case Tile::Unread: {
+        // the number of unread messages is the badge; the tile itself says where the newest one is
         const uint32_t unread = totalUnread();
-        view.value = std::to_string(unread);
+        view.badge = unread;
+        view.value = "All read";
         view.sub = "No new messages";
         view.accent = unread > 0;
         if (!unread)
@@ -87,11 +115,12 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
                 newestKey = key;
             }
         }
+        view.value = std::to_string(unread) + " new";
         if (newest) {
+            view.value = chatName(newestKey);
             auto msg = std::find_if(newest->messages.rbegin(), newest->messages.rend(), [](const Message &m) { return !m.own; });
             if (msg != newest->messages.rend())
-                view.sub =
-                    (newestKey < c_max_channels ? shortName(msg->from) : chatName(newestKey)) + ": " + oneLine(msg->text.c_str());
+                view.sub = (newestKey < c_max_channels ? shortName(msg->from) + ": " : "") + oneLine(msg->text.c_str());
         }
         break;
     }
@@ -201,6 +230,20 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
     case Tile::Trip:
         return tripTile();
     default:
+        if (isChannelTile(tile)) {
+            // a channel: who wrote last and what, and how much of it is unread
+            const uint8_t channel = channelOfTile(tile);
+            view.value = "Quiet";
+            view.sub = channelInfo[channel].enabled ? "No messages yet" : "Channel is off";
+            const auto chat = conversations.find(channel);
+            if (chat != conversations.end() && !chat->second.messages.empty()) {
+                const Message &last = chat->second.messages.back();
+                view.badge = chat->second.unread;
+                view.accent = chat->second.unread > 0;
+                view.value = last.own ? "You" : shortName(last.from);
+                view.sub = oneLine(last.text.c_str());
+            }
+        }
         break;
     }
     return view;
@@ -254,6 +297,13 @@ void KeyboardView_320x240::openTile(Tile tile)
     case Tile::Empty:
         openApp(App::Arrange); // on the place that is free
         break;
+    case Tile::Channel0: case Tile::Channel1: case Tile::Channel2: case Tile::Channel3:
+    case Tile::Channel4: case Tile::Channel5: case Tile::Channel6: case Tile::Channel7:
+        if (channelInfo[channelOfTile(tile)].enabled)
+            openChat(channelOfTile(tile));
+        else
+            toast("This channel is switched off");
+        break;
     case Tile::Nearby:
         openApp(App::Nearby);
         break;
@@ -280,37 +330,64 @@ void KeyboardView_320x240::renderTiles(int32_t focus, bool carried)
         const TileView view = tileView(homeTiles[i]);
         const bool focused = (int32_t)i == focus, lifted = focused && carried;
         const bool empty = homeTiles[i] == Tile::Empty;
-        lv_obj_t *tile = box(content, 6 + (int32_t)(i % c_homeColumns) * (c_tileWidth + c_tileGap) - (lifted ? 2 : 0),
-                             5 + (int32_t)(i / c_homeColumns) * (c_tileHeight + c_tileRowGap) - (lifted ? 3 : 0), c_tileWidth,
-                             c_tileHeight, empty ? c_ground : c_surface);
-        if (empty && !focused)
-            outline(tile, c_border, 1, 5);
-        focusFrame(tile, focused, 5);
-        // a tile with a color: a border of it, and the tile itself in a shade of it
-        const uint8_t color = empty ? 0 : tileColors[(size_t)homeTiles[i]];
-        if (color > 0 && color < c_paletteSize) {
-            lv_obj_set_style_bg_color(tile, lv_color_hex(mixColor(focused ? c_focusTint : c_surface, c_palette[color], 22)),
+        lv_obj_t *tile = glass(content, 4 + (int32_t)(i % c_homeColumns) * (c_tileWidth + c_tileGap) - (lifted ? 2 : 0),
+                               5 + (int32_t)(i / c_homeColumns) * (c_tileHeight + c_tileRowGap) - (lifted ? 3 : 0), c_tileWidth,
+                               c_tileHeight, c_surface, c_tileRadius);
+        if (empty)
+            lv_obj_set_style_bg_opa(tile, focused ? c_glass : 40, LV_PART_MAIN);
+        if (focused)
+            focusFrame(tile, true, c_tileRadius);
+        // the color the user gave the tile shades it; without one only the icon has a color, its own
+        const uint8_t given = empty ? 0 : tileColors[(size_t)homeTiles[i]];
+        const uint8_t own = c_tiles[(uint8_t)homeTiles[i]].color;
+        const uint32_t ink = given > 0 && given < c_paletteSize ? c_palette[given] : own ? c_palette[own] : c_muted;
+        if (given > 0 && given < c_paletteSize) {
+            lv_obj_set_style_bg_color(tile, lv_color_hex(mixColor(focused ? c_focusTint : c_surface, c_palette[given], 28)),
                                       LV_PART_MAIN);
             if (!focused)
-                outline(tile, c_palette[color], 2, 5);
+                outline(tile, c_palette[given], 1, c_tileRadius);
         }
         if (lifted) {
             lv_obj_set_style_shadow_width(tile, 8, LV_PART_MAIN);
             lv_obj_set_style_shadow_color(tile, lv_color_hex(c_focus), LV_PART_MAIN);
             lv_obj_set_style_shadow_opa(tile, LV_OPA_50, LV_PART_MAIN);
         }
-        if (empty)
+        if (empty) {
+            if (focused)
+                label(tile, 0, (c_tileHeight - 16) / 2 - 2, c_tileWidth - 4, icons16, c_focusHint, KB_ICON_PLUS,
+                      LV_TEXT_ALIGN_CENTER);
             continue;
-        const int32_t room = c_tileWidth - 8;
-        label(tile, 4, 2, room, font12, focused ? c_focusMuted : c_muted, tileName((uint8_t)homeTiles[i]));
+        }
+        const int32_t room = c_tileWidth - 10;
+        // what waits to be read, as a small number in the corner; the name gives way to it
+        int32_t badgeWidth = 0;
+        if (view.badge) {
+            char count[8];
+            snprintf(count, sizeof(count), view.badge > 99 ? "99+" : "%u", (unsigned)view.badge);
+            lv_obj_t *badge = box(tile, 0, 3, LV_SIZE_CONTENT, 15, c_badge);
+            lv_obj_set_style_radius(badge, 7, LV_PART_MAIN);
+            lv_obj_set_style_pad_hor(badge, 4, LV_PART_MAIN);
+            lv_obj_set_style_min_width(badge, 15, LV_PART_MAIN);
+            lv_obj_t *number = label(badge, 0, 0, 0, font12, 0xFFFFFF, count);
+            lv_obj_set_align(number, LV_ALIGN_CENTER);
+            lv_obj_update_layout(badge);
+            badgeWidth = lv_obj_get_width(badge);
+            lv_obj_set_x(badge, c_tileWidth - badgeWidth - (focused ? 4 : 3));
+        }
+        label(tile, 4, 4, 0, icons16, ink, c_tiles[(uint8_t)homeTiles[i]].icon);
+        // a name that is too long ends at the tile's edge; dots would cost it two more letters
+        const std::string name = tileTitle(homeTiles[i]);
+        lv_label_set_long_mode(label(tile, 22, 4, c_tileWidth - (badgeWidth ? 26 + badgeWidth : 25), font12, focused ? c_focusMuted : c_muted,
+                                     name.c_str()),
+                               LV_LABEL_LONG_MODE_CLIP);
         // long values such as preset names step down a size instead of being cut
         const size_t length = view.value.size();
         const lv_font_t *valueFont = length > 7 ? font12 : length > 5 ? font14 : font16;
-        lv_obj_t *value = label(tile, 4, length > 7 ? 21 : length > 5 ? 19 : 17, room, valueFont, view.accent ? c_blue : c_text,
+        lv_obj_t *value = label(tile, 5, length > 7 ? 24 : length > 5 ? 22 : 20, room, valueFont, view.accent ? c_blue : c_text,
                                 view.value.c_str());
         lv_obj_set_height(value, lv_font_get_line_height(valueFont));
         lv_label_set_long_mode(value, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_t *sub = label(tile, 4, 39, room, font12, focused ? c_focusMuted : c_muted, view.sub.c_str());
+        lv_obj_t *sub = label(tile, 5, 40, room, font12, focused ? c_focusMuted : c_muted, view.sub.c_str());
         lv_obj_set_height(sub, lv_font_get_line_height(font12));
         lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
     }
@@ -372,7 +449,7 @@ void KeyboardView_320x240::openHomeMenu(void)
     std::vector<std::string> items = {"Arrange tiles", "Apps"};
     std::vector<uint32_t> values = {1, 0};
     if (tile != Tile::Empty) {
-        items.insert(items.begin(), std::string("Color of ") + tileName((uint8_t)tile));
+        items.insert(items.begin(), "Color of " + tileTitle(tile));
         values.insert(values.begin(), 2);
     }
     openPicker(Setting::HomeMenu, "Home", std::move(items), std::move(values), -1, "", (uint32_t)tile);
@@ -591,12 +668,12 @@ void KeyboardView_320x240::addTile(Tile tile)
     if (free != homeTiles.end()) {
         *free = tile;
         savePrefs();
-        toast((std::string(tileName((uint8_t)tile)) + " is on Home now").c_str());
+        toast((tileTitle(tile) + " is on Home now").c_str());
         return;
     }
     std::vector<std::string> items;
     for (size_t slot = 0; slot < c_homeSlots; slot++)
-        items.push_back(tileName((uint8_t)homeTiles[slot]));
+        items.push_back(tileTitle(homeTiles[slot]));
     openPicker(Setting::TileSlot, "Home is full. Replace which tile?", std::move(items), {}, -1, "", (uint32_t)tile);
 }
 
@@ -675,10 +752,19 @@ void KeyboardView_320x240::activateApp(void)
             savePrefs();
             toast("Default layout");
         } else {
+            // every tile there is, and one for each channel that is switched on
             std::vector<std::string> items;
-            for (const TileName &tile : c_tiles)
-                items.push_back(tile.name);
-            openPicker(Setting::TilePick, "Tile for this place", std::move(items), {}, (int32_t)homeTiles[arrangeFocus],
+            std::vector<uint32_t> values;
+            int32_t current = -1;
+            for (uint8_t tile = 0; tile < (uint8_t)Tile::Count; tile++) {
+                if (!tileOffered((Tile)tile))
+                    continue;
+                if ((Tile)tile == homeTiles[arrangeFocus])
+                    current = (int32_t)items.size();
+                items.push_back(isChannelTile((Tile)tile) ? "# " + tileTitle((Tile)tile) : tileTitle((Tile)tile));
+                values.push_back(tile);
+            }
+            openPicker(Setting::TilePick, "Tile for this place", std::move(items), std::move(values), current,
                        "A tile that is on Home swaps places", (uint32_t)arrangeFocus);
         }
         break;
@@ -799,7 +885,7 @@ bool KeyboardView_320x240::appsPick(Setting what, uint32_t value, uint32_t targe
     case Setting::HomeMenu:
         if (value == 2 && target < (uint32_t)Tile::Count) {
             std::vector<std::string> colors(std::begin(c_paletteNames), std::end(c_paletteNames));
-            openPicker(Setting::TileColor, (std::string("Color of ") + tileName((uint8_t)target)).c_str(), std::move(colors), {},
+            openPicker(Setting::TileColor, ("Color of " + tileTitle((Tile)target)).c_str(), std::move(colors), {},
                        tileColors[target], "A border in the color, the tile in a shade of it", target);
         } else {
             openApp(value == 0 ? App::List : App::Arrange);
@@ -827,7 +913,7 @@ bool KeyboardView_320x240::appsPick(Setting what, uint32_t value, uint32_t targe
             std::find(homeTiles.begin(), homeTiles.end(), (Tile)target) == homeTiles.end()) {
             homeTiles[value] = (Tile)target;
             savePrefs();
-            toast((std::string(tileName((uint8_t)target)) + " is on Home now").c_str());
+            toast((tileTitle((Tile)target) + " is on Home now").c_str());
         }
         return true;
     case Setting::TilePick: {

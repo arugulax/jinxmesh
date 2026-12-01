@@ -584,6 +584,20 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         case 12:
             openQuickReplies(target);
             break;
+        case 13:
+            // a channel's own tile on Home
+            if (channel) {
+                const Tile tile = (Tile)((uint8_t)Tile::Channel0 + target);
+                const auto at = std::find(homeTiles.begin(), homeTiles.end(), tile);
+                if (at == homeTiles.end()) {
+                    addTile(tile);
+                } else {
+                    *at = Tile::Empty;
+                    savePrefs();
+                    toast((chatName(target) + " is off Home").c_str());
+                }
+            }
+            break;
         case 10:
         case 11: {
             // the menu stays, so that a chat can be moved more than one place
@@ -1047,6 +1061,10 @@ void KeyboardView_320x240::openChatMenu(uint32_t key)
         add(channelInfo[key].muted ? "Unmute" : "Mute", 1);
         add(("Position: " + precisionName(channelInfo[key].precision)).c_str(), 6);
         add("Show on the map", 8);
+        if (channelInfo[key].enabled) {
+            const Tile tile = (Tile)((uint8_t)Tile::Channel0 + key);
+            add(std::find(homeTiles.begin(), homeTiles.end(), tile) == homeTiles.end() ? "Add to Home" : "Remove from Home", 13);
+        }
         add("Channel settings", 4);
         add("Search messages", 7);
         if (any)

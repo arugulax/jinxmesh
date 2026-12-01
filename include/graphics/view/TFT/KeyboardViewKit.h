@@ -2,6 +2,7 @@
 
 #include "fonts.h" // fonts generated for the 320x240 layout
 #include "graphics/common/NodeStore.h"
+#include "graphics/view/TFT/KeyboardViewIcons.h"
 #include "lvgl.h"
 #include <algorithm>
 #include <cstdio>
@@ -35,6 +36,8 @@ inline uint32_t c_ownBubble = 0x14283D;
 inline uint32_t c_ownBorder = 0x2F5E8C;
 inline uint32_t c_ownMeta = 0xA9CDF2;
 inline uint32_t c_scrollbar = 0x5A6878;
+inline uint32_t c_backTop = 0x0E3A42;    // the backdrop runs from this at the top
+inline uint32_t c_backBottom = 0x2A1552; // to this at the bottom
 inline bool c_lightTheme = false;
 
 inline void setTheme(bool light)
@@ -56,6 +59,8 @@ inline void setTheme(bool light)
     c_ownBorder = light ? 0x86B2E0 : 0x2F5E8C;
     c_ownMeta = light ? 0x2B5A88 : 0xA9CDF2;
     c_scrollbar = light ? 0x8C99A7 : 0x5A6878;
+    c_backTop = light ? 0xD5ECEE : 0x0E3A42;
+    c_backBottom = light ? 0xE2DAF5 : 0x2A1552;
 }
 
 // colors the user gives to tiles and nodes; 0 is none
@@ -119,6 +124,12 @@ const lv_font_t *const font16 = &ui_font_montserrat_16;
 const lv_font_t *const font20 = &ui_font_montserrat_20;
 
 const char *const c_tabNames[] = {"Home", "Chats", "Nodes", "Map", "Apps", "Settings"};
+const char *const c_tabIcons[] = {KB_ICON_HOUSE, KB_ICON_MESSAGE_SQUARE, KB_ICON_USERS, KB_ICON_MAP_PIN, KB_ICON_LAYOUT_GRID,
+                                  KB_ICON_SLIDERS_HORIZONTAL};
+// the icon fonts hold only the glyphs named in KeyboardViewIcons.h
+const lv_font_t *const icons16 = &kbview_icons_16;
+const lv_font_t *const icons20 = &kbview_icons_20;
+constexpr lv_opa_t c_glass = 150; // how solid a surface is over the backdrop
 const char *const c_pageNames[] = {"Settings", "Radio", "Channels", "Device", "Display", "Position", "System", "Sounds", "Wi-Fi and files", "Reticulum"};
 
 const uint32_t c_timeouts[] = {0, 15, 30, 60, 120, 300, 900}; // screen off after, seconds; 0: never
@@ -175,6 +186,28 @@ inline lv_obj_t *box(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t 
     lv_obj_set_style_bg_color(obj, lv_color_hex(bg), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
     return obj;
+}
+
+/**
+ * A surface that lets the backdrop through: bars, tiles and cards.
+ */
+inline lv_obj_t *glass(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t bg, int32_t radius = 0)
+{
+    lv_obj_t *obj = box(parent, x, y, w, h, bg);
+    lv_obj_set_style_bg_opa(obj, c_glass, LV_PART_MAIN);
+    lv_obj_set_style_radius(obj, radius, LV_PART_MAIN);
+    return obj;
+}
+
+/**
+ * The backdrop: one color running into another from top to bottom.
+ */
+inline void backdrop(lv_obj_t *obj)
+{
+    lv_obj_set_style_bg_color(obj, lv_color_hex(c_backTop), LV_PART_MAIN);
+    lv_obj_set_style_bg_grad_color(obj, lv_color_hex(c_backBottom), LV_PART_MAIN);
+    lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
 }
 
 inline void outline(lv_obj_t *obj, uint32_t color, int32_t width, int32_t radius)
@@ -354,16 +387,14 @@ inline void listRow(lv_obj_t *parent, int32_t y, bool focused, const RowSpec &sp
     lv_obj_t *row = plain(parent, 2, y, c_width - 6, c_rowHeight);
     if (focused) {
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_PART_MAIN);
-        focusFrame(row, true, 5);
+        focusFrame(row, true, 10);
     } else {
-        outline(row, c_raised, 1, 0);
-        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, LV_PART_MAIN);
         lv_obj_set_style_pad_all(row, 1, LV_PART_MAIN);
     }
     const uint32_t muted = focused ? c_focusMuted : c_muted;
 
     lv_obj_t *chip = box(row, 4, 5, 42, 24, spec.chipBg);
-    outline(chip, spec.chipRing ? spec.chipRing : c_scrollbar, spec.chipRing ? 2 : spec.chipOutline ? 1 : 0, 4);
+    outline(chip, spec.chipRing ? spec.chipRing : c_scrollbar, spec.chipRing ? 2 : spec.chipOutline ? 1 : 0, 12);
     lv_obj_center(label(chip, 0, 0, 0, font12, spec.chipFg, spec.chip));
 
     label(row, 52, 0, 186, font14, c_text, spec.title);

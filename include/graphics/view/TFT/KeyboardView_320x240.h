@@ -96,8 +96,12 @@ class KeyboardView_320x240 : public MeshtasticView
     // Empty is the one tile that may stand on Home more than once
     enum class Tile : uint8_t {
         Time, Unread, Radio, Gps, Battery, Nodes, Nearby, Airtime, Town, Trip,
-        Mecp, Compass, Wardrive, Stopwatch, Timer, Navigate, Empty, Count
+        Mecp, Compass, Wardrive, Stopwatch, Timer, Navigate,
+        Channel0, Channel1, Channel2, Channel3, Channel4, Channel5, Channel6, Channel7, // one channel each
+        Empty, Count
     };
+    static bool isChannelTile(Tile tile) { return tile >= Tile::Channel0 && tile <= Tile::Channel7; }
+    static uint8_t channelOfTile(Tile tile) { return (uint8_t)tile - (uint8_t)Tile::Channel0; }
     static constexpr size_t c_homeSlots = 12; // four wide, three high
     static constexpr size_t c_homeColumns = 4;
     static constexpr size_t c_arrangeReset = c_homeSlots; // focus of the Home manager on its "Default layout" row
@@ -248,6 +252,8 @@ class KeyboardView_320x240 : public MeshtasticView
         MecpDuration,
         MecpNote,
         MecpTo,
+        MecpMenu,
+        MecpDeleteAll,
         // Trip
         TripMenu,
         WardriveMenu,
@@ -435,6 +441,7 @@ class KeyboardView_320x240 : public MeshtasticView
         std::string value;
         std::string sub;
         bool accent = false; // the value is news, drawn in blue
+        uint32_t badge = 0;  // a small number in the tile's corner: what waits to be read
     };
 
     // where a mention or a search hit is
@@ -634,6 +641,8 @@ class KeyboardView_320x240 : public MeshtasticView
     void renderArrange(void);
     void openHomeMenu(void);
     TileView tileView(Tile tile);
+    std::string tileTitle(Tile tile) const; // a tile's name; a channel tile has its channel's
+    bool tileOffered(Tile tile) const;      // whether the tile can be put on Home now
     void openTile(Tile tile);
     void renderTiles(int32_t focus, bool carried);
     void setHomeTiles(const std::string &line);
@@ -859,6 +868,9 @@ class KeyboardView_320x240 : public MeshtasticView
     virtual void appendMessage(uint32_t key, Message &&msg);
     virtual void setMessageStatus(uint32_t key, uint32_t requestId, LogMessage::MsgStatus status);
     virtual const Message *findMessage(uint32_t key, uint32_t id) const;
+    // takes one message out of a chat, on screen and in the stored log; false when it is not there
+    bool deleteMessage(uint32_t key, uint32_t id, uint32_t time, uint32_t from);
+    void dropMessage(uint32_t key, uint32_t id, uint32_t time, uint32_t from); // on screen only
     virtual std::string messageState(uint32_t key, const Message &msg, bool brief) const;
     virtual std::string quoteOf(uint32_t key, uint32_t id, bool withName) const;
     virtual std::string chatName(uint32_t key) const;
@@ -1165,6 +1177,7 @@ class KeyboardView_320x240 : public MeshtasticView
     std::string mecpReference, mecpNote;
     uint32_t mecpMinutes = 0;
     uint32_t mecpTo = 0;                // chat the message goes to
+    Jump mecpMenuFor{};                 // the message the list's menu is open for
     uint32_t mecpFrom = UINT32_MAX;     // chat the composer was opened from; none: the Apps list
     // pinned chats in order: '#' and a channel name, '=' and the slot of a channel without a name, or '!' and a
     // node number in hex
