@@ -1,5 +1,6 @@
 #if HAS_TFT && defined(USE_KEYBOARD_VIEW)
 
+#include "graphics/common/ViewController.h"
 #include "graphics/driver/DisplayDriver.h"
 #include "graphics/view/TFT/KeyboardViewKit.h"
 #include "graphics/view/TFT/KeyboardView_320x240.h"
@@ -8,6 +9,7 @@
 #include "util/ILog.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <pb_decode.h>
 
@@ -96,6 +98,142 @@ size_t unpack(const uint8_t *body, size_t length, uint8_t *out)
     return ZSTD_isError(size) ? 0 : size;
 }
 
+/**
+ * What this view takes from a TAK packet. The packets are read here field by field and not with the reader
+ * made from the definition: that one gives every text a fixed length and refuses the whole packet when one
+ * is longer, and the ids of chat messages that ATAK sends are longer than the length they were given.
+ */
+struct TakFields {
+    char callsign[32] = "";
+    uint8_t team = 0, role = 0, battery = 0;
+    int32_t latitude = 0, longitude = 0, altitude = 0;
+    uint32_t payload = 0; // the number of the field that holds what the packet is about; 0: a position report
+    char chat[201] = "";
+    char chatTo[64] = "";
+    uint8_t alert = 0;
+};
+
+// one piece of the wire format of protobuf: fields, each a number, a kind and a value
+struct Wire {
+    const uint8_t *at, *end;
+    bool ok = true;
+
+    uint64_t varint(void)
+    {
+        uint64_t value = 0;
+        for (int shift = 0; shift < 64 && at < end; shift += 7) {
+            const uint8_t byte = *at++;
+            value |= (uint64_t)(byte & 0x7F) << shift;
+            if (!(byte & 0x80))
+                return value;
+        }
+        ok = false;
+        return 0;
+    }
+
+    // the bytes of a field that has a length; an empty piece when the length is not there
+    Wire piece(void)
+    {
+        const uint64_t length = varint();
+        if (!ok || length > (uint64_t)(end - at)) {
+            ok = false;
+            return Wire{end, end};
+        }
+        const Wire out{at, at + length};
+        at += length;
+        return out;
+    }
+
+    void text(char *out, size_t capacity)
+    {
+        const Wire bytes = piece();
+        const size_t length = std::min<size_t>((size_t)(bytes.end - bytes.at), capacity - 1);
+        memcpy(out, bytes.at, length);
+        out[length] = 0;
+    }
+
+    void skip(uint32_t kind)
+    {
+        if (kind == 0)
+            varint();
+        else if (kind == 2)
+            piece();
+        else if (kind == 1 || kind == 5)
+            at = (size_t)(end - at) >= (kind == 1 ? 8u : 4u) ? at + (kind == 1 ? 8 : 4) : (ok = false, end);
+        else
+            ok = false; // groups are not used by anything current
+    }
+
+    int32_t fixed32(void)
+    {
+        if (end - at < 4) {
+            ok = false;
+            return 0;
+        }
+        const uint32_t value = (uint32_t)at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16 | (uint32_t)at[3] << 24;
+        at += 4;
+        return (int32_t)value;
+    }
+};
+
+/**
+ * Reads a TAKPacketV2. False: the bytes are not a sound message.
+ */
+bool readTak(const uint8_t *bytes, size_t length, TakFields &out)
+{
+    Wire wire{bytes, bytes + length};
+    while (wire.ok && wire.at < wire.end) {
+        const uint64_t key = wire.varint();
+        const uint32_t field = (uint32_t)(key >> 3), kind = (uint32_t)(key & 7);
+        if (field == meshtastic_TAKPacketV2_callsign_tag && kind == 2) {
+            wire.text(out.callsign, sizeof(out.callsign));
+        } else if (field == meshtastic_TAKPacketV2_team_tag && kind == 0) {
+            out.team = (uint8_t)std::min<uint64_t>(wire.varint(), 14);
+        } else if (field == meshtastic_TAKPacketV2_role_tag && kind == 0) {
+            out.role = (uint8_t)std::min<uint64_t>(wire.varint(), 8);
+        } else if (field == meshtastic_TAKPacketV2_latitude_i_tag && kind == 5) {
+            out.latitude = wire.fixed32();
+        } else if (field == meshtastic_TAKPacketV2_longitude_i_tag && kind == 5) {
+            out.longitude = wire.fixed32();
+        } else if (field == meshtastic_TAKPacketV2_altitude_tag && kind == 0) {
+            const uint32_t zigzag = (uint32_t)wire.varint();
+            out.altitude = (int32_t)(zigzag >> 1) ^ -(int32_t)(zigzag & 1);
+        } else if (field == meshtastic_TAKPacketV2_battery_tag && kind == 0) {
+            out.battery = (uint8_t)std::min<uint64_t>(wire.varint(), 255);
+        } else if (field == meshtastic_TAKPacketV2_chat_tag && kind == 2) {
+            out.payload = field;
+            Wire chat = wire.piece();
+            while (chat.ok && chat.at < chat.end) {
+                const uint64_t inner = chat.varint();
+                if ((inner >> 3) == meshtastic_GeoChat_message_tag && (inner & 7) == 2)
+                    chat.text(out.chat, sizeof(out.chat));
+                else if ((inner >> 3) == meshtastic_GeoChat_to_tag && (inner & 7) == 2)
+                    chat.text(out.chatTo, sizeof(out.chatTo));
+                else
+                    chat.skip((uint32_t)(inner & 7));
+            }
+            wire.ok = wire.ok && chat.ok;
+        } else if (field == meshtastic_TAKPacketV2_emergency_tag && kind == 2) {
+            out.payload = field;
+            Wire alert = wire.piece();
+            while (alert.ok && alert.at < alert.end) {
+                const uint64_t inner = alert.varint();
+                if ((inner >> 3) == meshtastic_EmergencyAlert_type_tag && (inner & 7) == 0)
+                    out.alert = (uint8_t)std::min<uint64_t>(alert.varint(), 255);
+                else
+                    alert.skip((uint32_t)(inner & 7));
+            }
+            wire.ok = wire.ok && alert.ok;
+        } else {
+            // every other thing a packet can be about has a field from 31 on: note which, and pass over it
+            if (field >= meshtastic_TAKPacketV2_chat_tag && kind == 2)
+                out.payload = field;
+            wire.skip(kind);
+        }
+    }
+    return wire.ok;
+}
+
 const char *roleName(uint8_t role)
 {
     return role == 0 || role >= c_roleCount ? "Team member" : c_roles[role];
@@ -163,12 +301,10 @@ void KeyboardView_320x240::handleTak(const meshtastic_MeshPacket &p)
         }
         body = unpacked;
     }
-    // far too large for the stack of the display's task
-    static meshtastic_TAKPacketV2 packet;
-    packet = meshtastic_TAKPacketV2_init_zero;
-    pb_istream_t stream = pb_istream_from_buffer(body, length);
-    if (!pb_decode(&stream, &meshtastic_TAKPacketV2_msg, &packet)) {
-        ILOG_WARN("TAK packet of %08x not understood: %s", (unsigned)p.from, PB_GET_ERROR(&stream));
+    TakFields packet;
+    if (!readTak(body, length, packet)) {
+        ILOG_WARN("TAK packet of %08x not understood", (unsigned)p.from);
+        takUnread++;
         return;
     }
 
@@ -184,16 +320,17 @@ void KeyboardView_320x240::handleTak(const meshtastic_MeshPacket &p)
     }
     TakMember &member = it->second;
     member.heard = validTime(p.rx_time) ? p.rx_time : now();
-    if (packet.callsign[0])
+    // the callsign is that of a position report: an alarm carries its own name ("NAME-Alert"), a chat message none
+    if (packet.callsign[0] && packet.payload == 0)
         member.callsign = std::string(packet.callsign).substr(0, 24);
-    if (packet.team != meshtastic_Team_Unspecifed_Color)
-        member.team = (uint8_t)packet.team;
-    if (packet.role != meshtastic_MemberRole_Unspecifed)
-        member.role = (uint8_t)packet.role;
+    if (packet.team)
+        member.team = packet.team;
+    if (packet.role)
+        member.role = packet.role;
 
-    switch (packet.which_payload_variant) {
+    switch (packet.payload) {
     case meshtastic_TAKPacketV2_emergency_tag: {
-        const uint8_t type = (uint8_t)packet.payload_variant.emergency.type;
+        const uint8_t type = packet.alert;
         if (type == meshtastic_EmergencyAlert_Type_Type_Cancel) {
             if (member.alert)
                 toast((takName(p.from) + " cancelled the alert").c_str(), 4000);
@@ -207,19 +344,32 @@ void KeyboardView_320x240::handleTak(const meshtastic_MeshPacket &p)
         }
         break;
     }
-    case meshtastic_TAKPacketV2_chat_tag:
-        // a chat message of TAK reads like any other message on that channel; receipts carry no text
-        if (packet.payload_variant.chat.message[0] && !packet.payload_variant.chat.has_to) {
+    case meshtastic_TAKPacketV2_chat_tag: {
+        // A chat message of TAK reads like any other message. To everyone ("All Chat Rooms", or no recipient) it
+        // is a message of the channel it came on; to this device (TAK names it "!" and its node number) it is a
+        // direct message; to anyone else it is not ours to show. Receipts carry no text.
+        char self[12];
+        snprintf(self, sizeof(self), "!%08x", (unsigned)ownNode);
+        const bool toAll = !packet.chatTo[0] || !strcmp(packet.chatTo, "All Chat Rooms");
+        const bool toMe = !toAll && !strcmp(packet.chatTo, self);
+        if (packet.chat[0] && (toMe || (toAll && p.channel < c_max_channels))) {
             uint32_t time = member.heard;
-            newTextMessage(p.from, UINT32_MAX, p.channel, packet.payload_variant.chat.message, time, p.id, 0);
+            const uint32_t to = toMe ? ownNode : UINT32_MAX;
+            const uint8_t channel = toMe ? 0 : p.channel;
+            newTextMessage(p.from, to, channel, packet.chat, time, p.id, 0);
+            // and it is kept like one: the log is what brings messages back after a restart
+            if (!takDemo)
+                controller->storeTextMessage(p.from, to, channel, time, p.id, packet.chat);
         }
         break;
+    }
     case 0:
         // a position report: the packet is nothing but where the member is
-        if (packet.latitude_i != 0 || packet.longitude_i != 0) {
+        if (packet.latitude != 0 || packet.longitude != 0) {
             member.battery = packet.battery;
             member.hasBattery = packet.battery > 0 && packet.battery <= 100;
-            updatePosition(p.from, packet.latitude_i, packet.longitude_i, packet.altitude > 100000 ? 0 : packet.altitude, 0, 32);
+            // ATAK writes 9,999,999 for "no altitude"
+            updatePosition(p.from, packet.latitude, packet.longitude, packet.altitude > 100000 ? 0 : packet.altitude, 0, 32);
         }
         break;
     default:
@@ -322,6 +472,7 @@ void KeyboardView_320x240::demoTeam(void)
     static meshtastic_TAKPacketV2 packet;
     const bool mode = prefs.takMode;
     prefs.takMode = true;
+    takDemo = getenv("KBVIEW_TAK_STORE") == nullptr; // demo messages are not kept, or every start would add them again
     const auto feed = [this](uint32_t from, const char *callsign, meshtastic_Team team, meshtastic_MemberRole role, int32_t lat,
                              int32_t lon, uint8_t battery, uint8_t alert) {
         packet = meshtastic_TAKPacketV2_init_zero;
@@ -362,7 +513,14 @@ void KeyboardView_320x240::demoTeam(void)
     memcpy(mesh.decoded.payload.bytes, compressed, sizeof(compressed));
     mesh.decoded.payload.size = sizeof(compressed);
     handleTak(mesh);
+    // and a chat message of the same test data, which lands in the first channel's chat
+    static const uint8_t chat[] = {0x00,0x00,0x48,0xDD,0x01,0x00,0xC0,0x80,0xEE,0xBE,0x13,0x3D,0xB0,0x7D,0x12,0xC0,0x40,0x2B,0x30,0x0A,0x21,0x2C,0x20,0x0B,0x54,0x45,0x53,0x54,0x2D,0x30,0x31,0x0A,0xF0,0x49,0x16,0xA4,0x18,0xE1,0x4C,0x25,0x63,0x60,0x61,0x87,0x9A,0x99,0x6D,0xDC,0x97,0x9E,0x70,0x05,0x1A,0x4E,0x33,0x2F,0x07,0x66,0x51,0xA4,0xE3,0xBE,0xFA,0x4C,0x07};
+    mesh.id = 0x7a4b0001;
+    memcpy(mesh.decoded.payload.bytes, chat, sizeof(chat));
+    mesh.decoded.payload.size = sizeof(chat);
+    handleTak(mesh);
     prefs.takMode = mode;
+    takDemo = false;
 }
 
 // -------- the Team screen --------

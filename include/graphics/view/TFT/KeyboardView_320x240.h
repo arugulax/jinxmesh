@@ -615,6 +615,7 @@ class KeyboardView_320x240 : public MeshtasticView
     std::map<uint32_t, TakMember> takMembers; // by node number
     uint32_t takUnread = 0;                   // packets that could not be read: aircraft tracks, fragments, damaged ones
     size_t teamFocus = 0, teamTop = 0;
+    bool takDemo = false; // the demo data is being fed: its chat messages are not written to the log
     static uint32_t teamColor(uint8_t team);
     void applyTak(void);
     bool takAvailable(void) const;

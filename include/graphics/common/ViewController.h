@@ -77,6 +77,8 @@ class ViewController
     virtual bool sendWaypoint(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32_t requestId,
                               const meshtastic_Waypoint &waypoint);
     virtual void removeTextMessages(uint32_t from, uint32_t to, uint8_t ch);
+    // keeps a text that did not come as a text message (a TAK chat message) with the stored messages
+    virtual void storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text);
     // one message; from, to and ch as it was logged, id its packet id (0: found by its time)
     virtual void removeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id);
     virtual bool requestPosition(uint32_t to, uint8_t ch, uint32_t requestId);

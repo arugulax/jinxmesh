@@ -808,6 +808,18 @@ void ViewController::removeTextMessages(uint32_t from, uint32_t to, uint8_t ch)
 }
 
 /**
+ * Writes a received text to the message log, as a text message that came over the mesh is written, so that
+ * it is there again after a restart.
+ */
+void ViewController::storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text)
+{
+    uint8_t logged[messagePayloadSize];
+    const size_t loggedLen = logPayload(logged, (const uint8_t *)text, strlen(text), id, 0);
+    if (!messageLog.append(std::make_unique<LogMessageEnv>(from, to, ch, msgTime, LogMessage::eDefault, false, loggedLen, logged)))
+        ILOG_ERROR("Message log is shutting down; message not persisted");
+}
+
+/**
  * Deletes one message for good. The log is only ever added to, so the deletion is a record of its own that
  * follows the message; a view that reads the log back drops the message when it meets the record.
  */
