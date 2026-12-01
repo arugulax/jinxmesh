@@ -201,6 +201,14 @@ bool applySetting(const std::string &key, const std::string &value)
         if (number < 0 || (number > 0 && number < 60))
             return false;
         rnsConfig.syncSeconds = (uint32_t)number;
+    } else if (key == "lora_network" || key == "tcp_network") {
+        if (value.size() > 32)
+            return false;
+        strcpy(key[0] == 'l' ? rnsConfig.loraNetwork : rnsConfig.tcpNetwork, value.c_str());
+    } else if (key == "lora_passphrase" || key == "tcp_passphrase") {
+        if (value.size() > 64)
+            return false;
+        strcpy(key[0] == 'l' ? rnsConfig.loraPassphrase : rnsConfig.tcpPassphrase, value.c_str());
     } else if (key == "share_position") {
         rnsConfig.sharePosition = number != 0;
     } else if (key == "transport") {
@@ -218,7 +226,7 @@ bool applySetting(const std::string &key, const std::string &value)
 void loadSettings()
 {
     defaults();
-    static uint8_t text[1024];
+    static uint8_t text[1536];
     const size_t length = readFile(kConfigFile, text, sizeof(text) - 1);
     text[length] = '\0';
     char *line = (char *)text;
@@ -241,18 +249,19 @@ void loadSettings()
 
 bool saveSettings()
 {
-    char text[640];
+    char text[1024];
     const bool ownName = strcmp(rnsConfig.name, owner.long_name) == 0;
     const int length = snprintf(text, sizeof(text),
                                 "name=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
-                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\npnode=%s\nsync_s=%u\nshare_position=%d\n",
+                                "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\npnode=%s\nsync_s=%u\nshare_position=%d\nlora_network=%s\nlora_passphrase=%s\ntcp_network=%s\ntcp_passphrase=%s\n",
                                 ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
                                 rnsConfig.lora ? 1 : 0, (unsigned)rnsConfig.profile.frequencyHz,
                                 (unsigned)rnsConfig.profile.bandwidthHz, (unsigned)rnsConfig.profile.spreadingFactor,
                                 (unsigned)rnsConfig.profile.codingRate, (int)rnsConfig.profile.powerDbm,
                                 (unsigned)rnsConfig.announceSeconds, rnsConfig.transport ? 1 : 0,
                                 rnsConfig.propagationNode[0] ? rnsConfig.propagationNode : rnsConfig.autoNode ? "auto" : "none",
-                                (unsigned)rnsConfig.syncSeconds, rnsConfig.sharePosition ? 1 : 0);
+                                (unsigned)rnsConfig.syncSeconds, rnsConfig.sharePosition ? 1 : 0, rnsConfig.loraNetwork,
+                                rnsConfig.loraPassphrase, rnsConfig.tcpNetwork, rnsConfig.tcpPassphrase);
     return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
 }
 
@@ -898,6 +907,13 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->pnode_mode = rnsConfig.propagationNode[0] ? 2 : rnsConfig.autoNode ? 1 : 0;
     out->sync_s = rnsConfig.syncSeconds;
     out->share_position = rnsConfig.sharePosition;
+    /* The names, and only whether a passphrase is set: a passphrase is never handed out again. */
+    strncpy(out->lora_network, rnsConfig.loraNetwork, sizeof(out->lora_network) - 1);
+    strncpy(out->tcp_network, rnsConfig.tcpNetwork, sizeof(out->tcp_network) - 1);
+    out->lora_closed = rnsConfig.loraNetwork[0] || rnsConfig.loraPassphrase[0];
+    out->tcp_closed = rnsConfig.tcpNetwork[0] || rnsConfig.tcpPassphrase[0];
+    out->lora_has_passphrase = rnsConfig.loraPassphrase[0] != 0;
+    out->tcp_has_passphrase = rnsConfig.tcpPassphrase[0] != 0;
     out->held = status.held;
     out->collected = status.collected;
     strncpy(out->sync_result, status.syncResult ? status.syncResult : "", sizeof(out->sync_result) - 1);

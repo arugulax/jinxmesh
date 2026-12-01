@@ -15,6 +15,7 @@
 #include "RnsPort.h"
 
 #include <microReticulum.h>
+#include <microReticulum/Cryptography/HKDF.h>
 #include <microStore/Adapters/UniversalFileSystem.h>
 
 #include <algorithm>
@@ -146,6 +147,91 @@ void logBridge(const char *message, RNS::LogLevel level)
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Interface access codes: a network name and a passphrase that close an interface to everyone else
+// ---------------------------------------------------------------------------------------------------------
+
+/*
+ * As Reticulum does it (Transport.handle_outgoing_ifac and the start of Transport.inbound): a signing key is
+ * derived from name and passphrase; every packet sent gets the last bytes of its signature put behind the two
+ * header bytes, the flag in the first header byte set, and all but those signature bytes masked with a key
+ * stream derived from them. What comes in without the flag, or with a signature that does not fit, is dropped.
+ */
+class AccessCode
+{
+  public:
+    /* size: how many signature bytes a packet carries; 16 on a fast interface, 8 on a radio. */
+    void set(const char *network, const char *passphrase, size_t size)
+    {
+        active_ = false;
+        if ((network == nullptr || !network[0]) && (passphrase == nullptr || !passphrase[0]))
+            return;
+        static const uint8_t salt[32] = {0xad, 0xf5, 0x4d, 0x88, 0x2c, 0x9a, 0x9b, 0x80, 0x77, 0x1e, 0xb4, 0x99, 0x5d, 0x70, 0x2d, 0x4a,
+                                         0x3e, 0x73, 0x33, 0x91, 0xb2, 0xa0, 0xf5, 0x3f, 0x41, 0x6d, 0x9f, 0x90, 0x7e, 0x55, 0xcf, 0xf8};
+        RNS::Bytes origin;
+        if (network && network[0])
+            origin.append(RNS::Identity::full_hash(RNS::Bytes((const uint8_t *)network, strlen(network))));
+        if (passphrase && passphrase[0])
+            origin.append(RNS::Identity::full_hash(RNS::Bytes((const uint8_t *)passphrase, strlen(passphrase))));
+        key_ = RNS::Cryptography::hkdf(64, RNS::Identity::full_hash(origin), RNS::Bytes(salt, sizeof(salt)));
+        identity_ = RNS::Identity(false);
+        if (!identity_.load_private_key(key_))
+            return;
+        size_ = size;
+        active_ = true;
+    }
+
+    bool active() const { return active_; }
+
+    /* What goes on the interface for a packet. */
+    RNS::Bytes seal(const RNS::Bytes &raw)
+    {
+        if (!active_ || raw.size() < 2)
+            return raw;
+        const RNS::Bytes signature = identity_.sign(raw);
+        const RNS::Bytes code = signature.mid(signature.size() - size_);
+        const RNS::Bytes mask = RNS::Cryptography::hkdf(raw.size() + size_, code, key_);
+        RNS::Bytes out;
+        uint8_t *o = out.writable(raw.size() + size_);
+        const uint8_t *r = raw.data(), *m = mask.data();
+        o[0] = (uint8_t)((r[0] | 0x80) ^ m[0]) | 0x80;
+        o[1] = r[1] ^ m[1];
+        memcpy(o + 2, code.data(), size_);
+        for (size_t i = 2; i < raw.size(); i++)
+            o[i + size_] = r[i] ^ m[i + size_];
+        return out;
+    }
+
+    /* The packet inside what came in; false for what is not of this network. */
+    bool open(const uint8_t *data, size_t length, RNS::Bytes &raw)
+    {
+        if (!active_) {
+            if (length > 0 && (data[0] & 0x80))
+                return false; // sealed, and this interface is open
+            raw = RNS::Bytes(data, length);
+            return true;
+        }
+        if (length <= 2 + size_ || !(data[0] & 0x80))
+            return false;
+        const RNS::Bytes code(data + 2, size_);
+        const RNS::Bytes mask = RNS::Cryptography::hkdf(length, code, key_);
+        const uint8_t *m = mask.data();
+        uint8_t *o = raw.writable(length - size_);
+        o[0] = (uint8_t)(data[0] ^ m[0]) & 0x7f;
+        o[1] = data[1] ^ m[1];
+        for (size_t i = 2 + size_; i < length; i++)
+            o[i - size_] = data[i] ^ m[i];
+        const RNS::Bytes signature = identity_.sign(raw);
+        return memcmp(signature.data() + signature.size() - size_, code.data(), size_) == 0;
+    }
+
+  private:
+    bool active_ = false;
+    size_t size_ = 0;
+    RNS::Bytes key_;
+    RNS::Identity identity_{RNS::Type::NONE};
+};
+
+// ---------------------------------------------------------------------------------------------------------
 // TCP: a client of a Reticulum TCP server (rnsd's TCPServerInterface), HDLC framed
 // ---------------------------------------------------------------------------------------------------------
 
@@ -162,6 +248,7 @@ class TcpInterface : public RNS::InterfaceImpl
     }
     ~TcpInterface() override { closeSocket(); }
     uint32_t connects() const { return connects_; }
+    AccessCode access;
 
   protected:
     bool start() override
@@ -207,8 +294,9 @@ class TcpInterface : public RNS::InterfaceImpl
     {
         if (state_ != State::Connected || data.size() == 0U)
             return false;
-        std::vector<uint8_t> wire(JINX_HDLC_ENCODED_MAX(data.size()));
-        const size_t length = RnsHdlc_encode(data.data(), data.size(), wire.data(), wire.size());
+        const RNS::Bytes sealed = access.seal(data);
+        std::vector<uint8_t> wire(JINX_HDLC_ENCODED_MAX(sealed.size()));
+        const size_t length = RnsHdlc_encode(sealed.data(), sealed.size(), wire.data(), wire.size());
         size_t sent = 0U;
         while (sent < length) {
             const int written = ::send(socket_, wire.data() + sent, length - sent, 0);
@@ -308,7 +396,9 @@ class TcpInterface : public RNS::InterfaceImpl
         /* Called from the C decoder, which an exception cannot unwind through: a frame Reticulum refuses
          * (too long, too short) is dropped here. */
         try {
-            self->handle_incoming(RNS::Bytes(frame, length));
+            RNS::Bytes raw;
+            if (self->access.open(frame, length, raw))
+                self->handle_incoming(raw);
         } catch (const std::exception &) {
         }
     }
@@ -380,6 +470,7 @@ class LoraInterface : public RNS::InterfaceImpl
 
     uint32_t sendErrors() const { return sendErrors_; }
     uint32_t crcErrors() const { return crcErrors_; }
+    AccessCode access;
     bool heard() const { return heard_; }
     int16_t rssi() const { return lastRssi_; }
     int8_t snr() const { return lastSnr_; }
@@ -433,8 +524,9 @@ class LoraInterface : public RNS::InterfaceImpl
             lastRssi_ = rssi;
             lastSnr_ = snr;
             const size_t length = jinx_rnode_assembler_feed(&assembler_, frame, (size_t)got, packet_, sizeof(packet_));
-            if (length > 0U)
-                handle_incoming(RNS::Bytes(packet_, length));
+            RNS::Bytes raw;
+            if (length > 0U && access.open(packet_, length, raw))
+                handle_incoming(raw);
         }
     }
 
@@ -445,7 +537,8 @@ class LoraInterface : public RNS::InterfaceImpl
         uint8_t sequence = 0;
         jinx_rns_random(&sequence, 1);
         jinx_rnode_frame_t frames[2];
-        const size_t count = jinx_rnode_frame_pack(data.data(), data.size(), sequence & 0x0FU, frames);
+        const RNS::Bytes sealed = access.seal(data);
+        const size_t count = jinx_rnode_frame_pack(sealed.data(), sealed.size(), sequence & 0x0FU, frames);
         if (count == 0U) {
             sendErrors_++;
             return false;
@@ -2122,6 +2215,7 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
         /* The radio first: it is the one that can refuse. A build or a board without one goes on without. */
         if (config.lora) {
             loraImpl = new LoraInterface(config.profile);
+            loraImpl->access.set(config.loraNetwork, config.loraPassphrase, 8);
             loraInterface = loraImpl;
             loraInterface.mode(RNS::Type::Interface::MODE_FULL);
             RNS::Transport::register_interface(loraInterface);
@@ -2130,6 +2224,7 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
         }
         if (config.tcpHost[0] != '\0' && config.tcpPort != 0) {
             tcpImpl = new TcpInterface(config.tcpHost, config.tcpPort);
+            tcpImpl->access.set(config.tcpNetwork, config.tcpPassphrase, 16);
             tcpInterface = tcpImpl;
             tcpInterface.mode(RNS::Type::Interface::MODE_FULL);
             RNS::Transport::register_interface(tcpInterface);

@@ -48,6 +48,10 @@ struct Config {
     bool autoNode;
     /// Seconds between collections from the node set; 0: only when asked.
     uint32_t syncSeconds;
+    /// Network name and passphrase of each interface (Reticulum's interface access codes): only devices
+    /// that hold the same pair hear each other on it. Both empty: an open interface.
+    char loraNetwork[33], loraPassphrase[65];
+    char tcpNetwork[33], tcpPassphrase[65];
     /// Put the own position (in Sideband's telemetry format) into every message sent.
     bool sharePosition;
 };

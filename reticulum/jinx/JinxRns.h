@@ -60,6 +60,9 @@ typedef struct {
     uint32_t held, collected;
     char sync_result[48]; // how the last collection went
     uint8_t share_position; // the own position goes with every message
+    char lora_network[33], tcp_network[33]; // network names; the passphrases are never given out
+    uint8_t lora_closed, tcp_closed;        // the interface takes only packets of its network
+    uint8_t lora_has_passphrase, tcp_has_passphrase;
 } jinxmesh_rns_status_t;
 
 /// 1 when filled, 0 when this build has no Reticulum.
@@ -78,7 +81,7 @@ int jinxmesh_rns_find_path(uint32_t node);
 /// number. 1 when added or already there.
 int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node);
 /// Sets one of: name, tcp_host, tcp_port, lora, frequency_hz, bandwidth_hz, spreading_factor, coding_rate,
-/// power_dbm, announce_s, transport, pnode (an address, "auto" or "none"), sync_s, share_position. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
+/// power_dbm, announce_s, transport, pnode (an address, "auto" or "none"), sync_s, share_position, lora_network, lora_passphrase, tcp_network, tcp_passphrase. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
 int jinxmesh_rns_set(const char *key, const char *value);
 
 #ifdef __cplusplus
