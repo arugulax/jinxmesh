@@ -280,6 +280,48 @@ std::vector<KeyboardView_320x240::Jump> KeyboardView_320x240::mecpMessages(void)
 }
 
 /**
+ * The emergency messages of others that came in since the list was last opened: how many, and what the
+ * newest says. They keep the MECP tile lit.
+ */
+size_t KeyboardView_320x240::mecpWaiting(std::string *newest) const
+{
+    size_t count = 0;
+    uint32_t latest = 0;
+    for (const auto &[key, chat] : conversations) {
+        for (const Message &msg : chat.messages) {
+            if (msg.own || msg.time <= prefs.mecpSeen || strncmp(msg.text.c_str(), "MECP/", 5) != 0)
+                continue;
+            const std::string summary = mecpSummary(msg.text.c_str());
+            if (summary.empty())
+                continue;
+            count++;
+            if (newest && msg.time >= latest) {
+                latest = msg.time;
+                *newest = summary;
+            }
+        }
+    }
+    return count;
+}
+
+/**
+ * Opening the list, or answering a message, acknowledges what has come in: the tile goes back to normal.
+ */
+void KeyboardView_320x240::mecpAcknowledge(void)
+{
+    if (!mecpWaiting())
+        return;
+    uint32_t latest = now();
+    for (const auto &[key, chat] : conversations) {
+        for (const Message &msg : chat.messages)
+            latest = std::max(latest, msg.time);
+    }
+    prefs.mecpSeen = latest;
+    savePrefs();
+    dirty = true;
+}
+
+/**
  * What OK held on a card offers on top of what every message offers.
  */
 void KeyboardView_320x240::mecpMessageMenu(const Message &msg, std::vector<std::string> &items, std::vector<uint32_t> &values) const
@@ -331,6 +373,7 @@ bool KeyboardView_320x240::mecpMessagePick(uint32_t value, const Message &msg)
         const uint32_t key = convKey;
         sendText(key, mecp::encode(draft), msg.id);
         convSelect = -1;
+        mecpAcknowledge();
         toast("Acknowledged");
         break;
     }

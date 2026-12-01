@@ -1237,6 +1237,12 @@ void KeyboardView_320x240::packetReceived(const meshtastic_MeshPacket &p)
     MeshtasticView::packetReceived(p);
     if (!p.pki_encrypted)
         markHeard(p.from, p.channel);
+    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP) {
+        // how far a text came: the hops it started with less those it has left. A sender that does not say what
+        // it started with leaves that unknown.
+        rxHopsId = p.id;
+        rxHops = p.hop_start && p.hop_start >= p.hop_limit ? (uint8_t)(p.hop_start - p.hop_limit) : 0xFF;
+    }
     if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_ATAK_PLUGIN_V2)
         handleTak(p);
     if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_PRIVATE_APP)
@@ -1385,6 +1391,11 @@ void KeyboardView_320x240::newTextMessage(uint32_t from, uint32_t to, uint8_t ch
     if (to != UINT32_MAX && key < c_max_channels)
         return; // no node has a number that small: filed under it, the answer would go out to a whole channel
     appendMessage(key, Message{from, msgtime, 0, LogMessage::eNone, own, msg, id, replyId});
+    if (!own && id && id == rxHopsId) {
+        Chat &filed = chatFor(key);
+        if (!filed.messages.empty() && filed.messages.back().id == id)
+            filed.messages.back().hops = rxHops;
+    }
     if (!own && !(inConversation && convKey == key && !locked && !screenOff))
         chatFor(key).unread++;
     if (!own)
@@ -2146,6 +2157,7 @@ void KeyboardView_320x240::loadDemoData(void)
     add(0x4bf2a7b8, 0x4bf2a7b8, 9 * 60, "Left the gate open for you");
     add(0x4bf2a7b8, 0x4bf2a7b8, 8 * 60, "Bring the chainsaw?");
     const uint32_t heading = add(1, 0x4b9cc0ff, 4 * 60, "Heading down, back by 5");
+    chatFor(1).messages.back().hops = 2; // as if it had come over two other nodes
     add(1, 0x4bf2a7b8, 3 * 60, "Take the lower trail, the upper one is iced over", false, LogMessage::eNone, 0, heading);
     add(1, 0, 60, "Copy. Kettle is on.", true, LogMessage::eDefault, 1);
     markHeard(0x4bb9a0e8, 1); // Lake Camp sends its position on Family and has not written yet

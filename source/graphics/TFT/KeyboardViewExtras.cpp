@@ -253,6 +253,8 @@ void KeyboardView_320x240::loadPrefs(void)
         const int number = atoi(value.c_str());
         if (key == "keyLight")
             prefs.keyLight = (uint8_t)std::min(std::max(number, 0), 2);
+        else if (key == "mecpSeen")
+            prefs.mecpSeen = (uint32_t)strtoul(value.c_str(), nullptr, 10);
         else if (key == "takMode")
             prefs.takMode = number != 0;
         else if (key == "takTeam")
@@ -452,6 +454,8 @@ void KeyboardView_320x240::savePrefs(void)
     out += buf;
     snprintf(buf, sizeof(buf), "takMode=%u\ntakTeam=%u\ntakRole=%u\ntakChannel=%u\n", (unsigned)prefs.takMode,
              (unsigned)prefs.takTeam, (unsigned)prefs.takRole, (unsigned)prefs.takChannel);
+    out += buf;
+    snprintf(buf, sizeof(buf), "mecpSeen=%u\n", (unsigned)prefs.mecpSeen);
     out += buf;
     snprintf(buf, sizeof(buf), "backdropDark=%u\nbackdropLight=%u\nlargeText=%u\n", (unsigned)prefs.backdropDark,
              (unsigned)prefs.backdropLight, (unsigned)prefs.largeText);
@@ -937,6 +941,22 @@ void KeyboardView_320x240::newReaction(uint32_t from, uint32_t to, uint8_t ch, c
     newTextMessage(from, to, ch, emoji, msgtime, id, replyId);
 }
 
+std::string KeyboardView_320x240::rangeReply(uint8_t hops)
+{
+    std::string text = hops == 1 ? "1 hop" : std::to_string(hops) + " hops";
+    const NodeRecord *own = nodeStore.find(ownNode);
+    if (own && own->position.hasCoordinates() && openTowns()) {
+        const TownIndex::Place &place = ownPlace();
+        if (place.town.valid()) {
+            // the area is "Washington County, VT": the state is what follows its last comma
+            const size_t comma = place.town.area.rfind(", ");
+            const std::string state = comma == std::string::npos ? place.town.area : place.town.area.substr(comma + 2);
+            text += " to " + place.town.name + (state.empty() ? "" : ", " + state);
+        }
+    }
+    return text;
+}
+
 /**
  * Hold OK on a picked message.
  */
@@ -959,6 +979,11 @@ void KeyboardView_320x240::openMessageMenu(void)
     }
     items.push_back("Delete this message");
     values.push_back(5);
+    if (!msg.own && msg.id && msg.hops != 0xFF) {
+        // a range test is answered with how far the message came and where it was heard
+        items.insert(items.begin(), "Reply: " + rangeReply(msg.hops));
+        values.insert(values.begin(), 6);
+    }
     mecpMessageMenu(msg, items, values);
     const std::string title = msg.own ? std::string("My message") : "Message from " + senderName(msg.from);
     openPicker(Setting::MessageMenu, title.c_str(), std::move(items), std::move(values), -1, "", (uint32_t)convSelect);
@@ -1215,6 +1240,11 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         const Message &msg = chat.messages[target];
         if (mecpMessagePick(value, msg))
             return true;
+        if (value == 6 && msg.hops != 0xFF) {
+            sendText(convKey, rangeReply(msg.hops), msg.id);
+            convSelect = -1;
+            return true;
+        }
         if (value == 5) {
             // msg is gone after this
             if (deleteMessage(convKey, msg.id, msg.time, msg.from))

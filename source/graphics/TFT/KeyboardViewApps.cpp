@@ -50,6 +50,7 @@ constexpr int32_t c_tileGap = 3;
 constexpr int32_t c_tileRowGap = 5;
 constexpr int32_t c_tileRadius = 10;
 constexpr uint32_t c_badge = 0xE5484D; // the small number on a tile
+constexpr uint32_t c_alarm = 0xA3211B, c_alarmEdge = 0xFF7A6E; // a tile that is lit, and its rim
 
 const char *tileName(uint8_t tile)
 {
@@ -205,6 +206,15 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
         view.value = state.empty() ? "0" : state.substr(0, state.find(' '));
         view.sub = "Emergency";
         view.accent = !state.empty();
+        // an emergency message of someone else keeps the tile lit until the list was opened or it was answered
+        std::string newest;
+        const size_t waiting = mecpWaiting(&newest);
+        if (waiting) {
+            view.alarm = true;
+            view.badge = (uint32_t)waiting;
+            view.value = waiting == 1 ? "1 new" : std::to_string(waiting) + " new";
+            view.sub = newest;
+        }
         break;
     }
     case Tile::Compass: {
@@ -360,6 +370,13 @@ void KeyboardView_320x240::renderTiles(int32_t focus, bool carried)
             if (!focused)
                 outline(tile, c_palette[given], 1, c_tileRadius);
         }
+        if (view.alarm) {
+            // lit: red and solid, whatever color the tile was given
+            lv_obj_set_style_bg_color(tile, lv_color_hex(c_alarm), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, LV_PART_MAIN);
+            if (!focused)
+                outline(tile, c_alarmEdge, 2, c_tileRadius);
+        }
         if (lifted) {
             lv_obj_set_style_shadow_width(tile, 8, LV_PART_MAIN);
             lv_obj_set_style_shadow_color(tile, lv_color_hex(c_focus), LV_PART_MAIN);
@@ -387,20 +404,22 @@ void KeyboardView_320x240::renderTiles(int32_t focus, bool carried)
             badgeWidth = lv_obj_get_width(badge);
             lv_obj_set_x(badge, c_tileWidth - badgeWidth - (focused ? 4 : 3));
         }
-        label(tile, 4, 4, 0, icons16, ink, c_tiles[(uint8_t)homeTiles[i]].icon);
+        // on a lit tile everything is written in white
+        const uint32_t quiet = view.alarm ? 0xFFD9D4 : focused ? c_focusMuted : c_muted;
+        label(tile, 4, 4, 0, icons16, view.alarm ? 0xFFFFFF : ink, c_tiles[(uint8_t)homeTiles[i]].icon);
         // a name that is too long ends at the tile's edge; dots would cost it two more letters
         const std::string name = tileTitle(homeTiles[i]);
         lv_obj_t *title = label(tile, 22, 4, c_tileWidth - (badgeWidth ? 26 + badgeWidth : 25), font12,
-                                focused ? c_focusMuted : c_muted, name.c_str());
+                                quiet, name.c_str());
         lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_CLIP);
         // long values such as preset names step down a size instead of being cut
         const size_t length = view.value.size();
         const lv_font_t *valueFont = length > 7 ? font12 : length > 5 ? font14 : font16;
-        lv_obj_t *value = label(tile, 5, length > 7 ? 24 : length > 5 ? 22 : 20, room, valueFont, view.accent ? c_blue : c_text,
+        lv_obj_t *value = label(tile, 5, length > 7 ? 24 : length > 5 ? 22 : 20, room, valueFont, view.alarm ? 0xFFFFFF : view.accent ? c_blue : c_text,
                                 view.value.c_str());
         lv_obj_set_height(value, lv_font_get_line_height(valueFont));
         lv_label_set_long_mode(value, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_t *sub = label(tile, 5, 40, room, font12, focused ? c_focusMuted : c_muted, view.sub.c_str());
+        lv_obj_t *sub = label(tile, 5, 40, room, font12, quiet, view.sub.c_str());
         lv_obj_set_height(sub, lv_font_get_line_height(font12));
         lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
         // on the tile that has the focus, what does not fit scrolls through
@@ -497,8 +516,10 @@ void KeyboardView_320x240::openApp(App which, bool fromList)
         arrangeFocus = std::min<size_t>(homeFocus, c_homeSlots - 1);
     if (which == App::Nearby)
         nearbyFilter.clear();
-    if (which == App::Mecp)
+    if (which == App::Mecp) {
         mecpListFocus = mecpListTop = 0;
+        mecpAcknowledge(); // seeing the list is what puts the tile's light out
+    }
     if (which == App::Team)
         teamFocus = teamTop = 0;
     if (which == App::Town) {

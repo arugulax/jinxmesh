@@ -274,6 +274,8 @@ class KeyboardView_320x240 : public MeshtasticView
         TakChannel,
         TakInviteNode,
         TakJoin,
+        ChannelSendNode,
+        ChannelOffer,
         FetchSpan,
         FetchServer,
         MecpTo,
@@ -364,6 +366,7 @@ class KeyboardView_320x240 : public MeshtasticView
         uint32_t replyId = 0; // packet id of the message this one answers
         uint8_t reason = 0;   // why it failed, a meshtastic_Routing_Error; known until the device restarts
         bool heard = false;   // another node was heard relaying it
+        uint8_t hops = 0xFF;  // hops a received message took to get here; 0xFF: not known (it is not kept across a restart)
     };
 
     struct Reaction {
@@ -467,6 +470,7 @@ class KeyboardView_320x240 : public MeshtasticView
         std::string sub;
         bool accent = false; // the value is news, drawn in blue
         uint32_t badge = 0;  // a small number in the tile's corner: what waits to be read
+        bool alarm = false;  // the tile is lit: something on it waits to be acknowledged
     };
 
     // where a mention or a search hit is
@@ -478,6 +482,7 @@ class KeyboardView_320x240 : public MeshtasticView
 
     // what the view keeps for itself, in a file next to the message log
     struct Prefs {
+        uint32_t mecpSeen = 0;  // emergency messages up to this time were acknowledged: the list was opened
         bool takMode = false;   // the position goes out as a TAK team member, and the team is shown
         uint8_t takTeam = 0, takRole = 0; // a meshtastic_Team and a meshtastic_MemberRole; 0: cyan, team member
         uint8_t takChannel = 0xFF;        // the channel alarms and chat go out on; 0xFF: the first that shares the position
@@ -665,12 +670,16 @@ class KeyboardView_320x240 : public MeshtasticView
     // setting a team up on another device: an invitation waits here until it is answered
     struct TakInvite {
         uint32_t from = 0; // who sent it; the own node for a team read from the card; 0: none
+        bool team = true;  // an invitation to a team; false: a channel that was shared, and nothing more
         meshtastic_ChannelSettings settings = meshtastic_ChannelSettings_init_zero;
     };
     TakInvite takInvite;
     uint32_t takInviteId = 0, takInviteTo = 0; // the invitation that was sent last, until it is known what became of it
+    bool takInviteTeam = true;                 // and whether it was one to the team, or a channel alone
     bool inviteResult(uint32_t id, uint32_t from, uint8_t reason); // true: the answer was about the invitation
-    void sendInvite(uint32_t nodeNum);
+    void sendInvite(uint32_t nodeNum, uint8_t channel, bool team);
+    void pickKeyedNode(Setting what, const char *title, uint32_t target); // a node that can be written to privately
+    uint8_t placeChannel(const meshtastic_ChannelSettings &settings, uint32_t precision); // its slot, c_max_channels: no room
     void handleInvite(const meshtastic_MeshPacket &p);
     void askInvite(void);
     void joinTeam(const meshtastic_ChannelSettings &settings);
@@ -822,6 +831,12 @@ class KeyboardView_320x240 : public MeshtasticView
     std::string mecpSummary(const char *text) const;
     bool mecpUrgent(const char *text) const;
     std::vector<Jump> mecpMessages(void) const;
+    // "2 hops to Montpelier, VT": what a range test is answered with; without a known town, the hops alone
+    std::string rangeReply(uint8_t hops);
+    uint32_t rxHopsId = 0; // the text packet that came in last, and how many hops it took
+    uint8_t rxHops = 0xFF;
+    size_t mecpWaiting(std::string *newest = nullptr) const; // emergency messages of others not acknowledged yet
+    void mecpAcknowledge(void);                              // they are, from now on
     void openMecpComposer(uint32_t fromChat);
     std::string mecpLine(bool *cut = nullptr) const;
     void mecpKey(uint32_t key);

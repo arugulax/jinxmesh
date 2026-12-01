@@ -352,6 +352,9 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         break;
     }
     case Page::Channels: {
+        // a channel that another device sent waits here until it is answered
+        if (takInvite.from && !takInvite.team)
+            rows.push_back({Setting::ChannelOffer, std::string("Offered: # ") + takInvite.settings.name, "From " + chatName(takInvite.from), 0, true});
         size_t used = 0;
         for (uint8_t i = 0; i < c_max_channels; i++) {
             const meshtastic_Channel &ch = channels[i];
@@ -849,6 +852,9 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
     case Setting::Channel:
         openChannelMenu((uint8_t)row.arg);
         break;
+    case Setting::ChannelOffer:
+        askInvite();
+        break;
     case Setting::AddChannel:
         // not before the radio has sent its channels: the first free slot would be one that is only not here yet
         if (std::none_of(channelInfo.begin(), channelInfo.end(), [](const ChannelInfo &info) { return info.primary; })) {
@@ -1113,6 +1119,13 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             break;
         case 4:
             shareChannel((uint8_t)target);
+            break;
+        case 9:
+            // as a direct message that only the chosen node can read
+            if (ch.settings.psk.size <= 1)
+                toast("This channel has the default key: there is nothing private to send", 4000);
+            else
+                pickKeyedNode(Setting::ChannelSendNode, ("Send # " + chatName(target) + " to").c_str(), target);
             break;
         case 5:
             toggleMute((uint8_t)target);
@@ -1733,10 +1746,11 @@ void KeyboardView_320x240::openChannelMenu(uint8_t index)
                                       "Rename",
                                       "Change key",
                                       "Share by QR code",
+                                      "Send to a node",
                                       channelInfo[index].muted ? "Unmute" : "Mute",
                                       "Tone: " + (prefs.toneChannel[index].empty() ? std::string("same as others") : prefs.toneChannel[index]),
                                       "Position: " + precisionName(channelInfo[index].precision)};
-    std::vector<uint32_t> values = {1, 2, 3, 4, 5, 8, 7};
+    std::vector<uint32_t> values = {1, 2, 3, 4, 9, 5, 8, 7};
     if (channels[index].role != meshtastic_Channel_Role_PRIMARY) {
         items.push_back("Delete");
         values.push_back(6);
