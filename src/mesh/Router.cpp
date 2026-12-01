@@ -1,6 +1,6 @@
 #include "Router.h"
-#ifdef JINX_RETICULUM
-#include "JinxRns.h"
+#ifdef JINX_BACKEND
+#include "jinx/JinxBackend.h"
 #endif
 #include "AdminKeys.h"
 #include "Channels.h"
@@ -417,10 +417,10 @@ meshtastic_QueueStatus Router::getQueueStatus()
     if (!iface) {
         meshtastic_QueueStatus qs;
         qs.res = qs.mesh_packet_id = qs.free = qs.maxlen = 0;
-#ifdef JINX_RETICULUM
-        // No Meshtastic radio by design: report the Reticulum backend's room, or every sender reads "queue full".
+#ifdef JINX_BACKEND
+        // No Meshtastic radio by design: report the backend's room, or every sender reads "queue full".
         qs.maxlen = 8;
-        qs.free = jinxRnsQueueFree();
+        qs.free = jinxBackendQueueFree();
 #endif
         return qs;
     } else
@@ -439,11 +439,11 @@ ErrorCode Router::sendLocal(meshtastic_MeshPacket *p, RxSource src)
         // phone/module packet indistinguishable from remote already-decoded ingress.
         deliverLocal(p, src);
         return ERRNO_SHOULD_RELEASE;
-#ifdef JINX_RETICULUM
+#ifdef JINX_BACKEND
     } else if (true) {
-        // The Reticulum build has no Meshtastic radio: what would have gone on the air goes to the
-        // Reticulum backend, which takes the direct text messages and lets the rest go.
-        if (jinxRnsRouterSend(p, src == RX_SRC_USER))
+        // A build on another mesh (Reticulum, MeshCore) has no Meshtastic radio: what would have gone on the air
+        // goes to its backend, which takes what that mesh has a place for and lets the rest go.
+        if (jinxBackendRouterSend(p, src == RX_SRC_USER))
             return ERRNO_SHOULD_RELEASE;
         abortSendAndNak(meshtastic_Routing_Error_NO_INTERFACE, p);
         return ERRNO_NO_INTERFACES;

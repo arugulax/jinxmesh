@@ -15,16 +15,7 @@
 #include "mesh/generated/meshtastic/mesh.pb.h"
 #include <stdint.h>
 
-/// Starts the backend's thread. Call once, after the node database and the mesh service exist.
-void jinxRnsSetup();
-
-/// For Router::sendLocal: takes a packet that would have gone to the radio. True: it is being sent (or was
-/// quietly dropped, as everything is that Reticulum has no place for) and the caller releases it. False: it
-/// cannot be sent and the sender is to be told.
-bool jinxRnsRouterSend(const meshtastic_MeshPacket *p, bool fromUser);
-
-/// How many more messages the backend takes now, of 8.
-uint8_t jinxRnsQueueFree();
+#include "jinx/JinxBackend.h"
 
 #ifdef __cplusplus
 extern "C" {

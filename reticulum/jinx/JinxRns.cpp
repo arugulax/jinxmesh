@@ -756,7 +756,7 @@ RnsThread *rnsThread = nullptr;
 
 } // namespace
 
-void jinxRnsSetup()
+void jinxBackendSetup()
 {
     /* Meshtastic's region decides nothing here (the radio profile is Reticulum's own), but without one the
      * firmware keeps the GPS off and the view asks for it. */
@@ -766,14 +766,14 @@ void jinxRnsSetup()
         rnsThread = new RnsThread();
 }
 
-uint8_t jinxRnsQueueFree()
+uint8_t jinxBackendQueueFree()
 {
     jinxrns::Status status = {};
     jinxrns::status(status);
     return status.queued >= 8 ? 0 : (uint8_t)(8 - status.queued);
 }
 
-bool jinxRnsRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
+bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
 {
     if (p->which_payload_variant != meshtastic_MeshPacket_decoded_tag)
         return true;
