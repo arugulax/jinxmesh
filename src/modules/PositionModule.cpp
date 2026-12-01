@@ -18,6 +18,8 @@
 #include "main.h"
 #include "meshUtils.h"
 #include "meshtastic/atak.pb.h"
+
+bool jinxTakMode(void); // JinxMesh: src/jinx/JinxTak.cpp
 #include "sleep.h"
 #include "target_specific.h"
 #include <Throttle.h>
@@ -281,7 +283,8 @@ meshtastic_MeshPacket *PositionModule::allocPositionPacket(uint32_t atPrecision)
 
 #ifndef MESHTASTIC_EXCLUDE_ATAK
     // TAK Tracker devices should send their position in a TAK packet over the ATAK port
-    if (config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER)
+    // JinxMesh: or when the keyboard view has TAK mode on (src/jinx/JinxTak.cpp)
+    if (config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER || jinxTakMode())
         return allocAtakPli();
 #endif
 
