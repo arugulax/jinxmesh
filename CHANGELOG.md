@@ -4,7 +4,7 @@ What changed in JinxMesh, newest first. Builds are named by their date and time,
 device shows under Settings, System, About. The version string of a build is the Meshtastic
 version followed by the JinxMesh firmware commit.
 
-## Unreleased
+## 2026-12-01-1557 (2.8.3.9e2eee3)
 
 Team: TAK on the mesh (new, JinxMesh-Meshtastic). The Team app has a switch, **TAK mode**. With it on, the
 device reports its position as a TAK team member (its long name as the callsign, a team color and a role
@@ -34,7 +34,7 @@ firmware. A plugin draws its screen, takes keys, reads the node list and keeps a
 send, reach files or settings, and an error or an endless loop only closes the plugin. "Radar" comes with
 the firmware: the nodes around the own position on a dial. Described in `docs/PLUGINS.md`.
 
-A new look, in both builds (not yet in a released image):
+A new look, in both builds:
 
 - A backdrop that runs from one color into another, rounded tiles and list rows, rounder chat bubbles.
 - Icons: the tabs, the marks in the status bar and every Home tile have one. They are drawn from the
