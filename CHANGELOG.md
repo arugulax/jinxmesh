@@ -6,6 +6,38 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+JinxMesh now comes as two builds from one source: **JinxMesh-Meshtastic** (what it has been) and
+**JinxMesh-Reticulum** (new, experimental). The start screen and About say which one a device runs.
+
+JinxMesh-Reticulum (environment `thinknode_m9-tft-rns`; described in `reticulum/README.md` of the
+firmware branch):
+
+- The same screens, maps and apps on the Reticulum network: an LXMF address that announces itself is
+  a node, an LXMF message a direct message, with "sent", "delivered" and "failed" as before. No
+  channels. Tested against Reticulum 1.6.1 and LXMF 1.3.1.
+- LoRa in the RNode on-air format (default 915.000 MHz, 125 kHz, SF8, 4/5, 14 dBm), and a Reticulum
+  server over Wi-Fi.
+- Propagation nodes: a message for someone who is away is left with the node, and what the node
+  holds for the device is collected.
+- Positions in Sideband's telemetry format: the sender's goes on the map; the own one can go with
+  every message.
+- Files, pictures and voice recordings that come with a message are stored in
+  `/attachments/<sender>/` on the card.
+- Paper messages: a message as a QR code for the other side to scan.
+- Network name and passphrase per interface. Relaying for others can be switched on.
+- Settings, Reticulum: address (with a QR code), name, contacts by address, radio profile, server,
+  propagation node, status.
+- An M9 on this build neither hears nor is heard by Meshtastic devices. Going from one build to the
+  other is a first install.
+
+Both builds:
+
+- A node heard for the first time while the device is running gets its names at once, not at the
+  next start.
+- The firmware image no longer contains paths of the machine it was built on.
+
+Web site: the flasher offers both builds; the home page describes them.
+
 Map browser (on the web site, at `/map/`): the maps drawn in the browser straight from the map
 repositories, and any area of them saved as a `.jmv` file of its own.
 
