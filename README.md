@@ -94,6 +94,8 @@ Database License, and from open elevation data. Each maps repository lists its s
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | Flashing, updating, going back to stock |
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | Every key, screen, app and setting |
+| [docs/TEAM.md](docs/TEAM.md) | TAK mode: the team screen, alarms, setting a team up |
+| [docs/PLUGINS.md](docs/PLUGINS.md) | Plugins: writing an app for the M9 in Lua |
 | [docs/MAPS.md](docs/MAPS.md) | How the vector maps are made, and making your own |
 | [docs/MAP-DATA.md](docs/MAP-DATA.md) | Raster map archives, town data, road data |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | Card layout, file formats and protocols, for people writing tools |

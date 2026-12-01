@@ -372,6 +372,16 @@ The file holds positions and node names. Treat it accordingly.
 - A dark, sleeping device may notice late that a timer is nearly due. Start timers shorter than
   about five minutes with the screen left on.
 
+### Newer apps, described in their own documents
+
+- **Team:** TAK mode, with a team screen that takes the place of Home, alarms, team chat and inviting other
+  devices. See [TEAM.md](TEAM.md).
+- **Plugins:** apps written in Lua, from `/plugins` on the card or built in (Radar), listed below the others.
+  See [PLUGINS.md](PLUGINS.md).
+- **Fetch missed messages:** in a channel's menu (Chats, hold OK): asks a store-and-forward server for the
+  messages of the last hour to the last day.
+- A single message is deleted from its menu (hold OK on it), an emergency message also from the MECP list.
+
 ## 9. Settings
 
 Up and Down move, Right or OK opens or changes a row, Left goes back to the list of pages. The
