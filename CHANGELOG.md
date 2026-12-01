@@ -4,6 +4,17 @@ What changed in JinxMesh, newest first. Builds are named by their date and time,
 device shows under Settings, System, About. The version string of a build is the Meshtastic
 version followed by the JinxMesh firmware commit.
 
+## Unreleased
+
+- A private channel can be sent to another device as a direct message: "Send to a node" in the channel's
+  menu (Settings, Channels, hold OK). It goes encrypted to that device's own key; the device asks before it
+  adds the channel, and an offer that waits is the first row of Settings, Channels.
+- The MECP tile stays lit red, with the number and the newest message, while emergency messages of others
+  are not acknowledged: until the list is opened or one of them is answered.
+- A reply for range tests: a received message's menu starts with "Reply: 2 hops to Montpelier, VT", how
+  many hops the message took and the town and state this device is in, sent as a reply to it. The hops are
+  known for messages that came in since the last restart; the town needs the town data on the card.
+
 ## 2026-12-01-1557 (2.8.3.9e2eee3)
 
 Team: TAK on the mesh (new, JinxMesh-Meshtastic). The Team app has a switch, **TAK mode**. With it on, the
