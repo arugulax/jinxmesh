@@ -130,6 +130,7 @@
   <nav aria-label="Sections">
     <a href="#why">Why</a>
     <a href="#features">Features</a>
+    <a href="#tak">TAK mode</a>
     <a href="#install">Install</a>
     <a href="flash/">Flasher</a>
     <a href="https://github.com/arugulax/jinxmesh">GitHub</a>
@@ -152,14 +153,15 @@
   <button type="button" class="arrow" id="rotate-prev" aria-label="Previous screenshot">&#8249;</button>
   <figure class="device rotate" style="margin:0">
     <div class="frames">
-      <img src="site/home.png" width="320" height="240" alt="The Home tiles being arranged: five tiles have colors of their own, and the Timer tile is lifted and being carried to a new place" data-caption="Home: move the tiles, pick their colors">
+      <img src="site/home.png" width="320" height="240" alt="The Home screen: twelve tiles with icons for time, inbox, radio, GPS, battery, nodes, nearby, town, emergency messages, a channel, trip and team; the inbox tile carries a red badge with the number of unread messages" data-caption="Home: live tiles, unread at a glance">
       <img src="site/chat.png" width="320" height="240" alt="A channel chat with a quoted reply and a message being typed" data-caption="Chats, with quoted replies" hidden>
-      <img src="site/map.png" width="320" height="240" alt="A vector map with contour lines, roads, trails and two nodes marked" data-caption="Offline vector maps" hidden>
+      <img src="site/map.png" width="320" height="240" alt="A map of a town with roads, a river and place names, the device's own position and two nodes marked" data-caption="Offline maps" hidden>
+      <img src="site/tak.png" width="320" height="240" alt="The team screen of TAK mode: the device in the middle of a round plot, three teammates as colored dots around it, and beside it the list of teammates with distance and direction" data-caption="TAK mode: your team around you" hidden>
       <img src="site/nearby.png" width="320" height="240" alt="The Nearby app: lines from the device to the nodes around it, with the distance and bearing of the nearest" data-caption="Nearby: who is where" hidden>
-      <img src="site/apps.png" width="320" height="240" alt="The Apps tab listing emergency messages, Nearby, Navigate, Town locator, Compass, Trip and Wardrive" data-caption="Apps for the field" hidden>
+      <img src="site/apps.png" width="320" height="240" alt="The Apps tab listing emergency messages, Team, Nearby, Navigate, Town locator, Compass and Trip" data-caption="Apps for the field" hidden>
     </div>
-    <figcaption id="rotate-caption">Home: move the tiles, pick their colors</figcaption>
-    <div class="dots" id="rotate-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <figcaption id="rotate-caption">Home: live tiles, unread at a glance</figcaption>
+    <div class="dots" id="rotate-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </figure>
   <button type="button" class="arrow" id="rotate-next" aria-label="Next screenshot">&#8250;</button>
   </div>
@@ -170,7 +172,7 @@
     <div>
       <h2>Why it exists</h2>
       <p>The ThinkNode M9 is an awesome piece of hardware: a real keyboard, a d-pad, a bright
-      screen, GPS, an SD card slot. What it does not have is a touch screen.</p>
+      screen, GPS, an SD card. What it does not have is a touch screen.</p>
       <p>The interface it ships with was designed for touch and then put on a device without
       it. Getting around with the d-pad was a chore, and a good part of what the radio can do
       could not be reached from the device at all. You ended up pulling out a phone to do
@@ -195,13 +197,37 @@
     <div class="card"><h3>Navigation</h3><p>A route by road or on foot to a node, a waypoint or coordinates, with the next turn, a turn list and the route on the map. Routes of many stops can be saved.</p></div>
     <div class="card"><h3>Apps for the field</h3><p>Nearby nodes with distance and direction, RF monitor, emergency messages in plain words, town locator, trip odometer, signal log, compass, stopwatch and timer.</p></div>
     <div class="card"><h3>Settings on the device</h3><p>Region, modem preset, channels with QR sharing, names, display, position sharing, Bluetooth, Wi-Fi and sounds. No phone needed to set up.</p></div>
+    <div class="card"><h3>TAK mode</h3><p>One switch makes the M9 a team radio: it reports as a TAK team member with callsign, color and role, and its Home screen becomes a view of the team. <a href="#tak">More below.</a></p></div>
     <div class="card"><h3>Still works with your phone</h3><p>Bluetooth and the screen run together. A message sent from the Meshtastic app shows on the M9, and the other way around.</p></div>
   </div>
 
   <div class="shots">
     <figure class="device"><img src="site/chat.png" width="320" height="240" loading="lazy" alt="A channel chat with a quoted reply and a message being typed"><figcaption>A chat, with a quoted reply</figcaption></figure>
-    <figure class="device"><img src="site/map.png" width="320" height="240" loading="lazy" alt="A vector map with contour lines, roads, trails and two nodes marked"><figcaption>An offline vector map with nodes</figcaption></figure>
+    <figure class="device"><img src="site/map.png" width="320" height="240" loading="lazy" alt="A map of a town with roads, a river and place names, the device's own position and two nodes marked"><figcaption>An offline map with nodes</figcaption></figure>
     <figure class="device"><img src="site/nearby.png" width="320" height="240" loading="lazy" alt="The Nearby app: lines from the device to the nodes around it, with the distance and bearing of the nearest"><figcaption>Nearby: who is where</figcaption></figure>
+  </div>
+</section>
+
+<section id="tak">
+  <div class="two">
+    <div>
+      <h2>TAK mode</h2>
+      <p>Switch TAK mode on and the M9 joins a team the way a TAK tracker does. It sends its position
+      as a TAK team member, with its name as the callsign and a team color and role of your choice, so
+      <a href="https://tak.gov">ATAK</a> with the Meshtastic plugin and the Meshtastic apps can show it
+      next to everyone else. What teammates send is read on the M9 itself, phones included.</p>
+      <p>While the mode is on, Home is a team screen. A plot shows the teammates around you in their
+      team colors, the list beside it gives distance and direction, and one key each writes to the team,
+      raises or cancels the alarm, and opens the map on the team. An alarm from a teammate sounds on the
+      M9 and wakes its screen.</p>
+      <p>A team is whoever shares one private channel. To bring another M9 in, pick it under
+      <strong>Invite a node</strong>: the channel travels encrypted to that one device, which asks before
+      it joins. Phones scan a QR code. No computer, no typing of keys.</p>
+      <p class="note">TAK mode is new. It runs between M9s; it has not been tried against ATAK yet. It
+      and the look in these pictures are in the next build, which is still being tested: the download
+      below is the build of 2026-11-24.</p>
+    </div>
+    <figure class="device" style="align-self:center"><img src="site/tak.png" width="320" height="240" loading="lazy" alt="The team screen of TAK mode: the device in the middle of a round plot, three teammates as colored dots around it, and beside it the list of teammates with distance and direction"><figcaption>Home in TAK mode</figcaption></figure>
   </div>
 </section>
 
