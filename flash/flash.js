@@ -210,7 +210,7 @@ async function flash(full) {
   const part = full ? firmware.full : firmware.update;
   if (!part) return log("This build has no " + (full ? "first-install" : "update") + " file.", "err");
   const several = config.lines.length > 1;
-  if (full && !confirm(`${backedUp ? "" : "No backup of this M9 was made on this page. \"Back up the whole M9\" keeps a way back to what it runs now.\n\n"}A full install erases everything on the M9: settings, channels, keys and chats.${several ? `\n\nIt installs ${line.title}.` : ""}${line.warning ? "\n\n" + line.warning : ""}\n\nGo on?`)) return;
+  if (full && !confirm(`${backedUp ? "" : "No backup of this M9 was made on this page. \"Back up the whole M9\" keeps a way back to what it runs now.\n\n"}A full install erases everything on the M9: settings, channels, keys, and chats.${several ? `\n\nIt installs ${line.title}.` : ""}${line.warning ? "\n\n" + line.warning : ""}\n\nGo on?`)) return;
   if (!full && several && !confirm(`An update is only right when the M9 already runs ${line.title}. Coming from another firmware, use the first install.\n\nUpdate?`)) return;
   if (busy) return;
   setBusy(true);
@@ -270,7 +270,7 @@ async function flash(full) {
     await loader.after("hard_reset");
     progress("flash-progress", 1, 1, "Done");
     log(`Wrote and verified ${size(image.length)} in ${duration((performance.now() - started) / 1000)}. The M9 restarts.`, "ok");
-    log(full ? line.afterFull || "Next: set your region under Settings, Radio, Region." : line.afterUpdate || "Your settings, channels and chats were kept.", "ok");
+    log(full ? line.afterFull || "Next: set your region under Settings, Radio, Region." : line.afterUpdate || "Your settings, channels, and chats were kept.", "ok");
     log("If the screen stays dark although the M9 runs, switch it off and on: that has been seen after a restart over the cable.");
   } catch (e) {
     progress("flash-progress", 0, 1, "Failed");
@@ -286,7 +286,7 @@ async function flash(full) {
 
 // ---------------------------------------------------------------- backup and restore
 // What the M9 holds, saved to a file on this computer before anything is installed, and written back later.
-// "The whole M9" is its entire flash memory: firmware, settings, keys and chats, whatever firmware it runs, so
+// "The whole M9" is its entire flash memory: firmware, settings, keys, and chats, whatever firmware it runs, so
 // it brings the device back exactly. "The settings" are the data partitions alone (the partition table says
 // where they are): smaller and quicker, and right for the same firmware with the same layout.
 // A backup holds the device's keys. It is made in the browser and goes nowhere but the file.
@@ -403,7 +403,7 @@ async function backup(settingsOnly) {
   if (!saved) return;
   backedUp = true;
   log(`Saved ${saved} to this computer's downloads in ${duration((performance.now() - started) / 1000)}, checked against the M9. The M9 restarts.`, "ok");
-  log(settingsOnly ? "It holds the M9's settings, keys and chats. Restore it onto the same firmware it was made with."
+  log(settingsOnly ? "It holds the M9's settings, keys, and chats. Restore it onto the same firmware it was made with."
                    : "It holds everything on the M9, keys included, and brings the M9 back to exactly this state. Keep the file to yourself.", "ok");
 }
 
@@ -429,8 +429,8 @@ async function restore(file) {
     return log("Restore: " + e.message, "err");
   }
   const question = kind.settings
-    ? `Restore the settings backup of ${kind.info.made}?\n\nThe settings, keys and chats on the M9 are replaced by those of the backup. The firmware stays. Do this only on the firmware the backup was made with.`
-    : `Restore the whole M9 from ${file.name}?\n\nEverything on the M9 is replaced: firmware, settings, keys and chats.`;
+    ? `Restore the settings backup of ${kind.info.made}?\n\nThe settings, keys, and chats on the M9 are replaced by those of the backup. The firmware stays. Do this only on the firmware the backup was made with.`
+    : `Restore the whole M9 from ${file.name}?\n\nEverything on the M9 is replaced: firmware, settings, keys, and chats.`;
   if (!confirm(question)) return undefined;
   const started = performance.now();
   const done = await withLoader(FLASH_BAUD, "backup-progress", "The restore", async (loader) => {
