@@ -813,6 +813,14 @@ bool ViewController::sendBytes(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32
     return len <= meshtastic_Constants_DATA_PAYLOAD_LEN && send(to, ch, hopLimit, id, portnum, false, false, bytes, len);
 }
 
+bool ViewController::sendPrivate(uint32_t to, uint8_t hopLimit, uint32_t id, meshtastic_PortNum portnum, const uint8_t *bytes,
+                                 size_t len)
+{
+    // the radio refuses a packet that asks for this encryption and cannot have it: there is no falling back
+    // to the key of a channel
+    return to != UINT32_MAX && len <= meshtastic_Constants_DATA_PAYLOAD_LEN && send(to, 0, hopLimit, id, portnum, false, true, bytes, len);
+}
+
 /**
  * Writes a received text to the message log, as a text message that came over the mesh is written, so that
  * it is there again after a restart.
@@ -1372,6 +1380,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
         }
         break;
     }
+    case meshtastic_PortNum_PRIVATE_APP:
     case meshtastic_PortNum_ATAK_PLUGIN:
     case meshtastic_PortNum_ATAK_PLUGIN_V2:
         break; // TAK packets: a view that knows them took them in packetReceived()

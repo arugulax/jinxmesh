@@ -5,6 +5,8 @@
 #include "graphics/view/TFT/KeyboardViewKit.h"
 #include "graphics/view/TFT/KeyboardView_320x240.h"
 #include "meshtastic/atak.pb.h"
+#include "meshtastic/channel.pb.h"
+#include "storage/IStorage.h"
 #include "util/GeoMath.h"
 #include "util/ILog.h"
 #include <algorithm>
@@ -43,8 +45,6 @@ namespace
 
 constexpr size_t c_maxMembers = 64;
 constexpr uint32_t c_staleSecs = 15 * 60; // a member not heard for this long is shown as stale
-constexpr size_t c_teamRows = 5;          // rows of the roster on screen
-constexpr size_t c_teamSettings = 4;      // rows above the roster: the mode, the color, the role, the channel
 constexpr size_t c_homeRows = 4;          // members listed on the TAK screen
 // the ranges of the plot on the TAK screen, in meters; the first is "everyone"
 const uint32_t c_plotRanges[] = {0, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000};
@@ -259,6 +259,18 @@ const char *takAlertName(uint8_t type)
         return "Alert";
     }
 }
+
+} // namespace
+
+namespace
+{
+
+// the rows of the Team screen, in their order; the invitation is only there while one waits
+enum TeamRow : uint8_t { RowInvitation, RowMode, RowColor, RowRole, RowChannel, RowInvite, RowQr, RowSave, RowLoad };
+
+constexpr size_t c_teamVisible = 7;
+const char *const c_teamFile = "/apps/team/team.cfg";
+const char c_inviteMark[] = {'J', 'X', 'T', '1'}; // what an invitation starts with, before the channel
 
 } // namespace
 
@@ -535,93 +547,101 @@ void KeyboardView_320x240::demoTeam(void)
     handleTak(mesh);
     prefs.takMode = mode;
     takDemo = false;
+    if (getenv("KBVIEW_TAK_INVITE")) {
+        // an invitation, as another device sends it: a channel "Ridge" with a key made up here
+        meshtastic_ChannelSettings settings = meshtastic_ChannelSettings_init_zero;
+        strncpy(settings.name, "Ridge", sizeof(settings.name) - 1);
+        settings.psk.size = 32;
+        for (uint8_t i = 0; i < 32; i++)
+            settings.psk.bytes[i] = (uint8_t)(0x40 + i * 7);
+        meshtastic_MeshPacket invite = meshtastic_MeshPacket_init_zero;
+        invite.from = 0x4b7fd1ae;
+        invite.to = ownNode;
+        invite.pki_encrypted = true;
+        invite.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+        invite.decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+        memcpy(invite.decoded.payload.bytes, c_inviteMark, sizeof(c_inviteMark));
+        pb_ostream_t out = pb_ostream_from_buffer(invite.decoded.payload.bytes + sizeof(c_inviteMark), 180);
+        if (pb_encode(&out, &meshtastic_ChannelSettings_msg, &settings)) {
+            invite.decoded.payload.size = (pb_size_t)(out.bytes_written + sizeof(c_inviteMark));
+            handleInvite(invite);
+        }
+    }
 }
 
-// -------- the Team screen --------
+// -------- the Team screen: the team's settings and its setup --------
+
+// the rows that are there now
+static std::vector<uint8_t> teamRows(bool invited)
+{
+    std::vector<uint8_t> rows;
+    if (invited)
+        rows.push_back(RowInvitation);
+    for (const uint8_t row : {RowMode, RowColor, RowRole, RowChannel, RowInvite, RowQr, RowSave, RowLoad})
+        rows.push_back(row);
+    return rows;
+}
 
 void KeyboardView_320x240::renderTeam(void)
 {
-    const std::vector<uint32_t> roster = takRoster();
-    const size_t count = c_teamSettings + roster.size();
-    teamFocus = std::min(teamFocus, count - 1);
-
-    // the three rows of the mode stay, the roster scrolls below them
-    settingRow(content, 2, teamFocus == 0, "TAK mode", !takAvailable() ? "Not in this build" : prefs.takMode ? "On" : "Off", false);
-    settingRow(content, 2 + c_settingHeight, teamFocus == 1, "My team", c_teams[std::min<uint8_t>(prefs.takTeam, c_teamCount - 1)].name, false);
-    settingRow(content, 2 + 2 * c_settingHeight, teamFocus == 2, "My role", roleName(prefs.takRole), false);
-    settingRow(content, 2 + 3 * c_settingHeight, teamFocus == 3, "Alarms and chat on", ("# " + chatName(takChannel())).c_str(), false);
-    const int32_t top = 4 + (int32_t)c_teamSettings * c_settingHeight;
-
-    if (!prefs.takMode) {
-        lv_obj_t *note = label(content, 10, top + 8, 0, font12, c_muted,
-                               "With TAK mode on, this device reports its position as a TAK team member, with its long "
-                               "name as the callsign, and shows the team members it hears. Its ordinary position report "
-                               "stops for that time.");
-        lv_obj_set_width(note, c_width - 20);
-        lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
-        return;
-    }
+    const std::vector<uint8_t> rows = teamRows(takInvite.from != 0);
+    teamFocus = std::min(teamFocus, rows.size() - 1);
+    teamTop = scrollTop(teamTop, teamFocus, rows.size(), c_teamVisible);
+    const uint8_t channel = takChannel();
     // the position goes out on the channels that share positions; with none, no one sees this device
     bool shared = false;
     for (uint8_t i = 0; i < c_max_channels; i++)
         shared = shared || (channelInfo[i].enabled && channelInfo[i].precision > 0);
-    if (!shared) {
-        lv_obj_t *note = label(content, 10, top + 6, 0, font12, c_focus,
-                               "No channel shares your position, so the team does not see you. Chats, hold OK on a "
-                               "channel, Position.");
-        lv_obj_set_width(note, c_width - 20);
-        lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
-        if (roster.empty())
-            return;
-    }
-    if (roster.empty()) {
-        lv_obj_t *note = label(content, 10, top + 10, 0, font12, c_muted,
-                               "No team member heard yet.");
-        lv_obj_set_width(note, c_width - 20);
-        lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
-        return;
-    }
-
-    const size_t focus = teamFocus >= c_teamSettings ? teamFocus - c_teamSettings : 0;
-    teamTop = scrollTop(teamTop, focus, roster.size(), c_teamRows - 2);
-    const NodeRecord *own = nodeStore.find(ownNode);
-    const uint32_t time = now();
-    const size_t rows = (size_t)((lv_obj_get_height(content) - top) / c_rowHeight);
-    for (size_t i = teamTop; i < roster.size() && i < teamTop + rows; i++) {
-        const uint32_t nodeNum = roster[i];
-        const TakMember &member = takMembers.at(nodeNum);
-        const NodeRecord *node = nodeStore.find(nodeNum);
-        const bool stale = validTime(time) && time > member.heard + c_staleSecs;
-        char right[24] = "", age[24] = "";
-        if (own && node && own->position.hasCoordinates() && node->position.hasCoordinates()) {
-            const geo::Leg leg = geo::leg(own->position.latitude, own->position.longitude, node->position.latitude, node->position.longitude);
-            char distance[16];
-            geo::distanceText(leg.meters, imperialUnits(), distance, sizeof(distance));
-            // far away the direction gives way to the distance: the column holds only so much
-            if (strlen(distance) > 6)
-                snprintf(right, sizeof(right), "%s", distance);
-            else
-                snprintf(right, sizeof(right), "%s %s", distance, geo::cardinal(leg.bearing));
+    for (size_t i = teamTop; i < rows.size() && i < teamTop + c_teamVisible; i++) {
+        const char *title = "";
+        std::string value;
+        bool alert = false;
+        switch (rows[i]) {
+        case RowInvitation:
+            title = "Invitation";
+            value = std::string("# ") + takInvite.settings.name + " from " + chatName(takInvite.from);
+            alert = true;
+            break;
+        case RowMode:
+            title = "TAK mode";
+            value = !takAvailable() ? "Not in this build" : prefs.takMode ? "On" : "Off";
+            break;
+        case RowColor:
+            title = "My team color";
+            value = c_teams[std::min<uint8_t>(prefs.takTeam, c_teamCount - 1)].name;
+            break;
+        case RowRole:
+            title = "My role";
+            value = roleName(prefs.takRole);
+            break;
+        case RowChannel:
+            title = "Team channel";
+            value = shared || !prefs.takMode ? "# " + chatName(channel) : "No channel shares your position";
+            alert = prefs.takMode && !shared;
+            break;
+        case RowInvite:
+            title = "Invite a node";
+            value = "Sends the team to one device";
+            break;
+        case RowQr:
+            title = "QR code for phones";
+            value = "The team channel, to scan";
+            break;
+        case RowSave:
+            title = "Save the team to the card";
+            break;
+        default:
+            title = "Load a team from the card";
+            break;
         }
-        if (validTime(time) && time >= member.heard)
-            chatTimeString(member.heard, time, age, sizeof(age), twelveHour());
-        std::string sub = member.alert ? takAlertName(member.alert) : roleName(member.role);
-        if (!member.alert && member.hasBattery)
-            sub += " · " + std::to_string(member.battery) + "%";
-        if (stale && !member.alert)
-            sub += " · stale";
-        const uint32_t color = teamColor(member.team);
-        const std::string name = takName(nodeNum), chip = shortName(nodeNum);
-        listRow(content, top + (int32_t)(i - teamTop) * c_rowHeight, teamFocus == c_teamSettings + i,
-                RowSpec{chip.c_str(), color, inkOn(color), true, name.c_str(), sub.c_str(), right, age, 0,
-                        member.alert ? 0xE5484Du : 0});
+        settingRow(content, 2 + (int32_t)(i - teamTop) * c_settingHeight, i == teamFocus, title, value.c_str(), alert);
     }
-    listScrollbar(content, top, teamTop, roster.size(), rows);
+    listScrollbar(content, 2, teamTop, rows.size(), c_teamVisible, c_settingHeight);
 }
 
 void KeyboardView_320x240::teamKey(uint32_t key)
 {
-    const size_t count = c_teamSettings + (prefs.takMode ? takMembers.size() : 0);
+    const size_t count = teamRows(takInvite.from != 0).size();
     if (key == LV_KEY_UP && teamFocus > 0)
         teamFocus--;
     else if (key == LV_KEY_DOWN && teamFocus + 1 < count)
@@ -630,7 +650,15 @@ void KeyboardView_320x240::teamKey(uint32_t key)
 
 void KeyboardView_320x240::teamActivate(void)
 {
-    if (teamFocus == 0) {
+    const std::vector<uint8_t> rows = teamRows(takInvite.from != 0);
+    if (teamFocus >= rows.size())
+        return;
+    const uint8_t channel = takChannel();
+    switch (rows[teamFocus]) {
+    case RowInvitation:
+        askInvite();
+        break;
+    case RowMode:
         if (!takAvailable()) {
             toast("This build has no TAK mode");
             return;
@@ -642,23 +670,22 @@ void KeyboardView_320x240::teamActivate(void)
         if (!prefs.takMode && mapView == c_viewTeam)
             setMapView(c_viewAll);
         dirty = true;
-        return;
-    }
-    if (teamFocus == 1) {
+        break;
+    case RowColor: {
         std::vector<std::string> items;
         for (const auto &team : c_teams)
             items.push_back(team.name);
-        openPicker(Setting::TakTeam, "My team", std::move(items), {}, prefs.takTeam, "The color ATAK shows this device in");
-        return;
+        openPicker(Setting::TakTeam, "My team color", std::move(items), {}, prefs.takTeam, "The color ATAK shows this device in");
+        break;
     }
-    if (teamFocus == 2) {
+    case RowRole: {
         std::vector<std::string> items;
         for (const char *role : c_roles)
             items.push_back(role);
         openPicker(Setting::TakRole, "My role", std::move(items), {}, prefs.takRole, "");
-        return;
+        break;
     }
-    if (teamFocus == 3) {
+    case RowChannel: {
         std::vector<std::string> items = {"The first that shares my position"};
         std::vector<uint32_t> values = {0xFF};
         int32_t current = 0;
@@ -667,16 +694,51 @@ void KeyboardView_320x240::teamActivate(void)
                 continue;
             if (prefs.takChannel == i)
                 current = (int32_t)items.size();
-            items.push_back("# " + chatName(i));
+            items.push_back("# " + chatName(i) + (channelInfo[i].precision ? "" : " (position off)"));
             values.push_back(i);
         }
-        openPicker(Setting::TakChannel, "Alarms and chat go out on", std::move(items), std::move(values), current,
-                   "The position goes to every channel that shares it");
-        return;
+        openPicker(Setting::TakChannel, "The team's channel", std::move(items), std::move(values), current,
+                   "Alarms and chat go out on it; whoever has it is on the team");
+        break;
     }
-    const std::vector<uint32_t> roster = takRoster();
-    if (teamFocus - c_teamSettings < roster.size())
-        openNodeMenu(roster[teamFocus - c_teamSettings]); // show on the map, point to it, message, and the rest
+    case RowInvite: {
+        if (channels[channel].settings.psk.size <= 1) {
+            toast("The team channel has the default key. Make a private channel first.", 4000);
+            return;
+        }
+        // only a device whose own key is known can be written to so that no one else reads it
+        std::vector<const NodeRecord *> nodes;
+        for (const auto &[nodeNum, node] : nodeStore.records()) {
+            if (nodeNum != ownNode && node.hasKey && !node.hasBadKey)
+                nodes.push_back(&node);
+        }
+        if (nodes.empty()) {
+            toast("No node whose key is known yet");
+            return;
+        }
+        std::sort(nodes.begin(), nodes.end(), [](const NodeRecord *a, const NodeRecord *b) { return a->lastHeard > b->lastHeard; });
+        if (nodes.size() > 40)
+            nodes.resize(40);
+        std::vector<std::string> items;
+        std::vector<uint32_t> values;
+        for (const NodeRecord *node : nodes) {
+            items.push_back(chatName(node->id));
+            values.push_back(node->id);
+        }
+        openPicker(Setting::TakInviteNode, ("Invite to # " + chatName(channel)).c_str(), std::move(items), std::move(values), -1,
+                   "Sent so that only that device can read it");
+        break;
+    }
+    case RowQr:
+        shareChannel(channel);
+        break;
+    case RowSave:
+        saveTeamFile();
+        break;
+    default:
+        loadTeamFile();
+        break;
+    }
 }
 
 bool KeyboardView_320x240::teamPick(Setting what, uint32_t value, uint32_t)
@@ -685,6 +747,19 @@ bool KeyboardView_320x240::teamPick(Setting what, uint32_t value, uint32_t)
         // 1: raise the alarm, 2: take it back
         if (value == 1 || value == 2)
             takSendAlert(value == 2);
+        return true;
+    }
+    if (what == Setting::TakInviteNode) {
+        sendInvite(value);
+        return true;
+    }
+    if (what == Setting::TakJoin) {
+        // 1: join, 2: turn the invitation down
+        if (value == 1)
+            joinTeam(takInvite.settings);
+        if (value == 1 || value == 2)
+            takInvite = TakInvite{};
+        dirty = true;
         return true;
     }
     if (what == Setting::TakTeam && value < c_teamCount)
@@ -698,6 +773,224 @@ bool KeyboardView_320x240::teamPick(Setting what, uint32_t value, uint32_t)
     applyTak();
     savePrefs();
     return true;
+}
+
+// -------- setting a team up on another device --------
+
+/**
+ * Sends the team to one node: the team's channel with its key, and that positions are shared on it. It goes
+ * as a direct message that asks for encryption to the node's own key; the radio refuses to send it any other
+ * way, so the key of the channel is never sent under a key that others hold.
+ */
+void KeyboardView_320x240::sendInvite(uint32_t nodeNum)
+{
+    const uint8_t channel = takChannel();
+    const NodeRecord *node = nodeStore.find(nodeNum);
+    if (!node || !node->hasKey || channels[channel].role == meshtastic_Channel_Role_DISABLED)
+        return;
+    meshtastic_ChannelSettings settings = channels[channel].settings;
+    settings.has_module_settings = true;
+    settings.module_settings.position_precision = 32;
+    uint8_t bytes[meshtastic_Constants_DATA_PAYLOAD_LEN];
+    memcpy(bytes, c_inviteMark, sizeof(c_inviteMark));
+    pb_ostream_t stream = pb_ostream_from_buffer(bytes + sizeof(c_inviteMark), 180);
+    if (!pb_encode(&stream, &meshtastic_ChannelSettings_msg, &settings)) {
+        toast("The team does not fit an invitation");
+        return;
+    }
+    const uint32_t id = (uint32_t)rand() ^ (lv_tick_get() << 8) ^ nodeNum;
+    const bool sent = controller->sendPrivate(nodeNum, lora.hop_limit ? lora.hop_limit : 3, id ? id : 1, meshtastic_PortNum_PRIVATE_APP,
+                                              bytes, stream.bytes_written + sizeof(c_inviteMark));
+    takInviteId = sent ? (id ? id : 1) : 0;
+    takInviteTo = nodeNum;
+    toast(sent ? ("Invitation on its way to " + chatName(nodeNum)).c_str() : "The invitation could not be sent", 4000);
+}
+
+/**
+ * What became of the invitation: the node confirmed it, no one answered, or the radio could not send it, which
+ * for a message that must be encrypted to the node's own key mostly means that the key is not the right one.
+ */
+bool KeyboardView_320x240::inviteResult(uint32_t id, uint32_t from, uint8_t reason)
+{
+    if (!takInviteId || id != takInviteId)
+        return false;
+    const std::string name = chatName(takInviteTo);
+    if (reason == meshtastic_Routing_Error_NONE) {
+        if (from != takInviteTo)
+            return true; // only heard on its way: the node's own answer is still to come
+        toast((name + " has the invitation").c_str(), 5000);
+    } else if (reason == meshtastic_Routing_Error_MAX_RETRANSMIT) {
+        toast(("No answer from " + name + ": the invitation may not have arrived").c_str(), 6000);
+    } else if (reason == meshtastic_Routing_Error_PKI_FAILED || reason == meshtastic_Routing_Error_PKI_SEND_FAIL_PUBLIC_KEY ||
+               reason == meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY) {
+        toast(("Not sent: no usable key of " + name + ". Let the two devices hear each other first.").c_str(), 7000);
+    } else {
+        toast(("The invitation to " + name + " was not sent").c_str(), 5000);
+    }
+    takInviteId = 0;
+    return true;
+}
+
+/**
+ * A packet on the private port for this device: an invitation to a team, if it starts like one. It only
+ * counts when it came encrypted to this device's own key.
+ */
+void KeyboardView_320x240::handleInvite(const meshtastic_MeshPacket &p)
+{
+    const size_t mark = sizeof(c_inviteMark);
+    if (p.to != ownNode || p.from == ownNode || p.decoded.payload.size <= mark || memcmp(p.decoded.payload.bytes, c_inviteMark, mark) != 0)
+        return;
+    if (!p.pki_encrypted) {
+        ILOG_WARN("team invitation of %08x ignored: it was not encrypted to this device", (unsigned)p.from);
+        return;
+    }
+    if (!takAvailable())
+        return;
+    meshtastic_ChannelSettings settings = meshtastic_ChannelSettings_init_zero;
+    pb_istream_t stream = pb_istream_from_buffer(p.decoded.payload.bytes + mark, p.decoded.payload.size - mark);
+    if (!pb_decode(&stream, &meshtastic_ChannelSettings_msg, &settings) || !settings.name[0] ||
+        (settings.psk.size != 16 && settings.psk.size != 32)) {
+        ILOG_WARN("team invitation of %08x not understood", (unsigned)p.from);
+        return;
+    }
+    takInvite.from = p.from;
+    takInvite.settings = settings;
+    playAlarm();
+    if (screenOff)
+        displaydriver->forceWakeup();
+    // asked right away when nothing else is going on; in any case it waits on the Team screen
+    toast(("Team invitation from " + chatName(p.from) + ": Apps, Team").c_str(), 6000);
+    if (menu == Menu::None && !locked && !splash)
+        askInvite();
+    dirty = true;
+}
+
+void KeyboardView_320x240::askInvite(void)
+{
+    if (!takInvite.from)
+        return;
+    openPicker(Setting::TakJoin, (std::string("Join the team # ") + takInvite.settings.name + "?").c_str(),
+               {"Not now", "Join", "No, forget the invitation"}, {0, 1, 2}, -1,
+               ("From " + chatName(takInvite.from) + ". Adds the channel and switches TAK mode on.").c_str());
+}
+
+/**
+ * Makes this device a member: the channel is added (or found, when it is there already), positions are
+ * shared on it, TAK mode goes on with the channel as the team's, and the Team screen opens for the color
+ * and the role.
+ */
+void KeyboardView_320x240::joinTeam(const meshtastic_ChannelSettings &settings)
+{
+    uint8_t target = c_max_channels;
+    for (uint8_t i = 0; i < c_max_channels; i++) {
+        const meshtastic_Channel &ch = channels[i];
+        if (ch.role != meshtastic_Channel_Role_DISABLED && !strcmp(ch.settings.name, settings.name) &&
+            ch.settings.psk.size == settings.psk.size && !memcmp(ch.settings.psk.bytes, settings.psk.bytes, settings.psk.size))
+            target = i;
+    }
+    if (target == c_max_channels) {
+        if (std::none_of(channelInfo.begin(), channelInfo.end(), [](const ChannelInfo &info) { return info.primary; })) {
+            toast("The radio has not sent its channels yet. Try again in a moment.", 4000);
+            return;
+        }
+        for (uint8_t i = 0; i < c_max_channels && target == c_max_channels; i++) {
+            if (channels[i].role == meshtastic_Channel_Role_DISABLED)
+                target = i;
+        }
+        if (target == c_max_channels) {
+            toast("All 8 channels are in use: remove one first", 4000);
+            return;
+        }
+        channels[target] = meshtastic_Channel{};
+        channels[target].index = (int8_t)target;
+        channels[target].role = target == 0 ? meshtastic_Channel_Role_PRIMARY : meshtastic_Channel_Role_SECONDARY;
+    }
+    meshtastic_Channel &ch = channels[target];
+    ch.has_settings = true;
+    const uint32_t id = ch.settings.id;
+    ch.settings = settings;
+    ch.settings.id = id;
+    ch.settings.has_module_settings = true;
+    ch.settings.module_settings.position_precision = 32;
+    sendChannel(target);
+    prefs.takMode = true;
+    prefs.takChannel = target;
+    takTiles = false;
+    applyTak();
+    savePrefs();
+    openApp(App::Team);
+    teamFocus = 1; // the color is the next thing to choose
+    toast((std::string("On the team # ") + settings.name + ". Choose your color and role.").c_str(), 5000);
+}
+
+/**
+ * The team as a file on the card, for setting up devices at a desk: the channel's name and key and how exact
+ * the shared position is. The key is in it as it is; whoever has the card has the team.
+ */
+void KeyboardView_320x240::saveTeamFile(void)
+{
+    const uint8_t channel = takChannel();
+    meshtastic_ChannelSettings &settings = channels[channel].settings;
+    if (channels[channel].role == meshtastic_Channel_Role_DISABLED || settings.psk.size <= 1) {
+        toast("The team channel has the default key. Make a private channel first.", 4000);
+        return;
+    }
+    if (!ensureStorage()) {
+        toast("No SD card");
+        return;
+    }
+    storage->mkdir("/apps");
+    storage->mkdir("/apps/team");
+    const std::string out = "name=" + std::string(settings.name) + "\nkey=" + pskToBase64(settings.psk.bytes, settings.psk.size) + "\nprecision=32\n";
+    std::unique_ptr<IFile> file = storage->open(c_teamFile, OpenMode::Write);
+    if (!file || file->write(out.data(), (uint32_t)out.size()) != (int32_t)out.size()) {
+        toast("The card could not be written");
+        return;
+    }
+    openInfo("Team saved", {"# " + chatName(channel) + " is in", std::string(c_teamFile) + " on the card.", "",
+                            "The file holds the key of the", "channel: whoever has the card", "has the team."});
+}
+
+void KeyboardView_320x240::loadTeamFile(void)
+{
+    if (!ensureStorage()) {
+        toast("No SD card");
+        return;
+    }
+    std::unique_ptr<IFile> file = storage->open(c_teamFile, OpenMode::Read);
+    if (!file) {
+        toast((std::string("No ") + c_teamFile + " on the card").c_str(), 4000);
+        return;
+    }
+    std::string text((size_t)std::min<uint64_t>(file->size(), 512), '\0');
+    const int32_t got = file->read(text.data(), (uint32_t)text.size());
+    text.resize(got > 0 ? (size_t)got : 0);
+    meshtastic_ChannelSettings settings = meshtastic_ChannelSettings_init_zero;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos)
+            end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.rfind("name=", 0) == 0) {
+            strncpy(settings.name, line.c_str() + 5, sizeof(settings.name) - 1);
+        } else if (line.rfind("key=", 0) == 0) {
+            uint16_t size = 0;
+            if (base64ToPsk(line.substr(4), settings.psk.bytes, size))
+                settings.psk.size = size;
+        }
+    }
+    if (!settings.name[0] || (settings.psk.size != 16 && settings.psk.size != 32)) {
+        toast("The team file is not complete");
+        return;
+    }
+    // asked like an invitation, so that a card put in by chance changes nothing
+    takInvite.from = ownNode;
+    takInvite.settings = settings;
+    openPicker(Setting::TakJoin, (std::string("Join the team # ") + settings.name + "?").c_str(), {"Not now", "Join"}, {2, 1}, -1,
+               "From the card. Adds the channel and switches TAK mode on.");
 }
 
 // -------- sending --------

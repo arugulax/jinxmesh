@@ -1239,6 +1239,8 @@ void KeyboardView_320x240::packetReceived(const meshtastic_MeshPacket &p)
         markHeard(p.from, p.channel);
     if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_ATAK_PLUGIN_V2)
         handleTak(p);
+    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_PRIVATE_APP)
+        handleInvite(p);
 }
 
 void KeyboardView_320x240::updateChannelConfig(const meshtastic_Channel &ch)
@@ -1287,6 +1289,8 @@ void KeyboardView_320x240::textMessageStatus(uint32_t requestId, LogMessage::Msg
  */
 void KeyboardView_320x240::textMessageError(uint32_t requestId, uint8_t reason)
 {
+    if (inviteResult(requestId, ownNode, reason))
+        return;
     const auto request = requests.findRequest(requestId, ResponseHandler::TextMessageRequest);
     if (request.type != ResponseHandler::TextMessageRequest)
         return;

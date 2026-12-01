@@ -272,6 +272,8 @@ class KeyboardView_320x240 : public MeshtasticView
         TakChat,
         TakSos,
         TakChannel,
+        TakInviteNode,
+        TakJoin,
         MecpTo,
         MecpMenu,
         MecpDeleteAll,
@@ -648,6 +650,20 @@ class KeyboardView_320x240 : public MeshtasticView
     void takSendAlert(bool cancel);
     void takSendChat(const std::string &text);
     bool teamEdit(Setting what, const std::string &text, uint32_t target);
+    // setting a team up on another device: an invitation waits here until it is answered
+    struct TakInvite {
+        uint32_t from = 0; // who sent it; the own node for a team read from the card; 0: none
+        meshtastic_ChannelSettings settings = meshtastic_ChannelSettings_init_zero;
+    };
+    TakInvite takInvite;
+    uint32_t takInviteId = 0, takInviteTo = 0; // the invitation that was sent last, until it is known what became of it
+    bool inviteResult(uint32_t id, uint32_t from, uint8_t reason); // true: the answer was about the invitation
+    void sendInvite(uint32_t nodeNum);
+    void handleInvite(const meshtastic_MeshPacket &p);
+    void askInvite(void);
+    void joinTeam(const meshtastic_ChannelSettings &settings);
+    void saveTeamFile(void);
+    void loadTeamFile(void);
     // Plugins: apps written in Lua (KeyboardViewPlugins.cpp)
     struct PluginInfo {
         std::string id;    // the file's name without ".lua"

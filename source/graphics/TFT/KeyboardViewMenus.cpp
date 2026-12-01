@@ -959,6 +959,8 @@ void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const mesh
 void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const meshtastic_Routing &routing,
                                           const meshtastic_MeshPacket &p)
 {
+    if (routing.which_variant == meshtastic_Routing_error_reason_tag && inviteResult(id, from, (uint8_t)routing.error_reason))
+        return;
     if (routing.which_variant == meshtastic_Routing_route_reply_tag) {
         handleResponse(from, id, routing.route_reply);
         return;

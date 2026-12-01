@@ -500,7 +500,7 @@ void KeyboardView_320x240::openApp(App which, bool fromList)
     if (which == App::Mecp)
         mecpListFocus = mecpListTop = 0;
     if (which == App::Team)
-        teamFocus = prefs.takMode && !takMembers.empty() ? 3 : 0, teamTop = 0;
+        teamFocus = teamTop = 0;
     if (which == App::Town) {
         townSearch.clear();
         townHits.clear();
