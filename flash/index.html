@@ -76,6 +76,20 @@
   #log .dim { color: #8497b8; } #log .ok { color: #7fe0ae; } #log .err { color: #ffa093; }
   ol.how { padding-left: 20px; margin: 8px 0 0; color: var(--muted); font-size: 15.5px; }
   footer { color: var(--muted); font-size: 14px; padding-top: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 10px 0; }
+  .row .grow { flex: 1; }
+  .row label { color: var(--muted); font-size: 15px; }
+  .row input[type=text], .row input[type=number], .row select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+  #tunetext { width: 100%; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; box-sizing: border-box; }
+  #scale { display: grid; grid-template-columns: auto repeat(12, 1fr); gap: 4px; width: 100%; align-items: center; }
+  #scale .octave { color: var(--muted); font-size: 13px; padding-right: 8px; white-space: nowrap; }
+  #scale .head { color: var(--muted); font-size: 12px; text-align: center; }
+  #scale button { padding: 6px 0; min-width: 0; font-size: 13px; }
+  #scale button.sharp { background: #0b1322; color: #d6e2f5; }
+  #cardlist .row, #tunelist .row { margin: 4px 0; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  #cardlist .name, #tunelist .name { font-weight: 600; }
+  #cardlist .info { color: var(--muted); font-size: 14px; }
+  #cardlist button, #tunelist button { padding: 4px 10px; font-size: 14px; }
   #lines { margin: 10px 0 4px; }
   #lines label { display: block; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 0 0 8px; cursor: pointer; }
   #lines label.on { border-color: var(--blue); }
@@ -155,6 +169,67 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
   card itself. The maps go to <code>/maps/state/</code> and <code>/maps/province/</code>; files already there are
   skipped. <strong>Cable:</strong> the card stays in the M9, which must be running JinxMesh and connected in
   step 1. It moves about 3.5 MB a minute, so it suits a piece or two, not a whole state.</p>
+</section>
+
+<section class="card" aria-labelledby="h-files">
+  <h2 id="h-files">Files for the SD card</h2>
+  <p class="muted">Send any file over the USB cable to the card inside the M9: a plugin, a map, road or town data,
+  a tune. The file is compared on the card afterwards.</p>
+  <div class="row">
+    <input id="file" type="file" aria-label="File to send">
+    <label>goes to <input id="filepath" type="text" size="30" spellcheck="false" aria-label="Path on the card"></label>
+    <span class="grow"></span>
+    <button id="sendfile" class="primary" disabled>Send to the M9</button>
+  </div>
+  <div id="file-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
+  <div class="row">
+    <button id="cardshow" disabled>Show what is on the card</button>
+    <button id="cardup" disabled>Up</button>
+    <span class="muted">Folder <code id="cardpath">/</code></span>
+  </div>
+  <div id="cardlist"></div>
+  <p class="hint">About 3.5 MB a minute, so this is for small files; a transfer that broke off goes on where it
+  stopped. A file ending in <code>.lua</code> goes to <code>/plugins</code>, a map archive to <code>/maps</code>, a tune to
+  <code>/tones</code>; change the path to put it elsewhere. "Save here" brings a file of the card to this computer.</p>
+</section>
+
+<section class="card" aria-labelledby="h-tunes">
+  <h2 id="h-tunes">Tunes for the buzzer</h2>
+  <p class="muted">Make your own alert tune, hear it here and on the M9, and save it to the device.</p>
+  <div class="row">
+    <label>Name <input id="tunename" type="text" size="12" maxlength="20" value="mytune" spellcheck="false"></label>
+    <label>Tempo <input id="tunetempo" type="number" min="25" max="900" value="160" style="width:5em"></label>
+    <label>Note length
+      <select id="tunelength">
+        <option value="1">whole</option><option value="2">half</option><option value="4">quarter</option>
+        <option value="8" selected>eighth</option><option value="16">sixteenth</option><option value="32">thirty-second</option>
+      </select></label>
+    <label><input id="tunedotted" type="checkbox"> dotted</label>
+    <span class="grow"></span>
+    <button id="tunepause">Add a pause</button>
+    <button id="tuneundo">Undo</button>
+    <button id="tuneclear">Clear</button>
+  </div>
+  <div class="row"><div id="scale" role="group" aria-label="Notes of the scale, octaves 4 to 7"></div></div>
+  <div class="row"><textarea id="tunetext" rows="3" spellcheck="false" aria-label="The tune as RTTTL text"></textarea></div>
+  <div class="row">
+    <label>Start from one the M9 comes with
+      <select id="tunebuiltin"><option value="">choose</option></select></label>
+    <span class="grow"></span>
+    <button id="tunerefresh" disabled>Show my tunes on the M9</button>
+  </div>
+  <div id="tunelist"></div>
+  <div class="row">
+    <button id="tuneplay">Play here</button>
+    <button id="tunestop">Stop</button>
+    <button id="tunedevice" disabled>Play on the M9</button>
+    <button id="tunesave" class="primary" disabled>Save to the M9</button>
+    <span id="tunestate" class="muted"></span>
+  </div>
+  <p class="hint">Press a note to hear it and add it: each row is one octave, low at the top. Or edit the text
+  directly; it is RTTTL, the format of old phone ringtones. The buzzer plays one note at a time. Saved tunes go to
+  <code>/tones</code> on the card and turn up in Settings, Sounds, in every list of tones. A tune for "Notification
+  tone" may have 230 characters at most, the others 399.</p>
 </section>
 
 <section class="card" aria-labelledby="h-log">

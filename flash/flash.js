@@ -62,6 +62,9 @@ function refresh() {
   $("to-card").disabled = busy || !count || !("showDirectoryPicker" in window);
   $("to-cable").disabled = busy || !count || !port;
   $("as-links").disabled = !count;
+  // the card and the tunes need the M9 on the cable
+  $("sendfile").disabled = busy || !port || !$("file").files.length;
+  for (const id of ["cardshow", "cardup", "tunedevice", "tunesave", "tunerefresh"]) $(id).disabled = busy || !port;
 }
 
 // ---------------------------------------------------------------- the port
@@ -384,7 +387,7 @@ function asLinks() {
 // The page's side of the file transfer in the firmware (src/jinx/JinxFiles.cpp on the firmware branch, where
 // the protocol is described): frames of 0xA5 0x4A, type, sequence, length, payload, CRC-32 on the console.
 
-const FILES = { BEGIN: 1, DATA: 2, END: 3, STAT: 4, BAUD: 6, EXIT: 7, CRC: 9, ACK: 0x80, ERROR: 0x81, OFFSET: 0x82 };
+const FILES = { BEGIN: 1, DATA: 2, END: 3, STAT: 4, DELETE: 5, BAUD: 6, EXIT: 7, LIST: 8, CRC: 9, TONE: 10, READ: 11, ACK: 0x80, ERROR: 0x81, OFFSET: 0x82 };
 const FILE_CHUNK = 7680; // two of them fit into the receive buffer of the device's console
 const FILE_WINDOW = 2; // Data frames on their way before an answer is in
 const FILE_BAUD = 921600;
@@ -634,6 +637,399 @@ async function toCable() {
   }
 }
 
+// ---------------------------------------------------------------- files and the card
+// Any file to the card, a look at what is on it, and tunes for the buzzer: all over the same file transfer.
+
+// One job on the device's file transfer. Small things go at the console's own speed; a file to send is worth
+// the change to the fast one.
+async function onCard(what, work, fast = false) {
+  if (busy || !port) return undefined;
+  setBusy(true);
+  const line = new Line();
+  let speedy = false;
+  try {
+    await line.start(115200);
+    if (!(await line.hello())) throw new Error("the M9 does not answer the file transfer. It needs JinxMesh, an SD card, and no other program on the port.");
+    if (fast) {
+      await line.ask(FILES.BAUD, le(FILE_BAUD, 4));
+      speedy = true;
+      await sleep(200);
+      await line.speed(FILE_BAUD);
+      await line.ask(FILES.STAT, new TextEncoder().encode("/"));
+    }
+    return await work(line);
+  } catch (e) {
+    log(`${what} did not work: ${e.message}`, "err");
+    return undefined;
+  } finally {
+    await line.ask(FILES.EXIT, undefined, 2000, 2).catch(() => {}); // the device also goes back by itself after 30 s of silence
+    if (speedy) await sleep(300);
+    await line.stop();
+    setBusy(false);
+  }
+}
+
+// where a file belongs on the card, going by its name
+function pathFor(name) {
+  const clean = name.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (/\.lua$/i.test(clean)) return "/plugins/" + clean.toLowerCase();
+  if (/\.rtttl$/i.test(clean)) return "/tones/" + clean;
+  if (/\.pmtiles$/i.test(clean)) return `/maps/${clean.replace(/\.pmtiles$/i, "")}/${clean}`;
+  if (/\.jmv$/i.test(clean)) return "/maps/state/" + clean;
+  if (/^roads.*\.bin$/i.test(clean)) return "/geo/roads.bin";
+  if (/^towns.*\.bin$/i.test(clean)) return "/geo/towns.bin";
+  return "/" + clean;
+}
+
+async function sendPicked() {
+  const file = $("file").files[0];
+  const path = $("filepath").value.trim();
+  if (!file || !/^\/[^\\]*[^/\\]$/.test(path)) return log("Give the file a place on the card: a path that starts with / and ends with a name.", "err");
+  if (file.size > 2e6 && !confirm(`The cable moves about 3.5 MB a minute, so ${size(file.size)} takes about ${duration(file.size / 58000)}.\nKeep this tab open and the M9 plugged in.\n\nStart?`)) return undefined;
+  const sent = await onCard(`Sending ${file.name}`, async (line) => {
+    await sendFile(line, file, path, (done, rate) =>
+      progress("file-progress", done, file.size, `${size(done)} of ${size(file.size)}, about ${duration((file.size - done) / Math.max(rate, 1))} left`));
+    progress("file-progress", 1, 1, "Done");
+    return true;
+  }, file.size > 100000);
+  if (sent) log(`${file.name} is on the card as ${path} and was compared.`, "ok");
+  else log("Send it again to go on where it stopped.", "err");
+  return sent;
+}
+
+async function listFolder(line, path) {
+  const answer = await line.ask(FILES.LIST, new TextEncoder().encode(path), 20000, 2);
+  const entries = [];
+  for (const row of new TextDecoder().decode(answer.payload).split("\n")) {
+    if (row.startsWith("d ")) entries.push({ name: row.slice(2), folder: true });
+    else if (row.startsWith("f ")) {
+      const space = row.indexOf(" ", 2);
+      entries.push({ name: row.slice(space + 1), size: parseInt(row.slice(2, space), 10) });
+    } else if (row === "...") entries.push({ more: true });
+  }
+  return entries;
+}
+
+// A file of the card, read block by block; for the small ones: a tune, a log.
+async function readFile(line, path, limit = 8 << 20) {
+  const parts = [];
+  let length = 0;
+  for (;;) {
+    const answer = await line.ask(FILES.READ, joined(le(length, 8), new TextEncoder().encode(path)), 10000, 3);
+    if (!answer.payload.length) return joined(...parts);
+    parts.push(answer.payload);
+    length += answer.payload.length;
+    if (length > limit) throw new Error("that file is too large to bring here over the cable");
+  }
+}
+
+function saveHere(name, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function action(text, onClick) {
+  const node = el("button", "", text);
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+let cardPath = "/";
+
+function showCard(path, entries) {
+  cardPath = path;
+  $("cardpath").textContent = path;
+  const list = $("cardlist");
+  list.replaceChildren();
+  const sorted = entries.filter((e) => !e.more).sort((a, b) => (b.folder ? 1 : 0) - (a.folder ? 1 : 0) || a.name.localeCompare(b.name));
+  for (const entry of sorted) {
+    const name = entry.name.replace(/^.*\//, "");
+    const full = (path === "/" ? "" : path) + "/" + name;
+    const row = el("div", "row");
+    row.append(el("span", "name", entry.folder ? name + "/" : name), el("span", "info", entry.folder ? "folder" : size(entry.size)), el("span", "grow"));
+    if (entry.folder) {
+      row.append(action("Open", () => openCard(full)));
+    } else {
+      row.append(
+        action("Save here", () => onCard(`Reading ${name}`, async (line) => saveHere(name, await readFile(line, full)))),
+        action("Delete", async () => {
+          if (!confirm(`Delete ${full} from the card?`)) return;
+          await onCard(`Deleting ${name}`, async (line) => {
+            await line.ask(FILES.DELETE, new TextEncoder().encode(full), 20000, 2);
+            showCard(path, await listFolder(line, path));
+          });
+        }),
+      );
+    }
+    list.append(row);
+  }
+  if (!sorted.length) list.append(el("span", "muted", "Nothing in this folder."));
+  if (entries.some((e) => e.more)) list.append(el("span", "muted", "There is more than fits one answer."));
+}
+
+function openCard(path) {
+  return onCard("Looking at the card", async (line) => showCard(path, await listFolder(line, path)));
+}
+
+// ---------------------------------------------------------------- tunes
+
+const TUNE_NOTES = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"];
+
+// "name:d=4,o=5,b=120:8c6,p,2a#." as { name, notes: [{ hz (0: pause), ms }] }; throws with what is wrong
+function parseTune(text) {
+  const parts = text.replace(/\s+/g, "").split(":");
+  if (parts.length !== 3) throw new Error("a tune has three parts: name, settings, notes, with a colon between");
+  let length = 4, octave = 6, tempo = 63;
+  for (const setting of parts[1].toLowerCase().split(",").filter(Boolean)) {
+    const [name, value] = setting.split("=");
+    const number = parseInt(value, 10);
+    if (!(number > 0)) throw new Error(`setting ${setting} has no number`);
+    if (name === "d") length = number;
+    else if (name === "o") octave = number;
+    else if (name === "b") tempo = number;
+    else throw new Error(`unknown setting ${setting}`);
+  }
+  const whole = (60000 / tempo) * 4;
+  const notes = [];
+  for (const token of parts[2].toLowerCase().split(",").filter(Boolean)) {
+    const m = /^(\d*)([a-hp])(#?)(\.?)(\d?)(\.?)$/.exec(token);
+    if (!m) throw new Error(`"${token}" is no note`);
+    let ms = whole / (m[1] ? parseInt(m[1], 10) : length);
+    if (m[4] || m[6]) ms *= 1.5;
+    let hz = 0;
+    if (m[2] !== "p") {
+      const index = TUNE_NOTES.indexOf((m[2] === "h" ? "b" : m[2]) + m[3]);
+      if (index < 0) throw new Error(`"${token}" is no note`);
+      hz = 440 * 2 ** ((index - 9) / 12 + ((m[5] ? parseInt(m[5], 10) : octave) - 4)); // a4 is 440 Hz
+    }
+    notes.push({ hz, ms });
+  }
+  if (!notes.length) throw new Error("no notes yet");
+  return { name: parts[0], notes };
+}
+
+// One audio context for the page: a browser allows only a few of them.
+let tuneAudio = null;
+let tuneVoice = null; // the oscillator that plays now
+
+function stopTune() {
+  try {
+    tuneVoice?.stop();
+  } catch {
+    // has ended already
+  }
+  tuneVoice?.disconnect();
+  tuneVoice = null;
+}
+
+// Plays a tune here; minMs makes every note at least that long, for hearing one short note
+function playTuneHere(text, minMs = 0) {
+  const { notes } = parseTune(text);
+  stopTune();
+  tuneAudio ??= new AudioContext();
+  const audio = tuneAudio;
+  if (audio.state === "suspended") audio.resume();
+  const gain = audio.createGain();
+  gain.gain.value = 0;
+  gain.connect(audio.destination);
+  const oscillator = audio.createOscillator();
+  oscillator.type = "square"; // what a buzzer driven by a pin gives
+  oscillator.connect(gain);
+  let at = audio.currentTime + 0.03;
+  for (const note of notes) {
+    const seconds = Math.max(note.ms, minMs) / 1000;
+    if (note.hz) {
+      oscillator.frequency.setValueAtTime(note.hz, at);
+      gain.gain.setValueAtTime(0.15, at);
+      gain.gain.setValueAtTime(0, at + seconds * 0.9); // a short gap, so that equal notes in a row stay apart
+    }
+    at += seconds;
+  }
+  oscillator.start();
+  oscillator.stop(at + 0.02);
+  oscillator.onended = () => {
+    gain.disconnect();
+    if (tuneVoice === oscillator) tuneVoice = null;
+  };
+  tuneVoice = oscillator;
+}
+
+function tuneHeader() {
+  const name = $("tunename").value.replace(/[^A-Za-z0-9_-]/g, "") || "tune";
+  const tempo = Math.min(Math.max(parseInt($("tunetempo").value, 10) || 160, 25), 900);
+  return `${name}:d=${$("tunelength").value},o=5,b=${tempo}:`;
+}
+
+function tuneNotes() {
+  const text = $("tunetext").value.replace(/\s+/g, "");
+  const colon = text.lastIndexOf(":");
+  return colon < 0 ? text : text.slice(colon + 1);
+}
+
+function tuneChanged() {
+  const text = $("tunetext").value.replace(/\s+/g, "");
+  let state = "";
+  try {
+    const { notes } = parseTune(text);
+    state = `${notes.length} notes · ${(notes.reduce((sum, n) => sum + n.ms, 0) / 1000).toFixed(1)} s · ${text.length} characters`;
+    if (text.length > 399) state += " · too long, 399 at most";
+    else if (text.length > 230) state += ' · too long for "Notification tone" (230), fine for the others';
+  } catch (e) {
+    state = e.message;
+  }
+  $("tunestate").textContent = state;
+}
+
+function setTune(notes) {
+  $("tunetext").value = tuneHeader() + notes;
+  tuneChanged();
+}
+
+// every note is written out with its length and octave, so that the text reads the same whatever its settings say
+function addNote(note, octave) {
+  const token = `${$("tunelength").value}${note}${$("tunedotted").checked ? "." : ""}${note === "p" ? "" : octave}`;
+  const notes = tuneNotes();
+  setTune(notes ? `${notes},${token}` : token);
+  try {
+    playTuneHere(`n:d=4,o=5,b=${parseInt($("tunetempo").value, 10) || 160}:${token}`, 180); // long enough to hear
+  } catch {
+    // no sound, the note is still added
+  }
+}
+
+function loadTune(text) {
+  const clean = text.replace(/\s+/g, "");
+  const parts = clean.split(":");
+  if (parts.length === 3) {
+    $("tunename").value = parts[0].replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20) || "tune";
+    const tempo = /b=(\d+)/i.exec(parts[1]);
+    if (tempo) $("tunetempo").value = tempo[1];
+  }
+  $("tunetext").value = clean; // as it is: its own settings stay
+  tuneChanged();
+}
+
+function showTunes(entries) {
+  const list = $("tunelist");
+  list.replaceChildren();
+  const tunes = entries.filter((e) => !e.folder && !e.more && /\.rtttl$/i.test(e.name)).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of tunes) {
+    const name = entry.name.replace(/^.*\//, "");
+    const path = `/tones/${name}`;
+    const row = el("div", "row");
+    row.append(
+      el("span", "name", name.replace(/\.rtttl$/i, "")),
+      el("span", "grow"),
+      action("Load", () => onCard("Reading the tune", async (line) => loadTune(new TextDecoder().decode(await readFile(line, path))))),
+      action("Delete", async () => {
+        if (!confirm(`Delete the tune ${name} from the M9?`)) return;
+        await onCard("Deleting the tune", async (line) => {
+          await line.ask(FILES.DELETE, new TextEncoder().encode(path), 20000, 2);
+          showTunes(await listFolder(line, "/tones"));
+        });
+      }),
+    );
+    list.append(row);
+  }
+  if (!tunes.length) list.append(el("span", "muted", "No tunes of your own on the M9 yet."));
+}
+
+// the tune as it stands, checked; undefined, with the reason said, when it cannot go to the device
+function tuneToSend() {
+  const text = $("tunetext").value.replace(/\s+/g, "");
+  try {
+    parseTune(text);
+    if (text.length > 399) throw new Error("the tune is too long, 399 characters at most");
+    return text;
+  } catch (e) {
+    $("tunestate").textContent = e.message;
+    return undefined;
+  }
+}
+
+function startTunes() {
+  const scale = $("scale");
+  scale.append(el("span", "octave", ""));
+  for (const note of TUNE_NOTES) scale.append(el("span", "head", note.toUpperCase()));
+  for (let octave = 4; octave <= 7; octave++) {
+    scale.append(el("span", "octave", `Octave ${octave}`));
+    for (const note of TUNE_NOTES) {
+      const key = action(`${note.toUpperCase()}${octave}`, () => addNote(note, octave));
+      if (note.endsWith("#")) key.className = "sharp";
+      scale.append(key);
+    }
+  }
+  $("tunepause").addEventListener("click", () => addNote("p", 0));
+  $("tuneundo").addEventListener("click", () => setTune(tuneNotes().split(",").slice(0, -1).join(",")));
+  $("tuneclear").addEventListener("click", () => setTune(""));
+  $("tunelength").addEventListener("change", () => setTune(tuneNotes()));
+  // the name and the tempo are part of the text: changing them rewrites its first two parts
+  $("tunename").addEventListener("input", () => setTune(tuneNotes()));
+  $("tunetempo").addEventListener("input", () => setTune(tuneNotes()));
+  $("tunetext").addEventListener("input", tuneChanged);
+  $("tuneplay").addEventListener("click", () => {
+    try {
+      playTuneHere($("tunetext").value);
+    } catch (e) {
+      $("tunestate").textContent = e.message;
+    }
+  });
+  $("tunestop").addEventListener("click", stopTune);
+  $("tunedevice").addEventListener("click", async () => {
+    const text = tuneToSend();
+    if (!text) return;
+    const answer = await onCard("Playing on the M9", (line) => line.ask(FILES.TONE, new TextEncoder().encode(text), 3000, 2));
+    if (answer) $("tunestate").textContent = answer.payload[0] ? "The M9 plays it." : "No sound: sound is switched off on the M9 (Settings, Sounds).";
+  });
+  $("tunesave").addEventListener("click", async () => {
+    const text = tuneToSend();
+    if (!text) return;
+    const name = text.slice(0, text.indexOf(":")).replace(/[^A-Za-z0-9_-]/g, "") || "tune";
+    const path = `/tones/${name}.rtttl`;
+    const saved = await onCard("Saving the tune", async (line) => {
+      const data = new TextEncoder().encode(text);
+      await line.ask(FILES.BEGIN, joined(le(data.length, 8), Uint8Array.of(0), new TextEncoder().encode(path)), 10000);
+      await line.ask(FILES.DATA, joined(le(0, 8), data), 5000);
+      await line.ask(FILES.END, undefined, 20000);
+      showTunes(await listFolder(line, "/tones").catch(() => []));
+      return true;
+    });
+    if (saved) {
+      log(`Saved ${path} on the M9.`, "ok");
+      $("tunestate").textContent = `Saved as ${path}. Pick it on the M9 in Settings, Sounds.`;
+    }
+  });
+  $("tunerefresh").addEventListener("click", () => onCard("Reading the tunes", async (line) => showTunes(await listFolder(line, "/tones").catch(() => []))));
+  $("tunebuiltin").addEventListener("change", () => {
+    if ($("tunebuiltin").value) loadTune($("tunebuiltin").value);
+    $("tunebuiltin").selectedIndex = 0;
+  });
+  fetch("ringtones.json")
+    .then((r) => r.json())
+    .then((tones) => {
+      for (const tone of tones) {
+        const option = el("option", "", tone.name);
+        option.value = tone.rtttl;
+        $("tunebuiltin").append(option);
+      }
+    })
+    .catch(() => {});
+  setTune("8c6,8e6,8g6,4c7");
+}
+
 // ---------------------------------------------------------------- start
 
 async function start() {
@@ -649,6 +1045,15 @@ async function start() {
   $("to-cable").addEventListener("click", toCable);
   $("as-links").addEventListener("click", asLinks);
   $("filter").addEventListener("input", renderMaps);
+  $("file").addEventListener("change", () => {
+    const file = $("file").files[0];
+    if (file) $("filepath").value = pathFor(file.name);
+    refresh();
+  });
+  $("sendfile").addEventListener("click", sendPicked);
+  $("cardshow").addEventListener("click", () => openCard(cardPath));
+  $("cardup").addEventListener("click", () => openCard(cardPath.replace(/\/[^/]*$/, "") || "/"));
+  startTunes();
   navigator.serial?.addEventListener("disconnect", (e) => {
     if (e.target === port && !busy) (port = null), log("The M9 was unplugged."), refresh();
   });
