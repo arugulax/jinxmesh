@@ -21,6 +21,10 @@
 #include <RadioLib.h>
 #include <SPI.h>
 
+#if defined(HW_SPI1_DEVICE)
+extern SPIClass SPI1; // main.cpp
+#endif
+
 namespace
 {
 
@@ -42,7 +46,12 @@ extern "C" bool jinx_radio_start(const jinx_radio_config_t *config)
     if (!config)
         return false;
     if (!lora) {
+        // the bus the firmware has set up for the radio (main.cpp): the second one on the M9
+#if defined(HW_SPI1_DEVICE)
+        hal = new LockingArduinoHal(SPI1, SPISettings(4000000, MSBFIRST, SPI_MODE0));
+#else
         hal = new LockingArduinoHal(SPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
+#endif
         module = new Module(hal, LR1110_SPI_NSS_PIN, LR1110_IRQ_PIN, LR1110_NRESET_PIN, LR1110_BUSY_PIN);
         lora = new LR1110(module);
     }
