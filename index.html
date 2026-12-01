@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JinxMesh: a keyboard interface for Meshtastic on the ThinkNode M9</title>
+<title>JinxMesh: a keyboard interface for Meshtastic, MeshCore and Reticulum on the ThinkNode M9</title>
 <meta name="description" content="JinxMesh is free firmware for the Elecrow ThinkNode M9 that replaces Meshtastic's touch interface with one built for the M9's keyboard and d-pad, and adds offline maps, navigation and field apps.">
 <meta name="keywords" content="JinxMesh, Meshtastic, ThinkNode M9, Elecrow ThinkNode M9, Meshtastic firmware, keyboard interface, LoRa mesh, offline maps, ESP32-S3, device-ui">
 <meta name="author" content="JinxMesh">
@@ -15,7 +15,7 @@
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JinxMesh">
-<meta property="og:title" content="JinxMesh: Meshtastic for the ThinkNode M9, driven by its keys">
+<meta property="og:title" content="JinxMesh: Meshtastic, MeshCore and Reticulum for the ThinkNode M9, driven by its keys">
 <meta property="og:description" content="Free firmware that replaces the touch interface on the Elecrow ThinkNode M9 with one made for its keyboard. Offline maps, navigation, field apps.">
 <meta property="og:url" content="https://jinxmesh.com/">
 <meta property="og:image" content="https://jinxmesh.com/site/og.png">
@@ -23,7 +23,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="The JinxMesh logo next to the Home screen of a ThinkNode M9 running JinxMesh, with colored tiles being arranged">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="JinxMesh: Meshtastic for the ThinkNode M9, driven by its keys">
+<meta name="twitter:title" content="JinxMesh: Meshtastic, MeshCore and Reticulum for the ThinkNode M9, driven by its keys">
 <meta name="twitter:description" content="Free firmware that replaces the touch interface on the Elecrow ThinkNode M9 with one made for its keyboard.">
 <meta name="twitter:image" content="https://jinxmesh.com/site/og.png">
 
@@ -141,7 +141,7 @@
 
 <div class="hero">
   <div>
-    <h1>Meshtastic for the ThinkNode M9, driven by its keys</h1>
+    <h1>Meshtastic, MeshCore and Reticulum for the ThinkNode M9, driven by its keys</h1>
     <p class="lead">JinxMesh is free firmware for the Elecrow ThinkNode M9. It replaces the
     touch interface with one made for the M9's keyboard and d-pad, and adds offline maps,
     navigation and a set of apps for the field.</p>
@@ -231,10 +231,11 @@
 </section>
 
 <section id="builds">
-  <h2>Two networks, one interface</h2>
-  <p>JinxMesh comes as two firmware builds, one for Meshtastic and one for Reticulum, with the same screens,
-  maps, and apps. An M9 runs one of them;
-  the <a href="flash/">web flasher</a> offers both, and the start screen says which one a device has.</p>
+  <h2>Three networks, one interface</h2>
+  <p>JinxMesh comes as firmware builds for Meshtastic, MeshCore and Reticulum, with the same screens,
+  maps, and apps. An M9 runs one of them, and the start screen says which one a device has.
+  The <a href="flash/">web flasher</a> offers the Meshtastic and Reticulum builds; the MeshCore build is
+  not there yet.</p>
   <div class="two" style="margin-top:22px">
     <div class="card"><h3>JinxMesh-Meshtastic</h3><p>On the Meshtastic mesh: channels, direct messages and
     positions shared with every other Meshtastic device, and the Meshtastic phone app over Bluetooth.
@@ -244,6 +245,10 @@
     NomadNet users over LoRa or a Reticulum server on Wi-Fi. Messages held by a propagation node while you
     are away, positions on the map, attachments saved to the card. No channels, and no contact with
     Meshtastic devices.</p></div>
+    <div class="card"><h3>JinxMesh-MeshCore <small>(experimental)</small></h3><p>On a
+    <a href="https://github.com/meshcore-dev/MeshCore">MeshCore</a> mesh: contacts, direct messages with
+    delivery, and the public, hashtag and private channels shared with other MeshCore devices and apps.
+    TAK mode works between JinxMesh-MeshCore devices. In development and not yet offered for download.</p></div>
   </div>
 </section>
 
