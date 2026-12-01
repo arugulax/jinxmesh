@@ -56,6 +56,7 @@ typedef struct {
     uint32_t sync_s;      // seconds between collections from a node set by hand, 0: only when asked
     uint32_t held, collected;
     char sync_result[48]; // how the last collection went
+    uint8_t share_position; // the own position goes with every message
 } jinxmesh_rns_status_t;
 
 int jinxmesh_rns_status(jinxmesh_rns_status_t *out) __attribute__((weak));
@@ -203,6 +204,7 @@ void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::RnsAddPeer, "Add a contact by address", ""});
         snprintf(buf, sizeof(buf), "%s · %u heard", linkText(s).c_str(), (unsigned)s.peers);
         rows.push_back({Setting::RnsStatus, "Status", buf});
+        rows.push_back({Setting::RnsSharePosition, "Send my position with messages", s.share_position ? "On" : "Off"});
         rows.push_back({Setting::RnsCollect, "Collect held messages now", s.sync_result});
         rows.push_back({Setting::RnsNode, "Propagation node",
                         s.pnode[0] ? grouped(s.pnode, 0, 8) + (s.pnode_mode == 1 ? " (nearest)" : "")
@@ -279,6 +281,14 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
     case Setting::RnsAddPeer:
         openEditor(Setting::RnsAddPeer, "LXMF address of the contact", "", 34, "32 letters and digits",
                    "As the other side shows it; spaces do not matter");
+        return true;
+    case Setting::RnsSharePosition:
+        if (have && jinxmesh_rns_set)
+            toast(jinxmesh_rns_set("share_position", s.share_position ? "0" : "1") == 1
+                      ? (s.share_position ? "Your position stays here" : "Whoever you write to sees where you are")
+                      : "Not saved",
+                  3000);
+        dirty = true;
         return true;
     case Setting::RnsCollect:
         toast(jinxmesh_rns_collect && jinxmesh_rns_collect() == 1 ? "Asking the propagation node" : "Reticulum is not running");
