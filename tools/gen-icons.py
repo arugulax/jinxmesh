@@ -63,7 +63,9 @@ for size in SIZES:
          "--format", "lvgl", "--no-compress", "--lv-include", "lvgl.h", "--lv-font-name", f"kbview_icons_{size}",
          "-r", ",".join(hex(c) for c in codes), "-o", str(out)],
         check=True)
-    source.write_text(notice + "#if HAS_TFT && defined(USE_KEYBOARD_VIEW)\n\n" + out.read_text() + "\n#endif\n")
+    # the converter notes its command line, which names folders of the machine it ran on
+    body = "".join(line for line in out.read_text().splitlines(keepends=True) if not line.startswith(" * Opts:"))
+    source.write_text(notice + "#if HAS_TFT && defined(USE_KEYBOARD_VIEW)\n\n" + body + "\n#endif\n")
     out.unlink()
 
 lines = [notice, "#pragma once\n", '#include "lvgl.h"\n', "#ifdef __cplusplus", 'extern "C" {', "#endif"]
