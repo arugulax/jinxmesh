@@ -289,8 +289,8 @@ Where things are kept, below `~/.cache/m9-tiles` (`M9_TILES` names another place
 - Pieces need device-ui `6797d75` or later to join cleanly.
 - The `.json` files stay off the card.
 
-Ways to copy: take the card out; the device's upload page over Wi-Fi (about 300 kB a second);
-the cable (about 3.5 MB a minute). `REFERENCE.md` has the details.
+Ways to copy (the card is built in): the device's upload page over Wi-Fi (about 300 kB a second),
+or the cable (about 3.5 MB a minute). `REFERENCE.md` has the details.
 
 ## 10. The file format
 

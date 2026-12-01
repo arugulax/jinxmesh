@@ -7,8 +7,7 @@ runs. Plugins are listed on the Apps tab, below the apps of the firmware. This i
 ## Where plugins come from
 
 - **The card:** every file `/plugins/<id>.lua` on the SD card is a plugin. `<id>` is up to 24 letters, digits,
-  `-` or `_`. Copy files there with the upload page (Settings, Wi-Fi and files), over the USB cable, or in a
-  card reader. The list is read again each time the Apps tab is opened.
+  `-` or `_`. Copy files there with the upload page (Settings, Wi-Fi and files) or over the USB cable. The list is read again each time the Apps tab is opened.
 - **The firmware:** some plugins come with it (the folder `plugins/` of the interface's source), so they are
   there without a card. A file of the same name on the card stands in for the built-in one.
 
