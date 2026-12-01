@@ -388,12 +388,17 @@ configuration held by the firmware.
 | Key | Value |
 |---|---|
 | `keyLight` | Keyboard light: 0 off, 1 on, 2 automatic |
+| `keyLightSecs` | Seconds the keys stay lit after a key press in the automatic mode (default 10) |
 | `keyFlash` | 1: flash the keys for a message |
 | `soundMode` | The radio's buzzer mode to return to when sound is switched back on |
 | `wake` | 1: wake the screen for a message |
 | `lockOnSleep` | 1: lock when the screen sleeps |
 | `screenSound` | 1: a sound when the screen goes on or off |
 | `light` | 1: the light look |
+| `lookMode` | 1: the look follows the time of day, light from `dayStart` to `nightStart` |
+| `dayStart`, `nightStart` | Minutes after midnight (defaults 420 and 1140) |
+| `backdropDark`, `backdropLight` | The backdrop of each look: 0 none, 1 teal to violet, 2 ocean, 3 forest, 4 ember, 5 rose, 6 slate |
+| `largeText` | 1: all text a tenth larger |
 | `longNames` | 1: chats name senders by long name |
 | `borderWarn` | 1: warn near a country's border |
 | `breadcrumbs` | 1: record and show the own trail |
@@ -411,7 +416,7 @@ configuration held by the firmware.
 | `tilecolors` | Per Home tile kind, a color index, comma separated |
 | `nodecolor` | One line per colored node: `!` and eight hex digits, `:`, a color index. Up to 64 |
 | `owned` | One line per node marked "One of my nodes": `!` and eight hex digits. Up to 32 |
-| `home` | Twelve tile names in the order of the places, left to right and top to bottom |
+| `home` | Twelve tile names in the order of the places, left to right and top to bottom |; `ch0` to `ch7` are the tiles of the channels
 | `pin` | One line per pinned chat, in order (up to 16): `#` and a channel's name, `=` and the slot digit of a channel without a name, or `!` and a node id in hex |
 | `wp` | One line per waypoint (up to 32): `id,from,latitude,longitude,expire,name`, coordinates in 1e-7 degrees |
 | `nearby` | `list` or `vectors`: the view Nearby opens with |

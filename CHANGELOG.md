@@ -18,6 +18,11 @@ A new look, in both builds (not yet in a released image):
   list (MECP) has a menu on OK held: open in its chat, delete this message, delete all emergency
   messages. A deletion is a record of its own in the stored messages; firmware older than this shows
   such a record as an empty message.
+- Settings, Display: how long the keys stay lit after a key press (5 s to 10 min); "Larger text", all
+  text a tenth larger; the backdrop of the dark and of the light look, each from a few or none; a look
+  that follows the time of day, light from one time and dark from another.
+- The charge of the battery is shown while the device charges, with a bolt next to it, where it said
+  "PWR". The figure comes from the battery's voltage and runs ahead of the real charge while charging.
 
 JinxMesh now comes as two builds from one source: **JinxMesh-Meshtastic** (what it has been) and
 **JinxMesh-Reticulum** (new, experimental). The start screen and About say which one a device runs.
