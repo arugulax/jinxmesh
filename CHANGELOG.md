@@ -6,6 +6,15 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+Team: TAK on the mesh (new, JinxMesh-Meshtastic). The Team app has a switch, **TAK mode**. With it on, the
+device reports its position as a TAK team member (its long name as the callsign, a team color and a role
+of your choice) in place of the ordinary position report, so that ATAK and the Meshtastic apps show it; and
+it reads the TAK packets of others: team members with callsign, color, role, battery and position in a
+roster and on the map (which gets a Team view), alarms with a sound, and chat messages as messages of
+the channel. Packets from phones are compressed with the dictionary of Meshtastic's TAKPacket-SDK 0.11.0;
+a newer dictionary in the apps needs a newer firmware. Not read yet: markers, drawings, routes, aircraft
+tracks and messages sent in fragments. Not sent yet: alarms and chat.
+
 Plugins (new, interface version 1, in both builds): apps written in Lua, one text file each. They are
 listed on the Apps tab below the firmware's apps and come from `/plugins/` on the card or with the
 firmware. A plugin draws its screen, takes keys, reads the node list and keeps a little data; it cannot
