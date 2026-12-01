@@ -165,19 +165,26 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
             }
         }
         break;
-    case Tile::Battery:
+    case Tile::Battery: {
+        // the charge, also while it charges; "Power" only when no battery is known
         view.value = "--";
+        uint8_t percent = 0;
+        bool charging = false;
+        const bool known = ownBattery(percent, charging);
+        if (known) {
+            snprintf(buf, sizeof(buf), "%u%%", (unsigned)percent);
+            view.value = buf;
+        } else if (own && own->hasDeviceMetrics) {
+            view.value = "Power";
+        }
         if (own && own->hasDeviceMetrics) {
-            if (own->deviceMetrics.battery_level > 100) {
-                view.value = "Power";
-            } else {
-                snprintf(buf, sizeof(buf), "%u%%", (unsigned)own->deviceMetrics.battery_level);
-                view.value = buf;
-            }
-            snprintf(buf, sizeof(buf), "%.2f V", own->deviceMetrics.voltage);
+            snprintf(buf, sizeof(buf), known && charging ? "Charging · %.2f V" : "%.2f V", own->deviceMetrics.voltage);
             view.sub = buf;
+        } else if (known && charging) {
+            view.sub = "Charging";
         }
         break;
+    }
     case Tile::Nodes: {
         size_t total = 0, online = 0;
         for (const auto &[id, node] : nodeStore.records()) {

@@ -40,7 +40,8 @@ std::string sealedPassword, sealedFrom;
 constexpr size_t c_prefsMax = 8192;        // bytes read of the file
 constexpr uint32_t c_pulseInterval = 120;  // ms between two changes of the light while it flashes
 constexpr uint8_t c_pulseChanges = 8;      // four flashes
-constexpr uint32_t c_lightTime = 10000;    // ms the light stays on after a key in the automatic mode
+// how long the keys can stay lit after a key, in seconds
+const uint16_t c_lightTimes[] = {5, 10, 15, 30, 60, 120, 300, 600};
 constexpr size_t c_maxReactions = 200;     // kept per conversation
 constexpr uint32_t c_defaultBrightness = 153;
 
@@ -48,6 +49,24 @@ constexpr uint32_t c_defaultBrightness = 153;
 enum ControlRow : uint32_t { RowLight, RowAlert, RowBrightness, RowTimeout, RowGps, RowBluetooth, RowWifi, RowLock, RowScreenOff };
 
 const char *const c_lightNames[] = {"Off", "On", "Auto"};
+
+// "10 s", "2 min"
+std::string lightTimeName(uint16_t seconds)
+{
+    return seconds < 60 ? std::to_string(seconds) + " s" : std::to_string(seconds / 60) + " min";
+}
+
+// a time of the day from its minutes after midnight: "07:00" or "7:00 AM"
+std::string dayTimeName(uint16_t minute, bool twelve)
+{
+    char buf[16];
+    const unsigned hour = minute / 60 % 24, rest = minute % 60;
+    if (twelve)
+        snprintf(buf, sizeof(buf), "%u:%02u %s", hour % 12 ? hour % 12 : 12, rest, hour < 12 ? "AM" : "PM");
+    else
+        snprintf(buf, sizeof(buf), "%02u:%02u", hour, rest);
+    return buf;
+}
 const char *const c_alertNames[] = {"Sound", "Flash", "Sound + flash", "Silent"};
 
 struct ReactionChoice {
@@ -234,6 +253,20 @@ void KeyboardView_320x240::loadPrefs(void)
         const int number = atoi(value.c_str());
         if (key == "keyLight")
             prefs.keyLight = (uint8_t)std::min(std::max(number, 0), 2);
+        else if (key == "keyLightSecs")
+            prefs.keyLightSecs = (uint16_t)std::clamp(number, 2, 3600);
+        else if (key == "lookMode")
+            prefs.lookMode = number == 1 ? 1 : 0;
+        else if (key == "dayStart")
+            prefs.dayStart = (uint16_t)std::clamp(number, 0, 24 * 60 - 1);
+        else if (key == "nightStart")
+            prefs.nightStart = (uint16_t)std::clamp(number, 0, 24 * 60 - 1);
+        else if (key == "backdropDark")
+            prefs.backdropDark = (uint8_t)std::clamp(number, 0, (int)c_backdropCount - 1);
+        else if (key == "backdropLight")
+            prefs.backdropLight = (uint8_t)std::clamp(number, 0, (int)c_backdropCount - 1);
+        else if (key == "largeText")
+            prefs.largeText = number != 0;
         else if (key == "soundMode")
             prefs.soundMode = (uint8_t)std::clamp(number, 0, (int)meshtastic_Config_DeviceConfig_BuzzerMode_DIRECT_MSG_ONLY);
         else if (key == "keyFlash")
@@ -379,6 +412,9 @@ void KeyboardView_320x240::loadPrefs(void)
         }
     }
     resolveMapView();
+    c_backdropDark = prefs.backdropDark;
+    c_backdropLight = prefs.backdropLight;
+    setLargeText(prefs.largeText);
     setTheme(prefs.light);
     if (!passwordLost)
         rememberNetwork(); // a file from before there was a list
@@ -401,6 +437,12 @@ void KeyboardView_320x240::savePrefs(void)
              (unsigned)prefs.declinationAuto, (unsigned)prefs.light);
     out += buf;
     snprintf(buf, sizeof(buf), "longNames=%u\nborderWarn=%u\n", (unsigned)prefs.longNames, (unsigned)prefs.borderWarn);
+    out += buf;
+    snprintf(buf, sizeof(buf), "keyLightSecs=%u\nlookMode=%u\ndayStart=%u\nnightStart=%u\n", (unsigned)prefs.keyLightSecs,
+             (unsigned)prefs.lookMode, (unsigned)prefs.dayStart, (unsigned)prefs.nightStart);
+    out += buf;
+    snprintf(buf, sizeof(buf), "backdropDark=%u\nbackdropLight=%u\nlargeText=%u\n", (unsigned)prefs.backdropDark,
+             (unsigned)prefs.backdropLight, (unsigned)prefs.largeText);
     out += buf;
     out += "toneDirect=" + prefs.toneDirect + "\ntoneEmergency=" + prefs.toneEmergency + "\ntoneTimer=" + prefs.toneTimer + "\n";
     for (uint8_t i = 0; i < c_max_channels; i++) {
@@ -493,6 +535,26 @@ void KeyboardView_320x240::savePrefs(void)
 
 // -------- keyboard light and alerts --------
 
+// of the firmware (src/jinx/JinxPower.cpp); a firmware without it leaves the view with what the mesh is told
+extern "C" int jinxmesh_battery(uint8_t *percent, uint8_t *charging) __attribute__((weak));
+
+bool KeyboardView_320x240::ownBattery(uint8_t &percent, bool &charging) const
+{
+    uint8_t level = 0, onPower = 0;
+    if (jinxmesh_battery && jinxmesh_battery(&level, &onPower)) {
+        percent = level;
+        charging = onPower != 0;
+        return true;
+    }
+    // what the device reports about itself: above 100 it is on external power and the charge is not said
+    const NodeRecord *own = nodeStore.find(ownNode);
+    if (!own || !own->hasDeviceMetrics || own->deviceMetrics.battery_level > 100)
+        return false;
+    percent = (uint8_t)own->deviceMetrics.battery_level;
+    charging = false;
+    return true;
+}
+
 /**
  * Keeps the keyboard light in step with its mode; a message alert flashes it whatever the mode.
  */
@@ -514,10 +576,45 @@ void KeyboardView_320x240::lightTask(void)
         if (prefs.keyLight == 1)
             on = true;
         else if (prefs.keyLight == 2)
-            on = lv_display_get_inactive_time(NULL) < c_lightTime;
+            on = lv_display_get_inactive_time(NULL) < (uint32_t)prefs.keyLightSecs * 1000;
     }
     if (on != KeyboardLight::isOn())
         KeyboardLight::set(on);
+}
+
+/**
+ * The look for the time of day: light from the start of the day to the start of the night. Without a clock
+ * the look stays as it is.
+ */
+void KeyboardView_320x240::lookTask(void)
+{
+    if (prefs.lookMode != 1 || !validTime(now()) || prefs.dayStart == prefs.nightStart)
+        return;
+    time_t t = now();
+    struct tm tm;
+    localtime_r(&t, &tm);
+    const uint16_t minute = (uint16_t)(tm.tm_hour * 60 + tm.tm_min);
+    const bool day = prefs.dayStart < prefs.nightStart ? minute >= prefs.dayStart && minute < prefs.nightStart
+                                                       : minute >= prefs.dayStart || minute < prefs.nightStart;
+    if (day != prefs.light)
+        applyLook(day); // not saved: the time says it again after a restart
+}
+
+void KeyboardView_320x240::applyLook(bool light)
+{
+    prefs.light = light;
+    c_backdropDark = prefs.backdropDark;
+    c_backdropLight = prefs.backdropLight;
+    setTheme(light);
+    mapThemeChanged();
+    // what is not drawn anew with every pass takes the look when it is made again
+    for (auto it = markers.begin(); it != markers.end();) {
+        const uint32_t node = it->first;
+        ++it;
+        dropMarker(node);
+        placeMarker(node);
+    }
+    dirty = urgent = true;
 }
 
 /**
@@ -1068,6 +1165,32 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         prefs.keyLight = (uint8_t)std::min<uint32_t>(value, 2);
         savePrefs();
         return true;
+    case Setting::KeyLightTime:
+        prefs.keyLightSecs = (uint16_t)std::clamp<uint32_t>(value, 2, 3600);
+        savePrefs();
+        return true;
+    case Setting::Theme:
+        // dark, light, or by the time of day
+        prefs.lookMode = value == 2 ? 1 : 0;
+        if (value < 2)
+            applyLook(value == 1);
+        else
+            lookTask();
+        savePrefs();
+        return true;
+    case Setting::DayStart:
+    case Setting::NightStart:
+        (what == Setting::DayStart ? prefs.dayStart : prefs.nightStart) = (uint16_t)std::min<uint32_t>(value, 24 * 60 - 1);
+        lookTask();
+        savePrefs();
+        return true;
+    case Setting::BackdropDark:
+    case Setting::BackdropLight:
+        (what == Setting::BackdropDark ? prefs.backdropDark : prefs.backdropLight) =
+            (uint8_t)std::min<uint32_t>(value, c_backdropCount - 1);
+        applyLook(prefs.light);
+        savePrefs();
+        return true;
     case Setting::AlertMode:
         setAlertMode((uint8_t)value);
         return true;
@@ -1241,7 +1364,7 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
     switch (row.id) {
     case Setting::KeyLight:
         openPicker(Setting::KeyLight, "Keyboard light", {c_lightNames[0], c_lightNames[1], c_lightNames[2]}, {}, prefs.keyLight,
-                   "Auto lights the keys for 10 s after a key press");
+                   ("Auto lights the keys for " + lightTimeName(prefs.keyLightSecs) + " after a key press").c_str());
         return true;
     case Setting::AlertMode: {
         // the row of the Sounds page: the keyboard light for a message, on or off; the sound has its own rows
@@ -1274,19 +1397,56 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
         dirty = true;
         return true;
     case Setting::Theme:
-        prefs.light = !prefs.light;
-        setTheme(prefs.light);
-        mapThemeChanged();
-        savePrefs();
-        // what is not drawn anew with every pass takes the look when it is made again
-        for (auto it = markers.begin(); it != markers.end();) {
-            const uint32_t node = it->first;
-            ++it;
-            dropMarker(node);
-            placeMarker(node);
+        openPicker(Setting::Theme, "Look", {"Dark", "Light", "By the time of day"}, {},
+                   prefs.lookMode == 1 ? 2 : prefs.light ? 1 : 0, "By the time: light by day, dark by night");
+        return true;
+    case Setting::DayStart:
+    case Setting::NightStart: {
+        // every half hour of the day
+        std::vector<std::string> items;
+        std::vector<uint32_t> values;
+        const uint16_t set = row.id == Setting::DayStart ? prefs.dayStart : prefs.nightStart;
+        int32_t current = -1;
+        for (uint32_t minute = 0; minute < 24 * 60; minute += 30) {
+            if (minute <= set)
+                current = (int32_t)items.size();
+            items.push_back(dayTimeName((uint16_t)minute, twelveHour()));
+            values.push_back(minute);
         }
+        openPicker(row.id, row.id == Setting::DayStart ? "The light look starts at" : "The dark look starts at", std::move(items),
+                   std::move(values), current, "");
+        return true;
+    }
+    case Setting::BackdropDark:
+    case Setting::BackdropLight: {
+        std::vector<std::string> items;
+        for (const Backdrop &backdrop : c_backdrops)
+            items.push_back(backdrop.name);
+        const bool dark = row.id == Setting::BackdropDark;
+        openPicker(row.id, dark ? "Backdrop of the dark look" : "Backdrop of the light look", std::move(items), {},
+                   dark ? prefs.backdropDark : prefs.backdropLight, "The colors behind everything; None is plain");
+        return true;
+    }
+    case Setting::LargeText:
+        prefs.largeText = !prefs.largeText;
+        setLargeText(prefs.largeText);
+        savePrefs();
         dirty = urgent = true;
         return true;
+    case Setting::KeyLightTime: {
+        std::vector<std::string> items;
+        std::vector<uint32_t> values;
+        int32_t current = -1;
+        for (const uint16_t seconds : c_lightTimes) {
+            if (seconds <= prefs.keyLightSecs)
+                current = (int32_t)items.size();
+            items.push_back(lightTimeName(seconds));
+            values.push_back(seconds);
+        }
+        openPicker(Setting::KeyLightTime, "Keys stay lit for", std::move(items), std::move(values), current,
+                   "After the last key, with the keyboard light on Auto");
+        return true;
+    }
     default:
         return filesSetting(row);
     }
@@ -1307,12 +1467,29 @@ void KeyboardView_320x240::extraRows(Page of, std::vector<SettingRow> &rows) con
         break;
     }
     case Page::Display:
-        if (KeyboardLight::available())
+        if (KeyboardLight::available()) {
             rows.push_back({Setting::KeyLight, "Keyboard light", c_lightNames[std::min<uint8_t>(prefs.keyLight, 2)]});
+            if (prefs.keyLight == 2)
+                rows.push_back({Setting::KeyLightTime, "Keys stay lit for", lightTimeName(prefs.keyLightSecs)});
+        }
         rows.push_back({Setting::LockOnSleep, "Lock when the screen sleeps", prefs.lockOnSleep ? "On" : "Off"});
         rows.push_back({Setting::ChatNames, "Names in chats", prefs.longNames ? "Long" : "Short"});
         rows.push_back({Setting::QuickList, "Quick replies", std::to_string(quickReplies().size())});
-        rows.insert(rows.begin(), SettingRow{Setting::Theme, "Look", prefs.light ? "Light" : "Dark"});
+        {
+            // the look and what belongs to it lead the page
+            std::vector<SettingRow> look;
+            look.push_back({Setting::Theme, "Look", prefs.lookMode == 1 ? "By the time of day" : prefs.light ? "Light" : "Dark"});
+            if (prefs.lookMode == 1) {
+                look.push_back({Setting::DayStart, "Light look from", dayTimeName(prefs.dayStart, twelveHour())});
+                look.push_back({Setting::NightStart, "Dark look from", dayTimeName(prefs.nightStart, twelveHour())});
+            }
+            look.push_back({Setting::BackdropDark, "Backdrop, dark look",
+                            c_backdrops[std::min<uint8_t>(prefs.backdropDark, c_backdropCount - 1)].name});
+            look.push_back({Setting::BackdropLight, "Backdrop, light look",
+                            c_backdrops[std::min<uint8_t>(prefs.backdropLight, c_backdropCount - 1)].name});
+            look.push_back({Setting::LargeText, "Larger text", prefs.largeText ? "On" : "Off"});
+            rows.insert(rows.begin(), look.begin(), look.end());
+        }
         break;
     case Page::Notifications: {
         std::vector<SettingRow> added;

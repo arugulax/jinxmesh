@@ -743,7 +743,11 @@ void KeyboardView_320x240::openNodeDetail(uint32_t nodeNum)
         }
     }
     if (node->hasDeviceMetrics) {
-        if (node->deviceMetrics.battery_level > 100)
+        uint8_t percent = 0;
+        bool charging = false;
+        if (nodeNum == ownNode && ownBattery(percent, charging) && charging)
+            snprintf(buf, sizeof(buf), "Charging, %u%% · %.2f V", (unsigned)percent, node->deviceMetrics.voltage);
+        else if (node->deviceMetrics.battery_level > 100)
             snprintf(buf, sizeof(buf), "Powered · %.2f V", node->deviceMetrics.voltage);
         else
             snprintf(buf, sizeof(buf), "Battery %u%% · %.2f V", (unsigned)node->deviceMetrics.battery_level,

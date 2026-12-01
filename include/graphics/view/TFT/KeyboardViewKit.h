@@ -40,6 +40,21 @@ inline uint32_t c_backTop = 0x0E3A42;    // the backdrop runs from this at the t
 inline uint32_t c_backBottom = 0x2A1552; // to this at the bottom
 inline bool c_lightTheme = false;
 
+// What the backdrop can be, per look. The first is none: the plain ground color.
+struct Backdrop {
+    const char *name;
+    uint32_t darkTop, darkBottom, lightTop, lightBottom;
+};
+const Backdrop c_backdrops[] = {{"None", 0, 0, 0, 0},
+                                {"Teal to violet", 0x0E3A42, 0x2A1552, 0xD5ECEE, 0xE2DAF5},
+                                {"Ocean", 0x0A2F4A, 0x0B1630, 0xD3E8F7, 0xDCE1F5},
+                                {"Forest", 0x103A28, 0x0C1F26, 0xDCEFDF, 0xDDEBEA},
+                                {"Ember", 0x45200F, 0x2A0F2C, 0xF8E6D4, 0xF3DCE6},
+                                {"Rose", 0x45142F, 0x1B1236, 0xF7DCE8, 0xE6DEF6},
+                                {"Slate", 0x26303B, 0x0E1217, 0xE4E8ED, 0xD3D9E0}};
+constexpr uint8_t c_backdropCount = sizeof(c_backdrops) / sizeof(c_backdrops[0]);
+inline uint8_t c_backdropDark = 1, c_backdropLight = 1; // the backdrop of each look, an index into c_backdrops
+
 inline void setTheme(bool light)
 {
     c_lightTheme = light;
@@ -59,8 +74,13 @@ inline void setTheme(bool light)
     c_ownBorder = light ? 0x86B2E0 : 0x2F5E8C;
     c_ownMeta = light ? 0x2B5A88 : 0xA9CDF2;
     c_scrollbar = light ? 0x8C99A7 : 0x5A6878;
-    c_backTop = light ? 0xD5ECEE : 0x0E3A42;
-    c_backBottom = light ? 0xE2DAF5 : 0x2A1552;
+    const uint8_t pick = light ? c_backdropLight : c_backdropDark;
+    if (pick == 0 || pick >= c_backdropCount) {
+        c_backTop = c_backBottom = c_ground;
+    } else {
+        c_backTop = light ? c_backdrops[pick].lightTop : c_backdrops[pick].darkTop;
+        c_backBottom = light ? c_backdrops[pick].lightBottom : c_backdrops[pick].darkBottom;
+    }
 }
 
 // colors the user gives to tiles and nodes; 0 is none
@@ -118,10 +138,26 @@ constexpr uint32_t c_peekTime = 1000;      // ms the letter typed last can be re
 constexpr uint32_t c_pairingTime = 60000;  // ms a pairing PIN stays up when the radio does not take it off
 constexpr uint32_t c_onlineSecs = 60 * 60 + 60;
 
-const lv_font_t *const font12 = &ui_font_montserrat_12;
-const lv_font_t *const font14 = &ui_font_montserrat_14;
-const lv_font_t *const font16 = &ui_font_montserrat_16;
-const lv_font_t *const font20 = &ui_font_montserrat_20;
+// The four text sizes. They are named after their ordinary size; "Larger text" puts fonts a tenth larger
+// behind the same names (KeyboardViewText*.c), so every screen follows without knowing.
+extern "C" {
+extern const lv_font_t kbview_text_13, kbview_text_15, kbview_text_18, kbview_text_22;
+}
+inline const lv_font_t *font12 = &ui_font_montserrat_12;
+inline const lv_font_t *font14 = &ui_font_montserrat_14;
+inline const lv_font_t *font16 = &ui_font_montserrat_16;
+inline const lv_font_t *font20 = &ui_font_montserrat_20;
+
+inline bool c_largeText = false;
+
+inline void setLargeText(bool large)
+{
+    c_largeText = large;
+    font12 = large ? &kbview_text_13 : &ui_font_montserrat_12;
+    font14 = large ? &kbview_text_15 : &ui_font_montserrat_14;
+    font16 = large ? &kbview_text_18 : &ui_font_montserrat_16;
+    font20 = large ? &kbview_text_22 : &ui_font_montserrat_20;
+}
 
 const char *const c_tabNames[] = {"Home", "Chats", "Nodes", "Map", "Apps", "Settings"};
 const char *const c_tabIcons[] = {KB_ICON_HOUSE, KB_ICON_MESSAGE_SQUARE, KB_ICON_USERS, KB_ICON_MAP_PIN, KB_ICON_LAYOUT_GRID,
@@ -397,9 +433,11 @@ inline void listRow(lv_obj_t *parent, int32_t y, bool focused, const RowSpec &sp
     outline(chip, spec.chipRing ? spec.chipRing : c_scrollbar, spec.chipRing ? 2 : spec.chipOutline ? 1 : 0, 12);
     lv_obj_center(label(chip, 0, 0, 0, font12, spec.chipFg, spec.chip));
 
-    label(row, 52, 0, 186, font14, c_text, spec.title);
-    label(row, 52, 18, 186, font12, muted, spec.sub);
-    label(row, 242, 2, 64, font12, c_text, spec.right, LV_TEXT_ALIGN_RIGHT);
+    // larger text needs a wider right column for a date to fit
+    const int32_t rightWidth = c_largeText ? 78 : 64, leftWidth = 250 - rightWidth;
+    label(row, 52, 0, leftWidth, font14, c_text, spec.title);
+    label(row, 52, 18, leftWidth, font12, muted, spec.sub);
+    label(row, 306 - rightWidth, 2, rightWidth, font12, c_text, spec.right, LV_TEXT_ALIGN_RIGHT);
     if (spec.badge) {
         char buf[8];
         if (spec.badge > 99)
@@ -411,7 +449,7 @@ inline void listRow(lv_obj_t *parent, int32_t y, bool focused, const RowSpec &sp
         lv_obj_set_style_radius(pill, 8, LV_PART_MAIN);
         lv_obj_center(label(pill, 0, 0, 0, font12, c_ground, buf));
     } else {
-        label(row, 242, 18, 64, font12, muted, spec.rightSub, LV_TEXT_ALIGN_RIGHT);
+        label(row, 306 - rightWidth, 18, rightWidth, font12, muted, spec.rightSub, LV_TEXT_ALIGN_RIGHT);
     }
 }
 

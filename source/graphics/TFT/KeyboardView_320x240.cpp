@@ -124,6 +124,7 @@ void KeyboardView_320x240::task_handler(void)
     MeshtasticView::task_handler();
     mapTask();
     lightTask();
+    lookTask();
     wifiTask();
     pinsTask();
     radioTask();
@@ -1616,12 +1617,20 @@ void KeyboardView_320x240::renderStatusBar(void)
     {
         gpsMark = label(right, 0, 0, 0, symbols, fix ? c_status : c_muted, KB_ICON_MAP_PIN);
     }
-    if (own && own->hasDeviceMetrics) {
-        if (own->deviceMetrics.battery_level > 100)
-            snprintf(buf, sizeof(buf), "PWR");
-        else
-            snprintf(buf, sizeof(buf), "%u%%", (unsigned)own->deviceMetrics.battery_level);
-        label(right, 0, 0, 0, font12, c_status, buf);
+    {
+        // the charge, with a bolt while it charges; "PWR" when the device runs on power and no charge is known
+        uint8_t percent = 0;
+        bool charging = false;
+        if (ownBattery(percent, charging)) {
+            lv_obj_t *battery = plain(right, 0, 0, LV_SIZE_CONTENT, 16);
+            flexRow(battery, LV_FLEX_ALIGN_START, 1);
+            if (charging)
+                label(battery, 0, 0, 0, icons16, c_focus, KB_ICON_ZAP);
+            snprintf(buf, sizeof(buf), "%u%%", (unsigned)percent);
+            label(battery, 0, 0, 0, font12, percent <= 15 && !charging ? c_focus : c_status, buf);
+        } else if (own && own->hasDeviceMetrics) {
+            label(right, 0, 0, 0, font12, c_status, "PWR");
+        }
     }
     if (validTime(now())) {
         clockString(now(), buf, sizeof(buf), twelveHour(), false);

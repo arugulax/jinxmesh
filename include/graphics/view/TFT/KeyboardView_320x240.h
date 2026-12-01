@@ -175,6 +175,12 @@ class KeyboardView_320x240 : public MeshtasticView
         // control center, keyboard light and lock screen
         Control,
         KeyLight,
+        KeyLightTime,
+        LargeText,
+        BackdropDark,
+        BackdropLight,
+        DayStart,
+        NightStart,
         AlertMode,
         WakeOnMessage,
         LockOnSleep,
@@ -454,6 +460,11 @@ class KeyboardView_320x240 : public MeshtasticView
     // what the view keeps for itself, in a file next to the message log
     struct Prefs {
         uint8_t keyLight = 2;   // 0 off, 1 on, 2 on while keys are in use
+        uint16_t keyLightSecs = 10; // how long the keys stay lit after a key, in the mode "while in use"
+        uint8_t lookMode = 0;   // 0: the look is the one chosen (light, below); 1: light by day, dark by night
+        uint16_t dayStart = 7 * 60, nightStart = 19 * 60; // minutes after midnight, for lookMode 1
+        uint8_t backdropDark = 1, backdropLight = 1;      // the backdrop of each look, an index into c_backdrops
+        bool largeText = false; // all text a tenth larger
         uint8_t soundMode = 0;  // buzzer mode to go back to when sound is switched on again
         bool keyFlash = false;  // pulse the keyboard light on a new message
         bool wake = true;       // wake the screen on a new message
@@ -578,6 +589,10 @@ class KeyboardView_320x240 : public MeshtasticView
     void openControl(size_t focus = 0);
     void controlStep(uint32_t row, int32_t step);
     void lightTask(void);
+    void lookTask(void);         // light by day and dark by night, when that is wanted
+    void applyLook(bool light);  // switches the look and redraws what keeps its colors
+    // the own charge as the firmware knows it, also while it charges; false: not known
+    bool ownBattery(uint8_t &percent, bool &charging) const;
     void alertMessage(uint32_t key, bool evenMuted = false);
     void lockScreen(void);
     void screenOffNow(void);
