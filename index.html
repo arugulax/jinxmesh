@@ -198,6 +198,7 @@
     <div class="card"><h3>Apps for the field</h3><p>Nearby nodes with distance and direction, RF monitor, emergency messages in plain words, town locator, trip odometer, signal log, compass, stopwatch and timer.</p></div>
     <div class="card"><h3>Settings on the device</h3><p>Region, modem preset, channels with QR sharing, names, display, position sharing, Bluetooth, Wi-Fi and sounds. No phone needed to set up.</p></div>
     <div class="card"><h3>TAK mode</h3><p>One switch makes the M9 a team radio: it reports as a TAK team member with callsign, color and role, and its Home screen becomes a view of the team. <a href="#tak">More below.</a></p></div>
+    <div class="card"><h3>Plugins</h3><p>Write your own app for the M9 in Lua: one text file on the card that draws its screen, takes the keys and reads the node list. A radar of the nodes around you comes built in. <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/PLUGINS.md">The plugin interface.</a></p></div>
     <div class="card"><h3>Still works with your phone</h3><p>Bluetooth and the screen run together. A message sent from the Meshtastic app shows on the M9, and the other way around.</p></div>
   </div>
 
@@ -301,6 +302,8 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
     <div>
       <h2>Read more</h2>
       <p><a href="https://github.com/arugulax/jinxmesh/blob/main/docs/USER-GUIDE.md">User guide</a>: every key, screen, app and setting.<br>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/TEAM.md">Team</a>: TAK mode, the team screen, setting a team up.<br>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/PLUGINS.md">Plugins</a>: the interface for apps written in Lua, with an <a href="https://github.com/arugulax/jinxmesh/blob/device-ui-kbview/plugins/radar.lua">example</a>.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/MAPS.md">Maps</a>: how they are made, and making your own.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/BUILDING.md">Building</a>: compile it yourself and run the simulator.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/CHANGELOG.md">Changelog</a>: what changed in each release.</p>
