@@ -111,6 +111,10 @@
   p code, li code { background: rgba(27, 118, 214, .12); padding: 1px 5px; border-radius: 5px; }
   .warn { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--sky); border-radius: 10px; padding: 14px 16px; font-size: 15.5px; color: var(--muted); }
   footer { border-top: 1px solid var(--line); padding: 30px 0 40px; color: var(--muted); font-size: 14px; }
+  .foot-links { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-bottom: 26px; }
+  .foot-links h4 { margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+  .foot-links a { display: block; padding: 3px 0; }
+  @media (max-width: 560px) { .foot-links { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 1140px) {
     .hero { grid-template-columns: 1fr; }
     .hero .carousel { margin: 0 auto; }
@@ -324,12 +328,37 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
 </main>
 
 <footer>
+  <div class="foot-links">
+    <div><h4>Get it</h4>
+      <a href="flash/">Web flasher</a>
+      <a href="https://github.com/arugulax/jinxmesh/releases">Releases</a>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/INSTALL.md">Installing by hand</a>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/CHANGELOG.md">What changed</a></div>
+    <div><h4>Use it</h4>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/USER-GUIDE.md">User guide</a>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/TEAM.md">Team and TAK mode</a>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/MAPS.md">Maps</a>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/PLUGINS.md">Writing plugins</a></div>
+    <div><h4>Project</h4>
+      <a href="https://github.com/arugulax/jinxmesh">Source on GitHub</a>
+      <a href="https://github.com/arugulax/jinxmesh/issues">Report a problem</a>
+      <a href="https://github.com/arugulax/jinxmesh/blob/main/LICENSE">License (GPL-3.0)</a>
+      <a href="https://ko-fi.com/X3U521F6CP" rel="noopener">Support on Ko-fi</a></div>
+  </div>
   <p>JinxMesh is free software under the GNU General Public License, version 3. It is built on
   <a href="https://github.com/meshtastic/firmware">Meshtastic firmware</a> and
-  <a href="https://github.com/meshtastic/device-ui">device-ui</a>. Map data
+  <a href="https://github.com/meshtastic/device-ui">device-ui</a>, with
+  <a href="https://github.com/meshcore-dev/MeshCore">MeshCore</a>,
+  <a href="https://github.com/attermann/microReticulum">microReticulum</a>,
+  <a href="https://www.lua.org">Lua</a>, <a href="https://lvgl.io">LVGL</a>,
+  <a href="https://github.com/facebook/zstd">Zstandard</a>, and
+  <a href="https://lucide.dev">Lucide</a> icons. Map data
   &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors.</p>
-  <p>JinxMesh is an independent project. It is not affiliated with or endorsed by Meshtastic LLC
-  or Elecrow. Meshtastic&reg; is a registered trademark of Meshtastic LLC.</p>
+  <p>JinxMesh is an independent project. It is not affiliated with or endorsed by Meshtastic LLC, Elecrow,
+  the MeshCore project, the Reticulum project, or the TAK Product Center. Meshtastic&reg; is a registered
+  trademark of Meshtastic LLC.</p>
+  <p>It comes with no warranty. Installing it replaces the firmware on your M9; the flasher can save a
+  backup first. Transmit only on the frequencies and at the power that are legal where you are.</p>
 </footer>
 
 </div>
