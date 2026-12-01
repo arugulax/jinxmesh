@@ -534,7 +534,11 @@ void KeyboardView_320x240::renderTakeover(void)
         lv_obj_t *panel = box(overlay, 0, 0, c_width, c_height, c_ground);
         lv_obj_t *logo = lv_image_create(panel);
         lv_image_set_src(logo, &kbview_logo);
-        lv_obj_set_pos(logo, (c_width - (int32_t)kbview_logo.header.w) / 2, (c_height - (int32_t)kbview_logo.header.h) / 2);
+        // which of the two this device runs: under the logo, which moves up to make room for the line
+        const int32_t logoTop = std::max<int32_t>(0, (c_height - 26 - (int32_t)kbview_logo.header.h) / 2);
+        lv_obj_set_pos(logo, (c_width - (int32_t)kbview_logo.header.w) / 2, logoTop);
+        label(panel, 0, std::min<int32_t>(c_height - 24, logoTop + (int32_t)kbview_logo.header.h + 4), c_width, font16, c_text,
+              rnsBuild() ? "Reticulum" : "Meshtastic", LV_TEXT_ALIGN_CENTER);
         return;
     }
     if (locked && !restarting) {
@@ -977,7 +981,8 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         break;
     case Setting::About: {
         std::vector<std::string> lines;
-        lines.push_back("JinxMesh: Meshtastic, keyboard first");
+        lines.push_back(rnsBuild() ? "JinxMesh-Reticulum" : "JinxMesh-Meshtastic");
+        lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : "Meshtastic, keyboard first");
         lines.push_back(c_homePage);
         lines.push_back("Firmware " + (firmwareVersion.empty() ? std::string("unknown") : firmwareVersion));
         lines.push_back(std::string("Built ") + keyboardViewBuildStamp());
@@ -993,6 +998,11 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         snprintf(buf, sizeof(buf), "%u nodes, %u chats", (unsigned)nodeStore.size(), (unsigned)conversations.size());
         lines.push_back(buf);
         lines.push_back("Down: license and credits");
+        if (rnsBuild()) {
+            for (const char *line : {"Reticulum by microReticulum (Chad", "Attermann), Apache-2.0. LXMF and radio",
+                                     "framing after SolarOS, Apache-2.0.", "Not affiliated with the Reticulum project.", ""})
+                lines.push_back(line);
+        }
         for (const char *line : c_legal)
             lines.push_back(line);
         openInfo("About", std::move(lines));
