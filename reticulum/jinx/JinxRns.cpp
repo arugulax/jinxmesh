@@ -937,6 +937,20 @@ extern "C" int jinxmesh_rns_peer_address(uint32_t node, char out[33])
     return 1;
 }
 
+extern "C" int jinxmesh_rns_paper(uint32_t node, const char *text, char *out, unsigned capacity)
+{
+    const Peer *peer = peerByNum(node);
+    if (!peer || !text || !out)
+        return 0;
+    const int length = (int)jinxrns::paper(peer->hash, text, out, capacity);
+#ifdef ARCH_PORTDUINO
+    /* The simulator's screen cannot be scanned: its log has the address, to hand to an LXMF program by hand. */
+    if (length > 0)
+        LOG_INFO("Reticulum: paper message %s", out);
+#endif
+    return length;
+}
+
 extern "C" int jinxmesh_rns_collect(void)
 {
     if (!jinxrns::running())

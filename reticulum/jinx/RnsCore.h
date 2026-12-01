@@ -121,6 +121,10 @@ void status(Status &out);
 bool pathTo(const uint8_t hash[HASH_LEN], uint8_t *hops);
 /// Asks the network for a path to the destination; the answer shows in pathTo() some seconds later.
 void requestPath(const uint8_t hash[HASH_LEN]);
+/// A paper message: the text, signed and encrypted for the destination, as an lxm:// address to show as a QR
+/// code or to write down. Whoever scans it into an LXMF program delivers it. Returns its length, 0 when the
+/// destination's identity is not known yet or the buffer is too small.
+size_t paper(const uint8_t to[HASH_LEN], const char *text, char *out, size_t capacity);
 /// Collects what the propagation node holds for this device, on the next pass.
 void collect();
 /// Writes what is worth keeping across a restart (paths, known destinations).

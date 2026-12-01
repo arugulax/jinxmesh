@@ -2415,6 +2415,62 @@ void requestPath(const uint8_t hash[HASH_LEN])
     }
 }
 
+size_t paper(const uint8_t to[HASH_LEN], const char *text, char *out, size_t capacity)
+{
+    if (!isRunning || text == nullptr || out == nullptr)
+        return 0;
+    try {
+        const RNS::Bytes destination(to, HASH_LEN);
+        RNS::Identity peer = RNS::Identity::recall(destination);
+        if (!peer) {
+            RNS::Transport::request_path(destination);
+            return 0;
+        }
+        /* The message as buildMessage makes it, for a destination and a text of its own. */
+        const size_t room = strlen(text) + 32U;
+        RNS::Bytes payload;
+        uint8_t *packed = payload.writable(room);
+        const size_t payloadLen = jinx_lxmf_pack_payload((double)jinx_rns_time_ms() / 1000.0, "", text, packed, room);
+        if (payloadLen == 0U)
+            return 0;
+        payload.resize(payloadLen);
+        RNS::Bytes hashedPart(destination);
+        hashedPart.append(inbound.hash());
+        hashedPart.append(payload);
+        RNS::Bytes signedPart(hashedPart);
+        signedPart.append(RNS::Identity::full_hash(hashedPart));
+        RNS::Bytes message(inbound.hash());
+        message.append(inbound.identity().sign(signedPart));
+        message.append(payload);
+        /* On paper: the recipient's address in the clear, the rest readable by the recipient alone. */
+        RNS::Bytes data(destination);
+        data.append(deliveryDestination(peer).encrypt(message));
+        static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        const size_t need = 6 + (data.size() * 4 + 2) / 3 + 1;
+        if (need > capacity)
+            return 0;
+        size_t n = 0;
+        memcpy(out, "lxm://", 6);
+        n = 6;
+        const uint8_t *d = data.data();
+        for (size_t i = 0; i < data.size(); i += 3) {
+            const size_t left = data.size() - i;
+            const uint32_t group = ((uint32_t)d[i] << 16) | (left > 1 ? (uint32_t)d[i + 1] << 8 : 0) | (left > 2 ? d[i + 2] : 0);
+            out[n++] = digits[(group >> 18) & 63];
+            out[n++] = digits[(group >> 12) & 63];
+            if (left > 1)
+                out[n++] = digits[(group >> 6) & 63];
+            if (left > 2)
+                out[n++] = digits[group & 63];
+        }
+        out[n] = '\0';
+        return n;
+    } catch (const std::exception &failure) {
+        logf(1, "LXMF: paper message not made: %s", failure.what());
+        return 0;
+    }
+}
+
 void collect()
 {
     if (isRunning) {

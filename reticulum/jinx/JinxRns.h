@@ -71,6 +71,9 @@ int jinxmesh_rns_status(jinxmesh_rns_status_t *out);
 int jinxmesh_rns_announce(void);
 /// The LXMF address behind a node number, as 32 hex digits. 1 when known.
 int jinxmesh_rns_peer_address(uint32_t node, char out[33]);
+/// A paper message for the node: an lxm:// address holding the text, signed and encrypted, to show as a QR code.
+/// Its length; 0 when the node's identity is not known yet or it does not fit.
+int jinxmesh_rns_paper(uint32_t node, const char *text, char *out, unsigned capacity);
 /// Collects what the propagation node holds for this device. 1 when asked.
 int jinxmesh_rns_collect(void);
 /// Whether a path to the node is known, and its hops. 1 when known.
