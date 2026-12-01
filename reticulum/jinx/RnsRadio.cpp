@@ -96,9 +96,16 @@ extern "C" bool jinx_radio_start(const jinx_radio_config_t *config)
     const bool driverChoice = (float)(1UL << config->spreading_factor) / ((float)config->bandwidth_hz / 1e3f) >= 16.0f;
     if (driverChoice != config->low_data_rate)
         step("low-data-rate optimize", lora->forceLDRO(config->low_data_rate));
-    step("receiver gain", lora->setRxBoostedGainMode(true));
     if (refused)
         return false;
+    /* The boosted receiver gain is worth a few dB and nothing depends on it: a refusal is reported, asked once
+     * more, and then lived with. */
+    int16_t gain = lora->setRxBoostedGainMode(true);
+    if (gain != RADIOLIB_ERR_NONE) {
+        delay(5);
+        const int16_t again = lora->setRxBoostedGainMode(true);
+        LOG_WARN("Reticulum radio: boosted receiver gain refused (%d), second try %d", (int)gain, (int)again);
+    }
     LOG_INFO("Reticulum radio: %.3f MHz, %.1f kHz, SF%u, 4/%u, %d dBm, preamble %u", (double)config->frequency_hz / 1e6,
              (double)config->bandwidth_hz / 1e3, (unsigned)config->spreading_factor, (unsigned)config->coding_rate,
              (int)config->power_dbm, (unsigned)config->preamble);
