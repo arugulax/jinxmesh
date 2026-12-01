@@ -6,6 +6,13 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+- **JinxMesh-MeshCore:** a third build, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh, with
+  the same screens, maps and apps. Contacts are the nodes, MeshCore's channels are the channels (private by
+  key, the public channel, hashtag channels by name), direct messages are delivered with up to three tries.
+  It talks to other MeshCore devices and apps in messages, channels and adverts. TAK mode, team invitations,
+  sending a channel to a node and waypoints work between JinxMesh-MeshCore devices, on a private channel.
+  Settings, MeshCore has the key, the name, adverts, the status and the radio settings. Described in
+  `meshcore/README.md` of the firmware. Tried in the simulator only.
 - A private channel can be sent to another device as a direct message: "Send to a node" in the channel's
   menu (Settings, Channels, hold OK). It goes encrypted to that device's own key; the device asks before it
   adds the channel, and an offer that waits is the first row of Settings, Channels.
