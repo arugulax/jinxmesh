@@ -807,6 +807,12 @@ void ViewController::removeTextMessages(uint32_t from, uint32_t to, uint8_t ch)
         ILOG_ERROR("Message log is shutting down; deletion not persisted");
 }
 
+bool ViewController::sendBytes(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32_t id, meshtastic_PortNum portnum,
+                               const uint8_t *bytes, size_t len)
+{
+    return len <= meshtastic_Constants_DATA_PAYLOAD_LEN && send(to, ch, hopLimit, id, portnum, false, false, bytes, len);
+}
+
 /**
  * Writes a received text to the message log, as a text message that came over the mesh is written, so that
  * it is there again after a restart.

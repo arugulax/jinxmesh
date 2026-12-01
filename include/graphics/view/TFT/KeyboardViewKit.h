@@ -54,6 +54,7 @@ const Backdrop c_backdrops[] = {{"None", 0, 0, 0, 0},
                                 {"Slate", 0x26303B, 0x0E1217, 0xE4E8ED, 0xD3D9E0}};
 constexpr uint8_t c_backdropCount = sizeof(c_backdrops) / sizeof(c_backdrops[0]);
 inline uint8_t c_backdropDark = 1, c_backdropLight = 1; // the backdrop of each look, an index into c_backdrops
+inline bool c_takLook = false; // TAK mode is on: its own backdrop, so the mode is seen at a glance
 
 inline void setTheme(bool light)
 {
@@ -75,7 +76,11 @@ inline void setTheme(bool light)
     c_ownMeta = light ? 0x2B5A88 : 0xA9CDF2;
     c_scrollbar = light ? 0x8C99A7 : 0x5A6878;
     const uint8_t pick = light ? c_backdropLight : c_backdropDark;
-    if (pick == 0 || pick >= c_backdropCount) {
+    if (c_takLook) {
+        // olive running into black, or their pale counterparts
+        c_backTop = light ? 0xDDE5D0 : 0x1C2A16;
+        c_backBottom = light ? 0xCFD6C6 : 0x05080A;
+    } else if (pick == 0 || pick >= c_backdropCount) {
         c_backTop = c_backBottom = c_ground;
     } else {
         c_backTop = light ? c_backdrops[pick].lightTop : c_backdrops[pick].darkTop;

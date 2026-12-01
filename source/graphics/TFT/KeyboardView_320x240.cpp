@@ -352,6 +352,10 @@ void KeyboardView_320x240::handleKey(uint32_t key)
 
     switch (tab) {
     case Tab::Home:
+        if (takHome() || takTiles) {
+            if (takHomeKey(key))
+                break;
+        }
         if (key == LV_KEY_LEFT && homeFocus % c_homeColumns > 0)
             homeFocus--;
         else if (key == LV_KEY_RIGHT && homeFocus % c_homeColumns + 1 < c_homeColumns)
@@ -439,7 +443,10 @@ void KeyboardView_320x240::activate(void)
     }
     switch (tab) {
     case Tab::Home:
-        openTile(homeTiles[std::min<size_t>(homeFocus, c_homeSlots - 1)]);
+        if (takHome())
+            takHomeActivate();
+        else
+            openTile(homeTiles[std::min<size_t>(homeFocus, c_homeSlots - 1)]);
         break;
     case Tab::Chats:
         if (!chatOrder().empty())
@@ -1720,6 +1727,10 @@ void KeyboardView_320x240::renderStatusBar(void)
 
 void KeyboardView_320x240::renderHome(void)
 {
+    if (takHome()) {
+        renderTakHome(); // TAK mode has a Home of its own
+        return;
+    }
     homeFocus = std::min<uint8_t>(homeFocus, c_homeSlots - 1);
     renderTiles(barFocus ? -1 : homeFocus, false);
 }

@@ -44,7 +44,12 @@ namespace
 constexpr size_t c_maxMembers = 64;
 constexpr uint32_t c_staleSecs = 15 * 60; // a member not heard for this long is shown as stale
 constexpr size_t c_teamRows = 5;          // rows of the roster on screen
-constexpr size_t c_teamSettings = 3;      // rows above the roster: the mode, the color, the role
+constexpr size_t c_teamSettings = 4;      // rows above the roster: the mode, the color, the role, the channel
+constexpr size_t c_homeRows = 4;          // members listed on the TAK screen
+// the ranges of the plot on the TAK screen, in meters; the first is "everyone"
+const uint32_t c_plotRanges[] = {0, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000};
+constexpr uint8_t c_plotRangeCount = sizeof(c_plotRanges) / sizeof(c_plotRanges[0]);
+constexpr size_t c_chatMax = 120;         // bytes of a chat message, so that the packet fits one frame
 
 // the teams of TAK, in the order of meshtastic_Team; the colors are those ATAK draws them in
 const struct {
@@ -272,6 +277,15 @@ void KeyboardView_320x240::applyTak(void)
 {
     if (jinxmesh_tak_set)
         jinxmesh_tak_set(prefs.takMode, prefs.takTeam, prefs.takRole);
+    // the mode has its own backdrop
+    const bool look = prefs.takMode && takAvailable();
+    if (look != c_takLook) {
+        c_takLook = look;
+        setTheme(prefs.light);
+        dirty = urgent = true;
+    }
+    if (!prefs.takMode)
+        takTiles = false;
 }
 
 bool KeyboardView_320x240::takAvailable(void) const
@@ -535,6 +549,7 @@ void KeyboardView_320x240::renderTeam(void)
     settingRow(content, 2, teamFocus == 0, "TAK mode", !takAvailable() ? "Not in this build" : prefs.takMode ? "On" : "Off", false);
     settingRow(content, 2 + c_settingHeight, teamFocus == 1, "My team", c_teams[std::min<uint8_t>(prefs.takTeam, c_teamCount - 1)].name, false);
     settingRow(content, 2 + 2 * c_settingHeight, teamFocus == 2, "My role", roleName(prefs.takRole), false);
+    settingRow(content, 2 + 3 * c_settingHeight, teamFocus == 3, "Alarms and chat on", ("# " + chatName(takChannel())).c_str(), false);
     const int32_t top = 4 + (int32_t)c_teamSettings * c_settingHeight;
 
     if (!prefs.takMode) {
@@ -643,6 +658,22 @@ void KeyboardView_320x240::teamActivate(void)
         openPicker(Setting::TakRole, "My role", std::move(items), {}, prefs.takRole, "");
         return;
     }
+    if (teamFocus == 3) {
+        std::vector<std::string> items = {"The first that shares my position"};
+        std::vector<uint32_t> values = {0xFF};
+        int32_t current = 0;
+        for (uint8_t i = 0; i < c_max_channels; i++) {
+            if (!channelInfo[i].enabled)
+                continue;
+            if (prefs.takChannel == i)
+                current = (int32_t)items.size();
+            items.push_back("# " + chatName(i));
+            values.push_back(i);
+        }
+        openPicker(Setting::TakChannel, "Alarms and chat go out on", std::move(items), std::move(values), current,
+                   "The position goes to every channel that shares it");
+        return;
+    }
     const std::vector<uint32_t> roster = takRoster();
     if (teamFocus - c_teamSettings < roster.size())
         openNodeMenu(roster[teamFocus - c_teamSettings]); // show on the map, point to it, message, and the rest
@@ -650,15 +681,385 @@ void KeyboardView_320x240::teamActivate(void)
 
 bool KeyboardView_320x240::teamPick(Setting what, uint32_t value, uint32_t)
 {
+    if (what == Setting::TakSos) {
+        // 1: raise the alarm, 2: take it back
+        if (value == 1 || value == 2)
+            takSendAlert(value == 2);
+        return true;
+    }
     if (what == Setting::TakTeam && value < c_teamCount)
         prefs.takTeam = (uint8_t)value;
     else if (what == Setting::TakRole && value < c_roleCount)
         prefs.takRole = (uint8_t)value;
+    else if (what == Setting::TakChannel)
+        prefs.takChannel = value < c_max_channels ? (uint8_t)value : 0xFF;
     else
         return false;
     applyTak();
     savePrefs();
     return true;
+}
+
+// -------- sending --------
+
+/**
+ * The channel alarms and chat go out on: the one chosen, or the first that shares the position, or the first.
+ */
+uint8_t KeyboardView_320x240::takChannel(void) const
+{
+    if (prefs.takChannel < c_max_channels && channelInfo[prefs.takChannel].enabled)
+        return prefs.takChannel;
+    for (uint8_t i = 0; i < c_max_channels; i++) {
+        if (channelInfo[i].enabled && channelInfo[i].precision > 0)
+            return i;
+    }
+    return 0;
+}
+
+/**
+ * Sends a TAK packet (a meshtastic_TAKPacketV2) to everyone on the team's channel, as it is: phones read that
+ * as well as what they send themselves.
+ */
+bool KeyboardView_320x240::takSend(const void *packet)
+{
+    uint8_t bytes[meshtastic_Constants_DATA_PAYLOAD_LEN];
+    bytes[0] = 0xFF; // not compressed
+    pb_ostream_t stream = pb_ostream_from_buffer(bytes + 1, 224); // the wire format's limit of 225 with the first byte
+    if (!pb_encode(&stream, &meshtastic_TAKPacketV2_msg, packet)) {
+        toast("Too long for one TAK packet");
+        return false;
+    }
+    const uint32_t id = (uint32_t)rand() ^ (lv_tick_get() << 8) ^ ownNode;
+    return controller->sendBytes(UINT32_MAX, takChannel(), lora.hop_limit ? lora.hop_limit : 3, id ? id : 1,
+                                 meshtastic_PortNum_ATAK_PLUGIN_V2, bytes, stream.bytes_written + 1);
+}
+
+/**
+ * The own alarm, a "911 alert" of TAK, or its cancellation. ATAK shows it on the sender's position and keeps
+ * it until it is cancelled, so the cancellation names the alarm it takes back.
+ */
+void KeyboardView_320x240::takSendAlert(bool cancel)
+{
+    static meshtastic_TAKPacketV2 packet;
+    packet = meshtastic_TAKPacketV2_init_zero;
+    const NodeRecord *own = nodeStore.find(ownNode);
+    if (own && own->position.hasCoordinates()) {
+        packet.latitude_i = own->position.latitude;
+        packet.longitude_i = own->position.longitude;
+        packet.altitude = own->position.altitude;
+    }
+    if (!cancel)
+        takAlertSerial++;
+    char self[12], alarm[32];
+    snprintf(self, sizeof(self), "!%08x", (unsigned)ownNode);
+    snprintf(alarm, sizeof(alarm), "%s-9-1-1-%u", self, (unsigned)takAlertSerial);
+    const std::string callsign = hasOwnUser && ownUser.long_name[0] ? ownUser.long_name : self;
+    packet.how = meshtastic_CotHow_CotHow_h_e;
+    packet.stale_seconds = 300;
+    packet.which_payload_variant = meshtastic_TAKPacketV2_emergency_tag;
+    strncpy(packet.payload_variant.emergency.authoring_uid, self, sizeof(packet.payload_variant.emergency.authoring_uid) - 1);
+    if (cancel) {
+        packet.cot_type_id = meshtastic_CotType_CotType_b_a_o_can;
+        snprintf(packet.uid, sizeof(packet.uid), "%s-cancel", alarm);
+        snprintf(packet.callsign, sizeof(packet.callsign), "%s", callsign.c_str());
+        packet.payload_variant.emergency.type = meshtastic_EmergencyAlert_Type_Type_Cancel;
+        strncpy(packet.payload_variant.emergency.cancel_reference_uid, alarm,
+                sizeof(packet.payload_variant.emergency.cancel_reference_uid) - 1);
+    } else {
+        packet.cot_type_id = meshtastic_CotType_CotType_b_a_o_tbl;
+        snprintf(packet.uid, sizeof(packet.uid), "%s", alarm);
+        snprintf(packet.callsign, sizeof(packet.callsign), "%.100s-Alert", callsign.c_str());
+        packet.payload_variant.emergency.type = meshtastic_EmergencyAlert_Type_Type_Alert911;
+    }
+    if (!takSend(&packet)) {
+        toast("The alarm could not be sent");
+        return;
+    }
+    takOwnAlert = !cancel;
+    toast(cancel ? "Alarm cancelled" : ("Alarm sent on # " + chatName(takChannel())).c_str(), 4000);
+    dirty = true;
+}
+
+/**
+ * A chat message to everyone on the team ("All Chat Rooms" of TAK). It is shown and kept in the channel's
+ * chat like a message of one's own.
+ */
+void KeyboardView_320x240::takSendChat(const std::string &text)
+{
+    if (text.empty())
+        return;
+    static meshtastic_TAKPacketV2 packet;
+    packet = meshtastic_TAKPacketV2_init_zero;
+    const NodeRecord *own = nodeStore.find(ownNode);
+    if (own && own->position.hasCoordinates()) {
+        packet.latitude_i = own->position.latitude;
+        packet.longitude_i = own->position.longitude;
+        packet.altitude = own->position.altitude;
+    }
+    char self[12];
+    snprintf(self, sizeof(self), "!%08x", (unsigned)ownNode);
+    packet.cot_type_id = meshtastic_CotType_CotType_b_t_f;
+    packet.how = meshtastic_CotHow_CotHow_h_g_i_g_o;
+    packet.stale_seconds = 120;
+    // the id of the message, as short as it can be: TAK's own form of it does not fit the field
+    snprintf(packet.uid, sizeof(packet.uid), "GeoChat.%s.All.%08x", self, (unsigned)(rand() ^ lv_tick_get()));
+    packet.which_payload_variant = meshtastic_TAKPacketV2_chat_tag;
+    meshtastic_GeoChat &chat = packet.payload_variant.chat;
+    snprintf(chat.message, sizeof(chat.message), "%s", text.substr(0, c_chatMax).c_str());
+    chat.has_to_callsign = true; // the sender's callsign travels in this field, as the apps have it
+    snprintf(chat.to_callsign, sizeof(chat.to_callsign), "%.60s", hasOwnUser && ownUser.long_name[0] ? ownUser.long_name : self);
+    if (!takSend(&packet)) {
+        toast("The message could not be sent");
+        return;
+    }
+    const uint8_t channel = takChannel();
+    uint32_t time = now();
+    appendMessage(channel, Message{ownNode, time, 0, LogMessage::eDefault, true, chat.message, 0, 0});
+    controller->storeTextMessage(ownNode, UINT32_MAX, channel, time, 0, chat.message);
+    toast(("Sent to the team on # " + chatName(channel)).c_str());
+    dirty = true;
+}
+
+bool KeyboardView_320x240::teamEdit(Setting what, const std::string &text, uint32_t)
+{
+    if (what != Setting::TakChat)
+        return false;
+    takSendChat(text);
+    return true;
+}
+
+// -------- the TAK screen: Home while TAK mode is on --------
+
+/**
+ * Everything of TAK on one screen: who this device is on the team, a plot of the members around it, the
+ * roster by distance, and what the keys do. Up and Down pick a member, OK opens its menu, Left and Right
+ * change the range of the plot, and a letter each: C writes to the team, S raises or cancels the alarm, M
+ * opens the map on the team, T shows the ordinary tiles, E the settings of the team.
+ */
+void KeyboardView_320x240::renderTakHome(void)
+{
+    const int32_t height = lv_obj_get_height(content);
+    const NodeRecord *own = nodeStore.find(ownNode);
+    const bool here = own && own->position.hasCoordinates();
+    const std::vector<uint32_t> roster = takRoster();
+    takHomeFocus = roster.empty() ? 0 : std::min(takHomeFocus, roster.size() - 1);
+    const size_t alerts = takAlerts();
+
+    // who this device is, or the alarm that is up
+    const uint32_t color = teamColor(prefs.takTeam ? prefs.takTeam : 10);
+    const bool alarm = takOwnAlert || alerts;
+    lv_obj_t *band = glass(content, 4, 3, c_width - 8, 22, alarm ? 0xB3261E : c_surface, 6);
+    if (alarm) {
+        lv_obj_set_style_bg_opa(band, LV_OPA_COVER, LV_PART_MAIN);
+        std::string text = takOwnAlert ? "MY ALARM IS UP  ·  S: cancel" : "";
+        if (!takOwnAlert) {
+            for (const uint32_t nodeNum : roster) {
+                if (takMembers.at(nodeNum).alert) {
+                    text = std::string(takAlertName(takMembers.at(nodeNum).alert)) + ": " + takName(nodeNum);
+                    break;
+                }
+            }
+        }
+        label(band, 6, 3, c_width - 24, font12, 0xFFFFFF, text.c_str());
+    } else {
+        lv_obj_set_style_radius(box(band, 5, 5, 12, 12, color), 6, LV_PART_MAIN);
+        const std::string callsign = hasOwnUser && ownUser.long_name[0] ? ownUser.long_name : shortName(ownNode);
+        label(band, 23, 3, 118, font12, c_text, callsign.c_str());
+        char state[48];
+        snprintf(state, sizeof(state), "%s · %s", roleName(prefs.takRole), here ? "located" : "no position");
+        label(band, 144, 3, c_width - 8 - 150, font12, here ? c_muted : c_focus, state, LV_TEXT_ALIGN_RIGHT);
+    }
+
+    // the plot: this device in the middle, north at the top, the members where they are
+    const int32_t top = 28, bottom = height - 20;
+    const int32_t radius = (bottom - top) / 2 - 9, cx = 6 + radius + 8, cy = top + (bottom - top) / 2 + 2;
+    double farthest = 0;
+    struct Dot {
+        uint32_t node;
+        geo::Leg leg;
+    };
+    std::vector<Dot> dots;
+    for (const uint32_t nodeNum : roster) {
+        const NodeRecord *node = nodeStore.find(nodeNum);
+        if (!here || !node || !node->position.hasCoordinates())
+            continue;
+        const geo::Leg leg = geo::leg(own->position.latitude, own->position.longitude, node->position.latitude, node->position.longitude);
+        dots.push_back(Dot{nodeNum, leg});
+        // someone a continent away does not set the scale: they stand at the rim
+        if (leg.meters <= c_plotRanges[c_plotRangeCount - 1])
+            farthest = std::max(farthest, leg.meters);
+    }
+    takRange = std::min<uint8_t>(takRange, c_plotRangeCount - 1);
+    double range = c_plotRanges[takRange];
+    if (takRange == 0) {
+        // wide enough for everyone: the next round number above the farthest member
+        range = 250;
+        for (uint8_t i = 1; i < c_plotRangeCount && range < farthest * 1.05; i++)
+            range = c_plotRanges[i];
+    }
+    for (int32_t ring = 1; ring <= 3; ring++) {
+        const int32_t r = radius * ring / 3;
+        outline(plain(content, cx - r, cy - r, 2 * r + 1, 2 * r + 1), ring == 3 ? c_scrollbar : c_border, 1, LV_RADIUS_CIRCLE);
+    }
+    box(content, cx - radius, cy, 2 * radius + 1, 1, c_border);
+    box(content, cx, cy - radius, 1, 2 * radius + 1, c_border);
+    label(content, cx - 4, cy - radius - 13, 0, font12, c_muted, "N");
+    char scale[24];
+    geo::distanceText(range, imperialUnits(), scale, sizeof(scale));
+    label(content, 6, bottom - 13, 0, font12, c_muted, (std::string(takRange ? "" : "~") + scale).c_str());
+    size_t outside = 0;
+    const uint32_t picked = roster.empty() ? 0 : roster[takHomeFocus];
+    for (int pass = 0; pass < 2; pass++) {
+        // the picked member is drawn last, on top of the others
+        for (const Dot &dot : dots) {
+            if ((dot.node == picked) != (pass == 1))
+                continue;
+            const TakMember &member = takMembers.at(dot.node);
+            double reach = dot.leg.meters / range;
+            const bool beyond = reach > 1.0;
+            if (beyond) {
+                outside += pass == 0 || dot.node == picked;
+                if (dot.node != picked)
+                    continue; // only the picked one is shown at the rim
+                reach = 1.0;
+            }
+            const double angle = dot.leg.bearing * M_PI / 180.0;
+            const int32_t x = cx + (int32_t)lround(sin(angle) * reach * radius), y = cy - (int32_t)lround(cos(angle) * reach * radius);
+            const uint32_t ink = member.alert ? 0xFF3B30 : teamColor(member.team);
+            if (dot.node == picked && !barFocus)
+                outline(plain(content, x - 8, y - 8, 17, 17), c_focus, 2, LV_RADIUS_CIRCLE);
+            lv_obj_t *mark = box(content, x - 4, y - 4, 9, 9, ink);
+            outline(mark, 0x000000, 1, beyond ? 1 : LV_RADIUS_CIRCLE);
+            if (dot.node == picked && !barFocus)
+                label(content, x > cx + 30 ? x - 10 - 8 * (int32_t)std::min<size_t>(takName(dot.node).size(), 8) : x + 11, y - 8, 0, font12,
+                      c_text, takName(dot.node).substr(0, 8).c_str());
+        }
+    }
+    lv_obj_set_style_radius(box(content, cx - 3, cy - 3, 7, 7, c_focus), LV_RADIUS_CIRCLE, LV_PART_MAIN);
+
+    // the roster beside it, by distance
+    const int32_t left = cx + radius + 12, width = c_width - left - 4;
+    if (roster.empty()) {
+        label(content, left, top + 6, width, font14, c_text, "No one yet");
+        lv_obj_t *note = label(content, left, top + 28, 0, font12, c_muted, here ? "Listening for the team." : "Listening. Your own position is not known yet.");
+        lv_obj_set_width(note, width);
+        lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
+    }
+    const int32_t rowHeight = (bottom - top) / (int32_t)c_homeRows;
+    takHomeTop = scrollTop(takHomeTop, takHomeFocus, roster.size(), c_homeRows);
+    const uint32_t time = now();
+    for (size_t i = takHomeTop; i < roster.size() && i < takHomeTop + c_homeRows; i++) {
+        const uint32_t nodeNum = roster[i];
+        const TakMember &member = takMembers.at(nodeNum);
+        const bool focused = i == takHomeFocus && !barFocus;
+        const int32_t y = top + (int32_t)(i - takHomeTop) * rowHeight;
+        lv_obj_t *row = glass(content, left, y, width, rowHeight - 2, member.alert ? 0x5A1410 : c_surface, 6);
+        if (focused)
+            focusFrame(row, true, 6);
+        lv_obj_set_style_radius(box(row, 4, (rowHeight - 2) / 2 - 5, 9, 9, teamColor(member.team)), LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_t *name = label(row, 17, 0, width - 22, font14, c_text, takName(nodeNum).c_str());
+        char line[40] = "";
+        const auto at = std::find_if(dots.begin(), dots.end(), [nodeNum](const Dot &dot) { return dot.node == nodeNum; });
+        if (member.alert) {
+            snprintf(line, sizeof(line), "%s", takAlertName(member.alert));
+        } else if (at != dots.end()) {
+            char distance[16];
+            geo::distanceText(at->leg.meters, imperialUnits(), distance, sizeof(distance));
+            snprintf(line, sizeof(line), "%s %s", distance, geo::cardinal(at->leg.bearing));
+        } else {
+            snprintf(line, sizeof(line), "no position");
+        }
+        const bool stale = validTime(time) && time > member.heard + c_staleSecs;
+        lv_obj_t *sub = label(row, 17, 16, width - 22, font12,
+                              member.alert ? 0xFFB4AB : stale ? c_focusHint : focused ? c_focusMuted : c_muted,
+                              (std::string(line) + (stale && !member.alert ? " · stale" : "")).c_str());
+        if (focused) {
+            marquee(name);
+            marquee(sub);
+        }
+    }
+    listScrollbar(content, top, takHomeTop, roster.size(), c_homeRows, rowHeight);
+
+    // what the letters do
+    label(content, 0, height - 17, c_width, font12, c_focusHint,
+          takOwnAlert ? "C chat   S cancel alarm   M map   E team   T tiles" : "C chat   S alarm   M map   E team   T tiles", LV_TEXT_ALIGN_CENTER);
+    (void)outside;
+}
+
+/**
+ * The keys of the TAK screen; false leaves the key to Home as it is without TAK.
+ */
+bool KeyboardView_320x240::takHomeKey(uint32_t key)
+{
+    if (takTiles) {
+        // on the ordinary tiles for a while: T goes back
+        if (key == 't' || key == 'T') {
+            takTiles = false;
+            dirty = true;
+            return true;
+        }
+        return false;
+    }
+    const size_t count = takMembers.size();
+    switch (key) {
+    case LV_KEY_UP:
+        if (takHomeFocus > 0)
+            takHomeFocus--;
+        return true;
+    case LV_KEY_DOWN:
+        if (takHomeFocus + 1 < count)
+            takHomeFocus++;
+        else
+            barFocus = true; // below the roster is the tab bar
+        return true;
+    case LV_KEY_LEFT:
+        takRange = takRange > 1 ? takRange - 1 : 0;
+        return true;
+    case LV_KEY_RIGHT:
+        if (takRange + 1 < c_plotRangeCount)
+            takRange++;
+        return true;
+    case 'c':
+    case 'C':
+        openEditor(Setting::TakChat, "To the team", "", c_chatMax, "Message", ("Goes out on # " + chatName(takChannel())).c_str());
+        return true;
+    case 's':
+    case 'S':
+        if (takOwnAlert)
+            openPicker(Setting::TakSos, "Cancel my alarm?", {"No, leave it up", "Yes, cancel the alarm"}, {0, 2}, -1, "");
+        else
+            openPicker(Setting::TakSos, "Raise the alarm?", {"No", "Yes, send a 911 alert to the team"}, {0, 1}, -1,
+                       ("Everyone on # " + chatName(takChannel()) + " is alerted").c_str());
+        return true;
+    case 'm':
+    case 'M':
+        if (!takMembers.empty())
+            setMapView(c_viewTeam);
+        switchTab(Tab::Map);
+        return true;
+    case 'e':
+    case 'E':
+        openApp(App::Team);
+        teamFocus = 0;
+        return true;
+    case 't':
+    case 'T':
+        takTiles = true;
+        toast("The tiles. T: back to the team");
+        dirty = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+void KeyboardView_320x240::takHomeActivate(void)
+{
+    const std::vector<uint32_t> roster = takRoster();
+    if (takHomeFocus < roster.size())
+        openNodeMenu(roster[takHomeFocus]);
+    else
+        openApp(App::Team);
 }
 
 #endif

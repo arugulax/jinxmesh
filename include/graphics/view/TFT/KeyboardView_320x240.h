@@ -269,6 +269,9 @@ class KeyboardView_320x240 : public MeshtasticView
         MecpNote,
         TakTeam,
         TakRole,
+        TakChat,
+        TakSos,
+        TakChannel,
         MecpTo,
         MecpMenu,
         MecpDeleteAll,
@@ -473,6 +476,7 @@ class KeyboardView_320x240 : public MeshtasticView
     struct Prefs {
         bool takMode = false;   // the position goes out as a TAK team member, and the team is shown
         uint8_t takTeam = 0, takRole = 0; // a meshtastic_Team and a meshtastic_MemberRole; 0: cyan, team member
+        uint8_t takChannel = 0xFF;        // the channel alarms and chat go out on; 0xFF: the first that shares the position
         uint8_t keyLight = 2;   // 0 off, 1 on, 2 on while keys are in use
         uint16_t keyLightSecs = 10; // how long the keys stay lit after a key, in the mode "while in use"
         uint8_t lookMode = 0;   // 0: the look is the one chosen (light, below); 1: light by day, dark by night
@@ -629,6 +633,21 @@ class KeyboardView_320x240 : public MeshtasticView
     void teamActivate(void);
     bool teamPick(Setting what, uint32_t value, uint32_t target);
     void demoTeam(void); // the demo data's team members, through the same packets the mesh brings
+    // the TAK screen that stands in for Home while TAK mode is on
+    bool takTiles = false;       // the ordinary tiles are shown for now
+    size_t takHomeFocus = 0, takHomeTop = 0;
+    uint8_t takRange = 0;        // step of the plot's range; 0: wide enough for everyone
+    bool takOwnAlert = false;    // the own alarm is up
+    uint32_t takAlertSerial = 0; // numbers the own alarms, so that a cancel names the right one
+    bool takHome(void) const { return prefs.takMode && !takTiles && !rnsBuild(); }
+    void renderTakHome(void);
+    bool takHomeKey(uint32_t key);
+    void takHomeActivate(void);
+    uint8_t takChannel(void) const;
+    bool takSend(const void *packet);
+    void takSendAlert(bool cancel);
+    void takSendChat(const std::string &text);
+    bool teamEdit(Setting what, const std::string &text, uint32_t target);
     // Plugins: apps written in Lua (KeyboardViewPlugins.cpp)
     struct PluginInfo {
         std::string id;    // the file's name without ".lua"

@@ -259,6 +259,8 @@ void KeyboardView_320x240::loadPrefs(void)
             prefs.takTeam = (uint8_t)std::clamp(number, 0, 14);
         else if (key == "takRole")
             prefs.takRole = (uint8_t)std::clamp(number, 0, 8);
+        else if (key == "takChannel")
+            prefs.takChannel = number >= 0 && number < c_max_channels ? (uint8_t)number : 0xFF;
         else if (key == "keyLightSecs")
             prefs.keyLightSecs = (uint16_t)std::clamp(number, 2, 3600);
         else if (key == "lookMode")
@@ -448,8 +450,8 @@ void KeyboardView_320x240::savePrefs(void)
     snprintf(buf, sizeof(buf), "keyLightSecs=%u\nlookMode=%u\ndayStart=%u\nnightStart=%u\n", (unsigned)prefs.keyLightSecs,
              (unsigned)prefs.lookMode, (unsigned)prefs.dayStart, (unsigned)prefs.nightStart);
     out += buf;
-    snprintf(buf, sizeof(buf), "takMode=%u\ntakTeam=%u\ntakRole=%u\n", (unsigned)prefs.takMode, (unsigned)prefs.takTeam,
-             (unsigned)prefs.takRole);
+    snprintf(buf, sizeof(buf), "takMode=%u\ntakTeam=%u\ntakRole=%u\ntakChannel=%u\n", (unsigned)prefs.takMode,
+             (unsigned)prefs.takTeam, (unsigned)prefs.takRole, (unsigned)prefs.takChannel);
     out += buf;
     snprintf(buf, sizeof(buf), "backdropDark=%u\nbackdropLight=%u\nlargeText=%u\n", (unsigned)prefs.backdropDark,
              (unsigned)prefs.backdropLight, (unsigned)prefs.largeText);
@@ -1348,6 +1350,7 @@ bool KeyboardView_320x240::extraEdit(Setting what, const std::string &text, uint
     }
     if (what != Setting::Search)
         return mapEdit(what, text, target) || filesEdit(what, text, target) || mecpEdit(what, text, target) ||
+               teamEdit(what, text, target) ||
                compassEdit(what, text, target) || routeEdit(what, text, target);
 
     const std::string needle = folded(trimmedText(text).c_str());
