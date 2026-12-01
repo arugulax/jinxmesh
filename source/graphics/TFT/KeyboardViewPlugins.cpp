@@ -235,7 +235,7 @@ struct PluginApi {
     static int uiRect(lua_State *L)
     {
         lv_obj_t *parent = canvas(L);
-        lv_obj_t *obj = box(parent, intArg(L, 1), intArg(L, 2), std::max(intArg(L, 3), 1), std::max(intArg(L, 4), 1),
+        lv_obj_t *obj = box(parent, intArg(L, 1), intArg(L, 2), std::max<int32_t>(intArg(L, 3), 1), std::max<int32_t>(intArg(L, 4), 1),
                             colorArg(L, 5, c_surface));
         lv_obj_set_style_radius(obj, (int32_t)luaL_optnumber(L, 6, 0), LV_PART_MAIN);
         return 0;
@@ -245,7 +245,7 @@ struct PluginApi {
     static int uiFrame(lua_State *L)
     {
         lv_obj_t *parent = canvas(L);
-        lv_obj_t *obj = plain(parent, intArg(L, 1), intArg(L, 2), std::max(intArg(L, 3), 1), std::max(intArg(L, 4), 1));
+        lv_obj_t *obj = plain(parent, intArg(L, 1), intArg(L, 2), std::max<int32_t>(intArg(L, 3), 1), std::max<int32_t>(intArg(L, 4), 1));
         outline(obj, colorArg(L, 5, c_border), 1, (int32_t)luaL_optnumber(L, 6, 0));
         return 0;
     }
@@ -254,7 +254,7 @@ struct PluginApi {
     static int uiCircle(lua_State *L)
     {
         lv_obj_t *parent = canvas(L);
-        const int32_t x = intArg(L, 1), y = intArg(L, 2), r = std::max(intArg(L, 3), 1);
+        const int32_t x = intArg(L, 1), y = intArg(L, 2), r = std::max<int32_t>(intArg(L, 3), 1);
         const uint32_t color = colorArg(L, 4, c_text);
         if (lua_toboolean(L, 5)) {
             lv_obj_set_style_radius(box(parent, x - r, y - r, 2 * r + 1, 2 * r + 1, color), LV_RADIUS_CIRCLE, LV_PART_MAIN);
