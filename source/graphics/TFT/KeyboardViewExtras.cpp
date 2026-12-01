@@ -1313,7 +1313,7 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         return true;
     default:
         return mapPick(what, value, target) || filesPick(what, value, target) || appsPick(what, value, target) ||
-               mecpPick(what, value, target) || tripPick(what, value, target) || teamPick(what, value, target) ||
+               mecpPick(what, value, target) || tripPick(what, value, target) || teamPick(what, value, target) || fetchPick(what, value, target) ||
                compassPick(what, value, target) || clockPick(what, value, target) || routePick(what, value, target);
     }
 }

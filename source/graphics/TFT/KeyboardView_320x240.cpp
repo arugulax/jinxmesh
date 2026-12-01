@@ -1241,6 +1241,8 @@ void KeyboardView_320x240::packetReceived(const meshtastic_MeshPacket &p)
         handleTak(p);
     if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_PRIVATE_APP)
         handleInvite(p);
+    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_STORE_FORWARD_APP)
+        handleStoreForward(p);
 }
 
 void KeyboardView_320x240::updateChannelConfig(const meshtastic_Channel &ch)
@@ -2135,6 +2137,8 @@ void KeyboardView_320x240::loadDemoData(void)
     add(0x4b9cc0ff, 0x4b9cc0ff, 86400, "Boots are on the porch");
     add(0, 0x4b7fd1ae, 50 * 60, "Ridge repeater back on solar");
     demoTeam();
+    if (getenv("KBVIEW_SF_DEMO"))
+        demoFetch();
     add(0, 0x4bf2a7b8, 31 * 60, "MECP/1/M01 P01 2pax 44.27310,-72.57140 @1432 ~W1ABC on the lower trail");
     add(0, 0x4b9cc0ff, 29 * 60, "MECP/3/R01 R03 20min");
     const uint32_t asked = add(1, 0x4bf2a7b8, 11 * 60, "Anyone copy from the ridge?");

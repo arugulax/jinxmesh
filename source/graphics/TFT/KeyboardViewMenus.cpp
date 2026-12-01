@@ -586,6 +586,9 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         case 12:
             openQuickReplies(target);
             break;
+        case 14:
+            openFetch(target);
+            break;
         case 13:
             // a channel's own tile on Home
             if (channel) {
@@ -1077,6 +1080,7 @@ void KeyboardView_320x240::openChatMenu(uint32_t key)
             const Tile tile = (Tile)((uint8_t)Tile::Channel0 + key);
             add(std::find(homeTiles.begin(), homeTiles.end(), tile) == homeTiles.end() ? "Add to Home" : "Remove from Home", 13);
         }
+        add("Fetch missed messages", 14);
         add("Channel settings", 4);
         add("Search messages", 7);
         if (any)

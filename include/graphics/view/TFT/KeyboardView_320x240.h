@@ -274,6 +274,8 @@ class KeyboardView_320x240 : public MeshtasticView
         TakChannel,
         TakInviteNode,
         TakJoin,
+        FetchSpan,
+        FetchServer,
         MecpTo,
         MecpMenu,
         MecpDeleteAll,
@@ -608,6 +610,16 @@ class KeyboardView_320x240 : public MeshtasticView
     void savePrefs(void);
     void openControl(size_t focus = 0);
     void controlStep(uint32_t row, int32_t step);
+    // Fetching missed messages from a store-and-forward server (KeyboardViewFetch.cpp)
+    std::map<uint32_t, uint32_t> sfServers; // the servers heard, and when
+    uint32_t sfMinutes = 0;                 // the span that is being asked for
+    uint8_t sfChannel = 0;                  // the channel the request goes out on
+    uint32_t sfExpected = 0, sfTaken = 0, sfKnown = 0; // of the answer that is coming in: announced, new, here already
+    void handleStoreForward(const meshtastic_MeshPacket &p);
+    void openFetch(uint32_t fromChat);
+    bool fetchPick(Setting what, uint32_t value, uint32_t target);
+    void sendFetch(uint32_t server);
+    void demoFetch(void);
     // Team: TAK on the mesh (KeyboardViewTeam.cpp)
     struct TakMember {
         std::string callsign;
