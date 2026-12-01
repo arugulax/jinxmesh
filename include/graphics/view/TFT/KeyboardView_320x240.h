@@ -277,6 +277,9 @@ class KeyboardView_320x240 : public MeshtasticView
         RnsInterval,
         RnsStatus,
         RnsTransport,
+        RnsCollect,
+        RnsNode,
+        RnsSync,
         TimerMenu,
         TimerLength,
     };
