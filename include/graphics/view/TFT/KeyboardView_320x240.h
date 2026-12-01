@@ -281,6 +281,10 @@ class KeyboardView_320x240 : public MeshtasticView
         RnsNode,
         RnsSync,
         RnsSharePosition,
+        RnsLoraNetwork,
+        RnsLoraPassphrase,
+        RnsTcpNetwork,
+        RnsTcpPassphrase,
         TimerMenu,
         TimerLength,
     };

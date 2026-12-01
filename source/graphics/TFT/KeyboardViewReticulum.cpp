@@ -57,6 +57,9 @@ typedef struct {
     uint32_t held, collected;
     char sync_result[48]; // how the last collection went
     uint8_t share_position; // the own position goes with every message
+    char lora_network[33], tcp_network[33]; // network names; the passphrases are never given out
+    uint8_t lora_closed, tcp_closed;        // the interface takes only packets of its network
+    uint8_t lora_has_passphrase, tcp_has_passphrase;
 } jinxmesh_rns_status_t;
 
 int jinxmesh_rns_status(jinxmesh_rns_status_t *out) __attribute__((weak));
@@ -222,10 +225,14 @@ void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::RnsCoding, "Coding rate", buf});
         snprintf(buf, sizeof(buf), "%d dBm", (int)s.power_dbm);
         rows.push_back({Setting::RnsPower, "Transmit power", buf});
+        rows.push_back({Setting::RnsLoraNetwork, "LoRa network name", s.lora_network[0] ? s.lora_network : "None"});
+        rows.push_back({Setting::RnsLoraPassphrase, "LoRa passphrase", s.lora_has_passphrase ? "Set" : "None"});
         rows.push_back({Setting::RnsTransport, "Relay for others", s.transport ? "On" : "Off"});
         rows.push_back({Setting::RnsServer, "Server on Wi-Fi", s.tcp_host[0] ? s.tcp_host : "None"});
         snprintf(buf, sizeof(buf), "%u", (unsigned)s.tcp_port);
         rows.push_back({Setting::RnsPort, "Server port", buf});
+        rows.push_back({Setting::RnsTcpNetwork, "Server network name", s.tcp_network[0] ? s.tcp_network : "None"});
+        rows.push_back({Setting::RnsTcpPassphrase, "Server passphrase", s.tcp_has_passphrase ? "Set" : "None"});
         break;
     }
     default:
@@ -408,6 +415,17 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
         openPicker(Setting::RnsPower, "Transmit power", std::move(items), std::move(values), current,
                    "Keep to what is legal where you are. After a restart");
         return true;
+    case Setting::RnsLoraNetwork:
+    case Setting::RnsTcpNetwork:
+        if (have)
+            openEditor(row.id, "Network name", row.id == Setting::RnsLoraNetwork ? s.lora_network : s.tcp_network, 32, "None",
+                       "With the passphrase it closes the interface to others. After a restart");
+        return true;
+    case Setting::RnsLoraPassphrase:
+    case Setting::RnsTcpPassphrase:
+        // never shown again: typed anew each time
+        openEditor(row.id, "Passphrase", "", 64, "None", "Empty takes it away. It is not shown again. After a restart");
+        return true;
     case Setting::RnsServer:
         if (have)
             openEditor(Setting::RnsServer, "Reticulum server on Wi-Fi", s.tcp_host, 63, "Address or name",
@@ -481,6 +499,21 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text)
         else
             toast("Not saved");
         break;
+    case Setting::RnsLoraNetwork:
+    case Setting::RnsTcpNetwork:
+    case Setting::RnsLoraPassphrase:
+    case Setting::RnsTcpPassphrase: {
+        const char *key = what == Setting::RnsLoraNetwork      ? "lora_network"
+                          : what == Setting::RnsTcpNetwork     ? "tcp_network"
+                          : what == Setting::RnsLoraPassphrase ? "lora_passphrase"
+                                                               : "tcp_passphrase";
+        // a passphrase goes in as typed: spaces at its ends are part of it
+        const bool secret = what == Setting::RnsLoraPassphrase || what == Setting::RnsTcpPassphrase;
+        toast(jinxmesh_rns_set && jinxmesh_rns_set(key, secret ? text.c_str() : value.c_str()) == 1 ? "Saved. It applies after a restart"
+                                                                                                   : "Too long",
+              3000);
+        break;
+    }
     case Setting::RnsNode:
         toast(jinxmesh_rns_set && jinxmesh_rns_set("pnode", value.c_str()) == 1 ? "Saved. It applies after a restart"
                                                                                : "Type auto, none or a 32 digit address",
