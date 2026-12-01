@@ -16,7 +16,10 @@ a newer dictionary in the apps needs a newer firmware. Chat messages of TAK are 
 any others. While TAK mode is on, Home is a TAK screen of its own: the own callsign, team and role, a plot of
 the members around the device, the roster by distance, and one letter per action (C a message to the team,
 S the alarm or its cancellation, M the map on the team, E the settings, T the ordinary tiles). Alarms and
-chat messages are sent as well as read. Not read yet: markers, drawings, routes, aircraft
+chat messages are sent as well as read. A team is set up on another device from the Team screen: "Invite a
+node" sends the team's channel to one device, encrypted to that device's own key, and the device asks
+before it joins; the team can also be saved to the card and loaded from it (`/apps/team/team.cfg`, which
+holds the channel's key), and phones scan the channel's QR code. Not read yet: markers, drawings, routes, aircraft
 tracks and messages sent in fragments.
 
 Plugins (new, interface version 1, in both builds): apps written in Lua, one text file each. They are
