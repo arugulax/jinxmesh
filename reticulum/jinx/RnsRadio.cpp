@@ -21,8 +21,13 @@
 #include <RadioLib.h>
 #include <SPI.h>
 
+// as main.cpp defines it: with the SD card on the same bus it is a second name for that bus's one object
 #if defined(HW_SPI1_DEVICE)
-extern SPIClass SPI1; // main.cpp
+#if defined(HAS_SDCARD) && defined(SDCARD_USE_SPI1)
+extern SPIClass &SPI1;
+#else
+extern SPIClass SPI1;
+#endif
 #endif
 
 namespace
