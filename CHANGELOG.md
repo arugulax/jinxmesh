@@ -13,8 +13,11 @@ it reads the TAK packets of others: team members with callsign, color, role, bat
 roster and on the map (which gets a Team view), alarms with a sound, and chat messages as messages of
 the channel. Packets from phones are compressed with the dictionary of Meshtastic's TAKPacket-SDK 0.11.0;
 a newer dictionary in the apps needs a newer firmware. Chat messages of TAK are kept across a restart like
-any others. Not read yet: markers, drawings, routes, aircraft
-tracks and messages sent in fragments. Not sent yet: alarms and chat.
+any others. While TAK mode is on, Home is a TAK screen of its own: the own callsign, team and role, a plot of
+the members around the device, the roster by distance, and one letter per action (C a message to the team,
+S the alarm or its cancellation, M the map on the team, E the settings, T the ordinary tiles). Alarms and
+chat messages are sent as well as read. Not read yet: markers, drawings, routes, aircraft
+tracks and messages sent in fragments.
 
 Plugins (new, interface version 1, in both builds): apps written in Lua, one text file each. They are
 listed on the Apps tab below the firmware's apps and come from `/plugins/` on the card or with the
