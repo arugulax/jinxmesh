@@ -1366,6 +1366,9 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
         }
         break;
     }
+    case meshtastic_PortNum_ATAK_PLUGIN:
+    case meshtastic_PortNum_ATAK_PLUGIN_V2:
+        break; // TAK packets: a view that knows them took them in packetReceived()
     case meshtastic_PortNum_SIMULATOR_APP:
         break;
     default:

@@ -546,6 +546,19 @@ void KeyboardView_320x240::renderTeam(void)
         lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
         return;
     }
+    // the position goes out on the channels that share positions; with none, no one sees this device
+    bool shared = false;
+    for (uint8_t i = 0; i < c_max_channels; i++)
+        shared = shared || (channelInfo[i].enabled && channelInfo[i].precision > 0);
+    if (!shared) {
+        lv_obj_t *note = label(content, 10, top + 6, 0, font12, c_focus,
+                               "No channel shares your position, so the team does not see you. Chats, hold OK on a "
+                               "channel, Position.");
+        lv_obj_set_width(note, c_width - 20);
+        lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
+        if (roster.empty())
+            return;
+    }
     if (roster.empty()) {
         lv_obj_t *note = label(content, 10, top + 10, 0, font12, c_muted,
                                "No team member heard yet.");
