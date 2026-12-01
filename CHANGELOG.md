@@ -12,7 +12,8 @@ of your choice) in place of the ordinary position report, so that ATAK and the M
 it reads the TAK packets of others: team members with callsign, color, role, battery and position in a
 roster and on the map (which gets a Team view), alarms with a sound, and chat messages as messages of
 the channel. Packets from phones are compressed with the dictionary of Meshtastic's TAKPacket-SDK 0.11.0;
-a newer dictionary in the apps needs a newer firmware. Not read yet: markers, drawings, routes, aircraft
+a newer dictionary in the apps needs a newer firmware. Chat messages of TAK are kept across a restart like
+any others. Not read yet: markers, drawings, routes, aircraft
 tracks and messages sent in fragments. Not sent yet: alarms and chat.
 
 Plugins (new, interface version 1, in both builds): apps written in Lua, one text file each. They are
