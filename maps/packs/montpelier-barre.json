@@ -1,0 +1,13 @@
+{
+  "style": "topo",
+  "name": "USGS Topo, Montpelier and Barre",
+  "attribution": "USGS The National Map",
+  "west": -72.72,
+  "south": 44.12,
+  "east": -72.40,
+  "north": 44.34,
+  "zoom_min": 6,
+  "zoom_max": 15,
+  "pad_below": 12,
+  "center_zoom": 12
+}

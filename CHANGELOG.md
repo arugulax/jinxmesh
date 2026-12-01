@@ -22,6 +22,12 @@ before it joins; the team can also be saved to the card and loaded from it (`/ap
 holds the channel's key), and phones scan the channel's QR code. Not read yet: markers, drawings, routes, aircraft
 tracks and messages sent in fragments.
 
+Fetch missed messages (JinxMesh-Meshtastic): a channel's menu asks a store-and-forward server for the
+messages of the last hour to the last day. What comes back is filed into its chats, kept across a restart
+and not taken twice. The server is the one that was heard (by its heartbeat or an earlier answer); with
+none heard, routers and favorites are offered to try. A server answers only on a private channel, and it
+does not send when a message was written, so a fetched message carries the time it came in.
+
 Plugins (new, interface version 1, in both builds): apps written in Lua, one text file each. They are
 listed on the Apps tab below the firmware's apps and come from `/plugins/` on the card or with the
 firmware. A plugin draws its screen, takes keys, reads the node list and keeps a little data; it cannot
