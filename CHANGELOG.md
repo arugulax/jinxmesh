@@ -20,7 +20,8 @@ version followed by the JinxMesh firmware commit.
   are not acknowledged: until the list is opened or one of them is answered.
 - A reply for range tests: a received message's menu starts with "Reply: 2 hops to Montpelier, VT", how
   many hops the message took and the town and state this device is in, sent as a reply to it. The hops are
-  known for messages that came in since the last restart; the town needs the town data on the card.
+  kept with the message across restarts; a message that does not say how far it came is answered with the
+  hops its sender was last heard over. The town needs the town data on the card.
 
 ## 2026-12-01-1557 (2.8.3.9e2eee3)
 
