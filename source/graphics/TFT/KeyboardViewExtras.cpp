@@ -941,9 +941,18 @@ void KeyboardView_320x240::newReaction(uint32_t from, uint32_t to, uint8_t ch, c
     newTextMessage(from, to, ch, emoji, msgtime, id, replyId);
 }
 
+uint8_t KeyboardView_320x240::messageHops(const Message &msg)
+{
+    if (msg.hops != 0xFF)
+        return msg.hops;
+    // the message did not say: how far its sender was when it was last heard is the next best thing
+    const NodeRecord *node = nodeStore.find(msg.from);
+    return node && node->hopsAway >= 0 ? (uint8_t)node->hopsAway : 0xFF;
+}
+
 std::string KeyboardView_320x240::rangeReply(uint8_t hops)
 {
-    std::string text = hops == 1 ? "1 hop" : std::to_string(hops) + " hops";
+    std::string text = hops == 0xFF ? "Heard" : hops == 1 ? "1 hop" : std::to_string(hops) + " hops";
     const NodeRecord *own = nodeStore.find(ownNode);
     if (own && own->position.hasCoordinates() && openTowns()) {
         const TownIndex::Place &place = ownPlace();
@@ -951,7 +960,7 @@ std::string KeyboardView_320x240::rangeReply(uint8_t hops)
             // the area is "Washington County, VT": the state is what follows its last comma
             const size_t comma = place.town.area.rfind(", ");
             const std::string state = comma == std::string::npos ? place.town.area : place.town.area.substr(comma + 2);
-            text += " to " + place.town.name + (state.empty() ? "" : ", " + state);
+            text += (hops == 0xFF ? " in " : " to ") + place.town.name + (state.empty() ? "" : ", " + state);
         }
     }
     return text;
@@ -979,9 +988,9 @@ void KeyboardView_320x240::openMessageMenu(void)
     }
     items.push_back("Delete this message");
     values.push_back(5);
-    if (!msg.own && msg.id && msg.hops != 0xFF) {
+    if (!msg.own) {
         // a range test is answered with how far the message came and where it was heard
-        items.insert(items.begin(), "Reply: " + rangeReply(msg.hops));
+        items.insert(items.begin(), "Reply: " + rangeReply(messageHops(msg)));
         values.insert(values.begin(), 6);
     }
     mecpMessageMenu(msg, items, values);
@@ -1240,8 +1249,8 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         const Message &msg = chat.messages[target];
         if (mecpMessagePick(value, msg))
             return true;
-        if (value == 6 && msg.hops != 0xFF) {
-            sendText(convKey, rangeReply(msg.hops), msg.id);
+        if (value == 6 && !msg.own) {
+            sendText(convKey, rangeReply(messageHops(msg)), msg.id);
             convSelect = -1;
             return true;
         }

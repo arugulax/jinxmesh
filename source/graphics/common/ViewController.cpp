@@ -19,6 +19,7 @@ constexpr const char *logDir = "/messages";
 // the last byte of a logged message, present when it is not an ordinary text
 constexpr uint8_t c_logReaction = 1;
 constexpr uint8_t c_logDeleted = 2; // no text: the message with this id (or this time) was deleted
+constexpr uint8_t c_logHops = 0x10;   // an ordinary text that came over this many hops (0x10 to 0x17)
 
 #if defined(USE_KEYBOARD_VIEW)
 // the keyboard view pages through its history instead of building a widget per message, so it can keep much more
@@ -522,7 +523,8 @@ void ViewController::setConfigRequested(bool required)
 /**
  * Text as it goes into the message log: the packet id and the id it replies to follow the text behind a NUL,
  * where views that read the entry as a C string never look. Texts too long for that are logged without.
- * One more byte follows for what is not an ordinary text (c_logReaction, c_logDeleted).
+ * One more byte follows for what is not an ordinary text (c_logReaction, c_logDeleted) and for how far a
+ * received text came (c_logHops and the hops).
  */
 static size_t logPayload(uint8_t out[messagePayloadSize], const uint8_t *text, size_t len, uint32_t id, uint32_t replyId,
                          uint8_t kind = 0)
@@ -1154,8 +1156,10 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
             view->newTextMessage(p.from, p.to, p.channel, (const char *)p.decoded.payload.bytes, time, p.id,
                                  p.decoded.reply_id);
         uint8_t logged[messagePayloadSize];
+        // how far it came is kept with it: the hops it started with less those it has left
+        const bool hopsKnown = p.hop_start && p.hop_start >= p.hop_limit && p.hop_start - p.hop_limit <= 7;
         const size_t loggedLen = logPayload(logged, p.decoded.payload.bytes, p.decoded.payload.size, p.id, p.decoded.reply_id,
-                                            reaction ? c_logReaction : 0);
+                                            reaction ? c_logReaction : hopsKnown ? c_logHops + (p.hop_start - p.hop_limit) : 0);
         if (!messageLog.append(
                 std::make_unique<LogMessageEnv>(p.from, p.to, p.channel, time, LogMessage::eDefault, false, loggedLen, logged)))
             ILOG_ERROR("Message log is shutting down; incoming message not persisted");

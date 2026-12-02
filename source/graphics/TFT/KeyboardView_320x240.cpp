@@ -1237,7 +1237,9 @@ void KeyboardView_320x240::packetReceived(const meshtastic_MeshPacket &p)
     MeshtasticView::packetReceived(p);
     if (!p.pki_encrypted)
         markHeard(p.from, p.channel);
-    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP) {
+    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+        (p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP || p.decoded.portnum == meshtastic_PortNum_RANGE_TEST_APP ||
+         p.decoded.portnum == meshtastic_PortNum_ALERT_APP || p.decoded.portnum == meshtastic_PortNum_DETECTION_SENSOR_APP)) {
         // how far a text came: the hops it started with less those it has left. A sender that does not say what
         // it started with leaves that unknown.
         rxHopsId = p.id;
@@ -1436,6 +1438,8 @@ void KeyboardView_320x240::restoreMessage(const LogMessage &msg)
     }
     appendMessage(key, Message{msg.from, (uint32_t)msg.time, 0, msg.status, own, std::string((const char *)msg.bytes, length),
                                ids[0], ids[1]});
+    if (!own && kind >= 0x10 && kind <= 0x17)
+        chatFor(key).messages.back().hops = kind - 0x10; // how far it came was logged with it
     if (!own && msg.status == LogMessage::eUnread)
         chatFor(key).unread++;
 }

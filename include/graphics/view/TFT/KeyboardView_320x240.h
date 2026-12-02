@@ -381,7 +381,7 @@ class KeyboardView_320x240 : public MeshtasticView
         uint32_t replyId = 0; // packet id of the message this one answers
         uint8_t reason = 0;   // why it failed, a meshtastic_Routing_Error; known until the device restarts
         bool heard = false;   // another node was heard relaying it
-        uint8_t hops = 0xFF;  // hops a received message took to get here; 0xFF: not known (it is not kept across a restart)
+        uint8_t hops = 0xFF;  // hops a received message took to get here; 0xFF: not known
     };
 
     struct Reaction {
@@ -857,6 +857,8 @@ class KeyboardView_320x240 : public MeshtasticView
     std::vector<Jump> mecpMessages(void) const;
     // "2 hops to Montpelier, VT": what a range test is answered with; without a known town, the hops alone
     std::string rangeReply(uint8_t hops);
+    // the hops a message took, or those its sender was last heard over; 0xFF when neither is known
+    uint8_t messageHops(const Message &msg);
     uint32_t rxHopsId = 0; // the text packet that came in last, and how many hops it took
     uint8_t rxHops = 0xFF;
     size_t mecpWaiting(std::string *newest = nullptr) const; // emergency messages of others not acknowledged yet
