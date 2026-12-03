@@ -84,6 +84,15 @@
 #include <MeshtasticOTA.h>
 #endif
 
+// what a device calls itself until it is given a name: the network it is on
+#if defined(JINX_MESHCORE)
+#define JINX_DEFAULT_NAME "MeshCore"
+#elif defined(JINX_RETICULUM)
+#define JINX_DEFAULT_NAME "Reticulum"
+#else
+#define JINX_DEFAULT_NAME "Meshtastic"
+#endif
+
 NodeDB *nodeDB = nullptr;
 
 // we have plenty of ram so statically alloc this tempbuf (for now)
@@ -2384,7 +2393,7 @@ void NodeDB::installDefaultDeviceState()
 #ifdef USERPREFS_CONFIG_OWNER_LONG_NAME
     snprintf(owner.long_name, sizeof(owner.long_name), (const char *)USERPREFS_CONFIG_OWNER_LONG_NAME);
 #else
-    snprintf(owner.long_name, sizeof(owner.long_name), "Meshtastic %04x", getNodeNum() & 0x0ffff);
+    snprintf(owner.long_name, sizeof(owner.long_name), JINX_DEFAULT_NAME " %04x", getNodeNum() & 0x0ffff);
 #endif
 
     clampLongName(owner.long_name); // vendor userprefs may exceed the local cap
@@ -2873,6 +2882,15 @@ void NodeDB::loadFromDisk()
     // Devicestate saved by firmware that allowed 39-byte names gets clamped on
     // first load; from here on owner never carries more than the local cap.
     clampLongName(owner.long_name);
+#ifdef JINX_BACKEND
+    {
+        // a device that came from a Meshtastic build still carries that build's name for itself
+        char stock[sizeof(owner.long_name)];
+        snprintf(stock, sizeof(stock), "Meshtastic %04x", getNodeNum() & 0x0ffff);
+        if (strcmp(owner.long_name, stock) == 0)
+            snprintf(owner.long_name, sizeof(owner.long_name), JINX_DEFAULT_NAME " %04x", getNodeNum() & 0x0ffff);
+    }
+#endif
 
     state = loadProto(configFileName, meshtastic_LocalConfig_size, sizeof(meshtastic_LocalConfig), &meshtastic_LocalConfig_msg,
                       &config);
