@@ -1417,7 +1417,7 @@ void KeyboardView_320x240::restoreMessage(const LogMessage &msg)
     }
     appendMessage(key, Message{msg.from, (uint32_t)msg.time, 0, msg.status, own, std::string((const char *)msg.bytes, length),
                                ids[0], ids[1]});
-    if (!own && kind >= 0x10 && kind <= 0x17)
+    if (!own && kind >= 0x10 && kind <= 0x4f)
         chatFor(key).messages.back().hops = kind - 0x10; // how far it came was logged with it
     if (!own && msg.status == LogMessage::eUnread)
         chatFor(key).unread++;
@@ -1959,6 +1959,15 @@ void KeyboardView_320x240::renderConversation(void)
                                             LV_PART_MAIN);
             }
             label(header, 0, 0, 0, font12, c_muted, when);
+            if (msg.hops != 0xFF) {
+                // how far it came, when the message said
+                char far[16];
+                if (msg.hops == 0)
+                    snprintf(far, sizeof(far), "direct");
+                else
+                    snprintf(far, sizeof(far), msg.hops == 1 ? "%u hop" : "%u hops", (unsigned)msg.hops);
+                label(header, 0, 0, 0, font12, c_muted, far);
+            }
         }
 
         if (msg.replyId)

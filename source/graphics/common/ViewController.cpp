@@ -19,7 +19,7 @@ constexpr const char *logDir = "/messages";
 // the last byte of a logged message, present when it is not an ordinary text
 constexpr uint8_t c_logReaction = 1;
 constexpr uint8_t c_logDeleted = 2; // no text: the message with this id (or this time) was deleted
-constexpr uint8_t c_logHops = 0x10;   // an ordinary text that came over this many hops (0x10 to 0x17)
+constexpr uint8_t c_logHops = 0x10;   // an ordinary text that came over this many hops (0x10 to 0x4f)
 
 #if defined(USE_KEYBOARD_VIEW)
 // the keyboard view pages through its history instead of building a widget per message, so it can keep much more
@@ -1157,7 +1157,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
                                  p.decoded.reply_id);
         uint8_t logged[messagePayloadSize];
         // how far it came is kept with it: the hops it started with less those it has left
-        const bool hopsKnown = p.hop_start && p.hop_start >= p.hop_limit && p.hop_start - p.hop_limit <= 7;
+        const bool hopsKnown = p.hop_start && p.hop_start >= p.hop_limit && p.hop_start - p.hop_limit <= 63;
         const size_t loggedLen = logPayload(logged, p.decoded.payload.bytes, p.decoded.payload.size, p.id, p.decoded.reply_id,
                                             reaction ? c_logReaction : hopsKnown ? c_logHops + (p.hop_start - p.hop_limit) : 0);
         if (!messageLog.append(

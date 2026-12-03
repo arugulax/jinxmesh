@@ -1287,6 +1287,14 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
             }
             if (msg.own && !messageState(convKey, msg, false).empty())
                 lines.push_back(messageState(convKey, msg, false));
+            if (!msg.own && msg.hops == 0)
+                lines.push_back("Heard directly: no hops");
+            else if (!msg.own && msg.hops != 0xFF) {
+                snprintf(buf, sizeof(buf), msg.hops == 1 ? "Came over %u hop" : "Came over %u hops", (unsigned)msg.hops);
+                lines.push_back(buf);
+            } else if (!msg.own) {
+                lines.push_back("Hops: the message did not say");
+            }
             if (msg.id) {
                 snprintf(buf, sizeof(buf), "Packet %08x", (unsigned)msg.id);
                 lines.push_back(buf);
