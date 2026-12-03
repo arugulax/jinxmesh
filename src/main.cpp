@@ -1063,11 +1063,14 @@ void setup()
                 if (gps) {
                     gpsStatus->observe(&gps->newStatus);
 
+#ifndef JINX_BACKEND
                     // If lora region is unset, disable the gps thread
+                    // (Meshtastic's region decides nothing where the radio is a backend's: the GPS runs)
                     if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET &&
                         config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
                         gps->disable();
                     }
+#endif
                 } else {
                     LOG_DEBUG("Run without GPS");
                 }
