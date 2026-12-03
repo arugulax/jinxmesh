@@ -1299,6 +1299,9 @@ void KeyboardView_320x240::textMessageError(uint32_t requestId, uint8_t reason)
 std::string KeyboardView_320x240::messageState(uint32_t key, const Message &msg, bool brief) const
 {
     const bool direct = key >= c_max_channels;
+    // MeshCore: a channel message is put on the air and nothing comes back, not even that it was relayed
+    if (!direct && mcBuild() && (msg.status == LogMessage::eHeard || msg.status == LogMessage::eAcked))
+        return brief ? "sent" : "Sent. A channel message is not confirmed: whether anyone got it is not known";
     switch (msg.status) {
     case LogMessage::eDefault:
         if (msg.requestId)
