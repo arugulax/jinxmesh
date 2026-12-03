@@ -131,6 +131,10 @@ bool sendChannelData(uint8_t channel, const uint8_t *data, size_t length);
 void advert(bool flood);
 void setName(const char *name);
 void setSharePosition(bool share);
+/// While held the radio neither listens nor sends: no region was chosen yet. May be called before start().
+void holdRadio(bool hold);
+/// New radio settings, in use within seconds.
+void setRadio(const RadioProfile &radio);
 void status(Status &out);
 
 } // namespace jinxmc

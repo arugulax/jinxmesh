@@ -37,6 +37,7 @@ typedef struct {
     uint32_t advert_s;      // seconds between flooded adverts, 0: only when asked
     uint8_t share_position; // the own position goes into the adverts
     uint32_t airtime_ms;
+    uint8_t region_chosen; // 0: the user has not said where the device is, and the radio is off
 } jinxmesh_mc_status_t;
 
 /// 1 when filled, 0 when this build has no MeshCore.

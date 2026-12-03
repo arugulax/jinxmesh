@@ -37,6 +37,7 @@ Config cfg = {};
 Events ev = {};
 bool started = false;
 bool radioOnline = false;
+bool radioHeld = false; // no region was chosen yet: the radio neither listens nor sends
 bool contactsDirty = false;
 Status stats = {};
 bool advertWanted = false, advertFlood = false;
@@ -108,6 +109,8 @@ class Air : public mesh::Radio
     int recvRaw(uint8_t *bytes, int sz) override
     {
         if (!radioOnline) {
+            if (radioHeld)
+                return 0;
             /* A radio that stopped listening is started again, now and then. */
             if (millis() - retryAt < 10000)
                 return 0;
@@ -548,7 +551,7 @@ bool start(const Config &config, const Events &events, const uint8_t *identity, 
     }
     m.self_id.writeTo(identityOut, IDENTITY_LEN);
     const jinx_mc_radio_config_t radio = radioConfig();
-    radioOnline = jinx_mc_radio_start(&radio);
+    radioOnline = !radioHeld && jinx_mc_radio_start(&radio);
     m.begin();
     stats = {};
     nextAdvertMs = millis() + kFirstAdvertMs;
@@ -729,6 +732,25 @@ void setName(const char *name)
 void setSharePosition(bool share)
 {
     cfg.sharePosition = share;
+}
+
+void holdRadio(bool hold)
+{
+    radioHeld = hold;
+    if (hold && radioOnline) {
+        jinx_mc_radio_stop();
+        radioOnline = false;
+    }
+}
+
+void setRadio(const RadioProfile &radio)
+{
+    cfg.radio = radio;
+    if (radioOnline) {
+        // it is started again with the new settings at the next look for a packet
+        jinx_mc_radio_stop();
+        radioOnline = false;
+    }
 }
 
 void status(Status &out)

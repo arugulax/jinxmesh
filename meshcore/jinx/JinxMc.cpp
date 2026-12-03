@@ -66,6 +66,7 @@ struct InFlight {
 
 jinxmc::Config mcConfig = {};
 bool ownName = true; // the name is the device's long name, and follows it
+bool regionChosen = false; // the user said where the device is, or gave radio settings: until then the radio is off
 std::vector<Peer> peers;
 std::vector<InFlight> inFlight;
 uint32_t contactsSavedMs = 0;
@@ -173,6 +174,8 @@ bool applySetting(const std::string &key, const std::string &value)
         mcConfig.advertSeconds = (uint32_t)number;
     } else if (key == "share_position") {
         mcConfig.sharePosition = number != 0;
+    } else if (key == "region_chosen") {
+        regionChosen = number != 0;
     } else {
         return false;
     }
@@ -182,6 +185,8 @@ bool applySetting(const std::string &key, const std::string &value)
 void loadSettings()
 {
     defaults();
+    regionChosen = false;
+    bool sawFrequency = false, sawChoice = false;
     static uint8_t text[768];
     const size_t length = readFile(kConfigFile, text, sizeof(text) - 1);
     text[length] = '\0';
@@ -198,9 +203,14 @@ void loadSettings()
                 value.pop_back();
             if (!applySetting(key, value))
                 LOG_WARN("MeshCore: setting not taken: %s", line);
+            sawFrequency = sawFrequency || key == "frequency_hz";
+            sawChoice = sawChoice || key == "region_chosen";
         }
         line = end ? end + 1 : nullptr;
     }
+    // settings stored before the choice was asked for were a choice
+    if (sawFrequency && !sawChoice)
+        regionChosen = true;
 }
 
 bool saveSettings()
@@ -209,10 +219,10 @@ bool saveSettings()
     const int length =
         snprintf(text, sizeof(text),
                  "name=%s\nfrequency_hz=%u\nbandwidth_hz=%u\nspreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nadvert_s=%u\n"
-                 "share_position=%d\n",
+                 "share_position=%d\nregion_chosen=%d\n",
                  ownName ? "" : mcConfig.name, (unsigned)mcConfig.radio.frequencyHz, (unsigned)mcConfig.radio.bandwidthHz,
                  (unsigned)mcConfig.radio.spreadingFactor, (unsigned)mcConfig.radio.codingRate, (int)mcConfig.radio.powerDbm,
-                 (unsigned)mcConfig.advertSeconds, mcConfig.sharePosition ? 1 : 0);
+                 (unsigned)mcConfig.advertSeconds, mcConfig.sharePosition ? 1 : 0, regionChosen ? 1 : 0);
     return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
 }
 
@@ -764,6 +774,9 @@ bool startMeshCore()
     uint8_t inUse[jinxmc::IDENTITY_LEN];
     bool created = false;
     jinxmc::Events events = {onContact, onForgotten, onMessage, onChannelMessage, onChannelData, onData, onDelivery, onLog};
+    jinxmc::holdRadio(!regionChosen);
+    if (!regionChosen)
+        LOG_WARN("MeshCore: no region chosen yet, the radio stays off until one is");
     const bool ok = jinxmc::start(mcConfig, events, have ? key : nullptr, inUse, &created);
     if (ok && (created || !have)) {
         if (!writeFile(kIdentityFile, inUse, sizeof(inUse)))
@@ -1033,6 +1046,7 @@ extern "C" int jinxmesh_mc_status(jinxmesh_mc_status_t *out)
     out->advert_s = mcConfig.advertSeconds;
     out->share_position = mcConfig.sharePosition;
     out->airtime_ms = status.airtimeMs;
+    out->region_chosen = regionChosen;
     return 1;
 }
 
@@ -1082,11 +1096,18 @@ extern "C" int jinxmesh_mc_forget(uint32_t node)
 
 extern "C" int jinxmesh_mc_set(const char *key, const char *value)
 {
+    const bool wasChosen = regionChosen;
     if (!key || !value || !applySetting(key, value))
         return 0;
     if (strcmp(key, "name") == 0)
         jinxmc::setName(mcConfig.name);
     if (strcmp(key, "share_position") == 0)
         jinxmc::setSharePosition(mcConfig.sharePosition);
+    if (!wasChosen && regionChosen) {
+        // the place was picked: the radio starts with the settings that came with it, without a restart
+        jinxmc::setRadio(mcConfig.radio);
+        jinxmc::holdRadio(false);
+        jinxmc::advert(false); // the one from the start went nowhere
+    }
     return saveSettings() ? 1 : 0;
 }
