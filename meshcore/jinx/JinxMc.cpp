@@ -440,8 +440,10 @@ void tellPeer(Peer &peer, uint8_t hops)
     p->from = peer.num;
     p->to = NODENUM_BROADCAST;
     p->id = generatePacketId();
-    p->hop_start = hops == 0xFF ? 0 : hops;
-    p->hop_limit = 0;
+    // the view takes the hops as what is left of what it started with; one more on both sides, so that
+    // "none" (heard directly) is not taken for "not known"
+    p->hop_start = hops == 0xFF ? 0 : hops + 1;
+    p->hop_limit = hops == 0xFF ? 0 : 1;
     p->rx_time = nowSeconds();
     p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
     p->decoded.portnum = meshtastic_PortNum_NODEINFO_APP;
@@ -622,8 +624,10 @@ void deliver(uint32_t from, uint32_t to, uint8_t channel, meshtastic_PortNum por
     p->to = to;
     p->id = id ? id : generatePacketId();
     p->channel = channel;
-    p->hop_start = hops == 0xFF ? 0 : hops;
-    p->hop_limit = 0;
+    // the view takes the hops as what is left of what it started with; one more on both sides, so that
+    // "none" (heard directly) is not taken for "not known"
+    p->hop_start = hops == 0xFF ? 0 : hops + 1;
+    p->hop_limit = hops == 0xFF ? 0 : 1;
     p->want_ack = false;
     p->pki_encrypted = endToEnd; // to this device's key alone: what the view's lock stands for
     p->rx_time = nowSeconds();
