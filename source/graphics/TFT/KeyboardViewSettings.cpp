@@ -367,7 +367,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         }
         if (used < c_max_channels) {
             snprintf(buf, sizeof(buf), "%u free", (unsigned)(c_max_channels - used));
-            rows.push_back({Setting::AddChannel, "Add a channel", buf});
+            rows.push_back({Setting::AddChannel, mcBuild() ? "Add a hashtag or private channel" : "Add a channel", buf});
         }
         break;
     }
@@ -1118,9 +1118,17 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
                        target);
             break;
         case 3:
-            openPicker(Setting::ChannelKey, ("Key for # " + chatName(target)).c_str(),
-                       {"Default key", "New random key", "Type a key", "No encryption"}, {1, 2, 3, 0}, -1,
-                       "Everyone on the channel needs the same key", target);
+            if (mcBuild())
+                // MeshCore: a channel is private by a key, or open to whoever knows its name (a hashtag channel)
+                openPicker(Setting::ChannelKey, ("Kind of channel: " + chatName(target)).c_str(),
+                           {"Hashtag: open by its name", "Private: new random key", "Private: type a key"}, {0, 2, 3}, -1,
+                           ch.role == meshtastic_Channel_Role_PRIMARY ? "Without a key the first channel is Public"
+                                                                      : "A hashtag channel is joined by its name alone",
+                           target);
+            else
+                openPicker(Setting::ChannelKey, ("Key for # " + chatName(target)).c_str(),
+                           {"Default key", "New random key", "Type a key", "No encryption"}, {1, 2, 3, 0}, -1,
+                           "Everyone on the channel needs the same key", target);
             break;
         case 4:
             shareChannel((uint8_t)target);
@@ -1156,7 +1164,8 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             openEditor(Setting::ChannelKeyText, "Channel key", "", 44, "Base64", "16 or 32 bytes as base64 text", target);
         } else if (value == 2) {
             randomBytes(key, sizeof(key));
-            saveChannelKey(target, key, sizeof(key));
+            // MeshCore's own apps share private channels with keys of 16 bytes
+            saveChannelKey(target, key, mcBuild() ? 16 : sizeof(key));
         } else {
             // 1: the well-known default key; 0: none, said in a byte as well: a channel after the first one
             // with no key at all is encrypted with the key of the first, and "no encryption" would not be so
@@ -1431,9 +1440,21 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
         if (target == UINT32_MAX) {
             // a new channel is only created once its key is chosen
             pendingName = value;
-            openPicker(Setting::ChannelKey, ("Key for # " + value).c_str(),
-                       {"New random key", "Default key", "Type a key", "No encryption"}, {2, 1, 3, 0}, -1,
-                       "Random is private; share it by QR code", UINT32_MAX);
+            if (mcBuild()) {
+                // the "#" of a hashtag channel is not part of the name here: it is put in front where it counts
+                while (!pendingName.empty() && (pendingName[0] == '#' || pendingName[0] == ' '))
+                    pendingName.erase(0, 1);
+                if (pendingName.empty()) {
+                    toast("Type a name first");
+                    break;
+                }
+                openPicker(Setting::ChannelKey, ("Kind of channel: " + pendingName).c_str(),
+                           {"Hashtag: open by its name", "Private: new random key", "Private: type a key"}, {0, 2, 3}, -1,
+                           "A hashtag channel is joined by its name alone", UINT32_MAX);
+            } else
+                openPicker(Setting::ChannelKey, ("Key for # " + value).c_str(),
+                           {"New random key", "Default key", "Type a key", "No encryption"}, {2, 1, 3, 0}, -1,
+                           "Random is private; share it by QR code", UINT32_MAX);
         } else if (target < c_max_channels && channels[target].role != meshtastic_Channel_Role_DISABLED) {
             meshtastic_Channel &ch = channels[target];
             memset(ch.settings.name, 0, sizeof(ch.settings.name));
@@ -2053,6 +2074,10 @@ void KeyboardView_320x240::shareChannel(uint8_t index)
 
 std::string KeyboardView_320x240::keyName(const meshtastic_Channel &ch) const
 {
+    if (mcBuild()) // MeshCore: private by a key of its own, else the public channel or one made from the name
+        return ch.settings.psk.size == 16 || ch.settings.psk.size == 32
+                   ? "Private"
+                   : ch.role == meshtastic_Channel_Role_PRIMARY && ch.settings.name[0] != '#' ? "Public" : "Hashtag";
     switch (ch.settings.psk.size) {
     case 0:
         // the firmware encrypts a secondary channel without a key with the primary's
