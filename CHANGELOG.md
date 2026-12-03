@@ -15,6 +15,10 @@ version followed by the JinxMesh firmware commit.
   `meshcore/README.md` of the firmware. On first start it asks for the region and keeps the radio off until
   one is chosen; an unnamed device calls itself "MeshCore" and its number. It boots on an M9; the rest was
   tried in the simulator only.
+- A received message shows how many hops it took, beside its time in the chat and in its details.
+- JinxMesh-MeshCore: hashtag and private channels are added by name under Settings, Channels; the first
+  channel is named Public; a channel message shows "sent" and no longer claims it was relayed; the GPS
+  runs on a fresh install.
 - A private channel can be sent to another device as a direct message: "Send to a node" in the channel's
   menu (Settings, Channels, hold OK). It goes encrypted to that device's own key; the device asks before it
   adds the channel, and an offer that waits is the first row of Settings, Channels.

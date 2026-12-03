@@ -678,6 +678,12 @@ What is different from the rest of this guide:
 | Any other with no key of its own | The hashtag channel of its name (`#name`): anyone who knows the name has it |
 | One with a key of its own | A private channel with that key |
 
+  To join or make one: **Settings > Channels > Add a hashtag or private channel**, type the name (with
+  or without the `#`), then choose **Hashtag: open by its name**, **Private: new random key** (16 bytes,
+  as MeshCore's own apps use), or **Private: type a key**. The list shows each channel as Public,
+  Hashtag, or Private. A channel message is not confirmed: it shows "sent", and whether anyone got it
+  is not known. A received message shows how many hops it took beside its time.
+
   A channel message says who wrote it by name only. A writer who is not among your contacts appears
   as a node known by name alone, which cannot be written to directly.
 - **Settings > MeshCore:**
