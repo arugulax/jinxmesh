@@ -93,15 +93,15 @@ and behind the lock.
 ## 4. Home and its tiles
 
 Home is a grid of twelve tiles, four wide and three high. Each tile shows a live value and opens
-its page with OK. The default layout is Time, Unread, Radio, GPS, Battery, Nodes, Nearby, Town,
+its page with OK. The default layout is Time, Inbox, Radio, GPS, Battery, Nodes, Nearby, Town,
 MECP, Compass, Trip, Timer.
 
-Available tiles: Time, Unread, Radio, GPS, Battery, Nodes, Nearby (the closest node), Airtime
+Available tiles: Time, Inbox, Radio, GPS, Battery, Nodes, Nearby (the closest node), Airtime
 (channel use and your own transmit share), Town, Trip, MECP, Compass, Wardrive, Stopwatch, Timer,
 Navigate, and Empty for a place you want left free. Apart from Empty, no tile can be on Home
 twice.
 
-What OK opens: Time opens the time zone, Unread the unread list, Radio the region, GPS the map,
+What OK opens: Time opens the time zone, Inbox the list of chats, Radio the region, GPS the map,
 Battery this device's details, Nodes the node list. An app's tile opens the app. An empty place
 opens the Home manager.
 

@@ -18,6 +18,7 @@ version followed by the JinxMesh firmware commit.
   adds the channel, and an offer that waits is the first row of Settings, Channels.
 - The MECP tile stays lit red, with the number and the newest message, while emergency messages of others
   are not acknowledged: until the list is opened or one of them is answered.
+- Home: the Inbox tile opens the list of chats. It used to open the chat with the newest unread message.
 - A reply for range tests: a received message's menu starts with "Reply: 2 hops to Montpelier, VT", how
   many hops the message took and the town and state this device is in, sent as a reply to it. The hops are
   kept with the message across restarts; a message that does not say how far it came is answered with the
