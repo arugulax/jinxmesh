@@ -283,7 +283,7 @@ void KeyboardView_320x240::openTile(Tile tile)
         openSettings(Page::Device, Setting::TimeZone);
         break;
     case Tile::Unread:
-        openUnread();
+        switchTab(Tab::Chats); // the list of chats, not one of them: which to read is the user's choice
         break;
     case Tile::Radio:
         openSettings(Page::Radio, Setting::Region);

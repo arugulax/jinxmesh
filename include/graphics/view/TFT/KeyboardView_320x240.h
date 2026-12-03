@@ -547,7 +547,6 @@ class KeyboardView_320x240 : public MeshtasticView
     virtual void goHome(void);
     virtual void back(void);
     virtual void openChat(uint32_t key);
-    virtual void openUnread(void);
     virtual void openSettings(Page to, Setting focus = Setting::None);
     virtual void activate(void);
     virtual void holdAction(void);

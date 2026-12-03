@@ -684,32 +684,6 @@ void KeyboardView_320x240::openChat(uint32_t key)
     convSelect = -1;
 }
 
-/**
- * Newest unread conversation, else the most recent one, else the chat list.
- */
-void KeyboardView_320x240::openUnread(void)
-{
-    const Chat *best = nullptr;
-    uint32_t bestKey = 0;
-    for (const auto &[key, chat] : conversations) {
-        if (chat.messages.empty())
-            continue;
-        bool better = true;
-        if (best) {
-            const bool unread = chat.unread > 0, bestUnread = best->unread > 0;
-            better = unread != bestUnread ? unread : chat.lastTime > best->lastTime;
-        }
-        if (better) {
-            best = &chat;
-            bestKey = key;
-        }
-    }
-    if (best)
-        openChat(bestKey);
-    else
-        switchTab(Tab::Chats);
-}
-
 void KeyboardView_320x240::sendDraft(void)
 {
     Chat &chat = chatFor(convKey);
