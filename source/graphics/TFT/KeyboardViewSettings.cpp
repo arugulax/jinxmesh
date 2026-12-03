@@ -2128,6 +2128,8 @@ void KeyboardView_320x240::configCompleted(void)
         regionPrompted = true;
         activateSetting(SettingRow{Setting::Region, "", ""});
     }
+    if (!regionPrompted && !demoData && menu == Menu::None && !bluetoothMode && mcAskRegion())
+        regionPrompted = true;
     dirty = true;
 }
 

@@ -35,6 +35,7 @@ typedef struct {
     uint32_t advert_s;
     uint8_t share_position;
     uint32_t airtime_ms;
+    uint8_t region_chosen;
 } jinxmesh_mc_status_t;
 
 int jinxmesh_mc_status(jinxmesh_mc_status_t *out) __attribute__((weak));
@@ -112,6 +113,8 @@ std::string linkText(const jinxmesh_mc_status_t &s)
 {
     if (!s.running)
         return "Not running";
+    if (!s.region_chosen)
+        return "No region";
     if (!s.radio_online)
         return "No radio";
     return s.radio_heard ? "On the air" : "Listening";
@@ -230,7 +233,7 @@ void KeyboardView_320x240::mcRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::McStatus, "Status", buf});
         rows.push_back({Setting::McSharePosition, "My position in adverts", s.share_position ? "On" : "Off"});
         rows.push_back({Setting::McInterval, "Advert by itself", intervalName(s.advert_s)});
-        rows.push_back({Setting::McPreset, "Radio settings by region", ""});
+        rows.push_back({Setting::McPreset, "Radio settings by region", s.region_chosen ? "" : "Not chosen", 0, !s.region_chosen});
         rows.push_back({Setting::McFrequency, "Frequency", megahertz(s.frequency_hz)});
         rows.push_back({Setting::McBandwidth, "Bandwidth", kilohertz(s.bandwidth_hz)});
         snprintf(buf, sizeof(buf), "SF%u", (unsigned)s.spreading_factor);
@@ -338,8 +341,12 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
             add(c_presets[i].name, i,
                 c_presets[i].frequency == s.frequency_hz && c_presets[i].bandwidth == s.bandwidth_hz &&
                     c_presets[i].spread == s.spreading_factor && c_presets[i].coding == s.coding_rate);
-        openPicker(Setting::McPreset, "Radio settings by region", std::move(items), std::move(values), current,
-                   "What the MeshCore network there uses. Check your local group. After a restart");
+        if (!s.region_chosen)
+            current = -1; // nothing is in use until one is picked
+        openPicker(Setting::McPreset, s.region_chosen ? "Radio settings by region" : "Where is this device?", std::move(items),
+                   std::move(values), current,
+                   s.region_chosen ? "What the MeshCore network there uses. Check your local group. After a restart"
+                                   : "The radio stays off until you choose: each region has its own frequency");
         return true;
     case Setting::McFrequency:
         if (!have)
@@ -423,7 +430,11 @@ bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
         ok = jinxmesh_mc_set("spreading_factor", number) == 1 && ok;
         snprintf(number, sizeof(number), "%u", (unsigned)preset.coding);
         ok = jinxmesh_mc_set("coding_rate", number) == 1 && ok;
-        toast(ok ? "Saved. It applies after a restart" : "Not saved", 3000);
+        jinxmesh_mc_status_t before;
+        const bool first = status(before) && !before.region_chosen;
+        // the first choice starts the radio; a later one is taken up at the next start
+        ok = jinxmesh_mc_set("region_chosen", "1") == 1 && ok;
+        toast(!ok ? "Not saved" : first ? "Saved. The radio is starting" : "Saved. It applies after a restart", 3000);
         dirty = true;
         return true;
     }
@@ -464,14 +475,30 @@ bool KeyboardView_320x240::mcEdit(Setting what, const std::string &text, uint32_
         snprintf(hz, sizeof(hz), "%u", (unsigned)(mhz * 1e6 + 0.5));
         if (end == value.c_str() || mhz < 137.0 || mhz > 1020.0 || !jinxmesh_mc_set || jinxmesh_mc_set("frequency_hz", hz) != 1)
             toast("Type a frequency in MHz, like 910.525", 3000);
-        else
-            toast("Saved. It applies after a restart", 3000);
+        else {
+            jinxmesh_mc_status_t before;
+            const bool first = status(before) && !before.region_chosen;
+            jinxmesh_mc_set("region_chosen", "1"); // a frequency that was typed is a choice as well
+            toast(first ? "Saved. The radio is starting" : "Saved. It applies after a restart", 3000);
+        }
         break;
     }
     default:
         return false;
     }
     dirty = true;
+    return true;
+}
+
+/**
+ * First start: MeshCore's frequency differs by region, so the radio waits until the user says where the device is.
+ */
+bool KeyboardView_320x240::mcAskRegion(void)
+{
+    jinxmesh_mc_status_t s;
+    if (!mcBuild() || !status(s) || s.region_chosen)
+        return false;
+    activateSetting(SettingRow{Setting::McPreset, "", ""});
     return true;
 }
 

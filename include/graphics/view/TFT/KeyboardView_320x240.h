@@ -742,6 +742,7 @@ class KeyboardView_320x240 : public MeshtasticView
     // MeshCore: KeyboardViewMeshCore.cpp
     static bool mcBuild(void); // this firmware talks MeshCore, not the Meshtastic mesh
     bool mcSetting(const SettingRow &row);
+    bool mcAskRegion(void); // opens the region picker when none was chosen yet
     void mcRows(Page of, std::vector<SettingRow> &rows) const;
     bool mcPick(Setting what, uint32_t value);
     bool mcEdit(Setting what, const std::string &text, uint32_t target);
