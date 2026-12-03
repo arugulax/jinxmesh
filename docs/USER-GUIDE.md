@@ -658,9 +658,11 @@ only in the simulator so far, and is not yet offered for download.
 
 What is different from the rest of this guide:
 
-- **No region to set.** The radio settings are MeshCore's own, under **Settings > MeshCore**. The
-  default is the setting for the USA and Canada (910.525 MHz, 62.5 kHz, SF7, 4/5); **Radio settings
-  by region** has others. Use what your local MeshCore group uses. Changes apply after a restart.
+- **Region on first start.** MeshCore's frequency differs by region, so on first start the device asks
+  where it is: USA and Canada (910.525 MHz, 62.5 kHz, SF7, 4/5), Europe and UK, or Australia and New
+  Zealand. The radio stays off until you choose, and starts as soon as you do. Use what your local
+  MeshCore group uses. The settings are under **Settings > MeshCore**; later changes there apply after
+  a restart.
 - **Nodes are contacts.** Whoever's advert was heard appears on the Nodes tab under its advertised
   name, repeaters and room servers included (marked as routers). Details shows the kind, the key,
   and how it is reached. **Forget the path** in a contact's menu makes the next message find a new

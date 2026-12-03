@@ -12,7 +12,9 @@ version followed by the JinxMesh firmware commit.
   It talks to other MeshCore devices and apps in messages, channels and adverts. TAK mode, team invitations,
   sending a channel to a node and waypoints work between JinxMesh-MeshCore devices, on a private channel.
   Settings, MeshCore has the key, the name, adverts, the status and the radio settings. Described in
-  `meshcore/README.md` of the firmware. Tried in the simulator only.
+  `meshcore/README.md` of the firmware. On first start it asks for the region and keeps the radio off until
+  one is chosen; an unnamed device calls itself "MeshCore" and its number. It boots on an M9; the rest was
+  tried in the simulator only.
 - A private channel can be sent to another device as a direct message: "Send to a node" in the channel's
   menu (Settings, Channels, hold OK). It goes encrypted to that device's own key; the device asks before it
   adds the channel, and an offer that waits is the first row of Settings, Channels.
