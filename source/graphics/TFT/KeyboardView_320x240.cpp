@@ -947,6 +947,8 @@ std::string KeyboardView_320x240::chatName(uint32_t key) const
         const ChannelInfo &info = channelInfo[key];
         if (!info.name.empty())
             return info.name;
+        if (info.primary && mcBuild())
+            return "Public"; // MeshCore's channel that every device has
         if (info.primary && lora.use_preset)
             return LoRaPresets::modemPresetToString(lora.modem_preset);
         char buf[16];

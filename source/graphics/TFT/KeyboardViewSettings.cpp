@@ -1774,6 +1774,8 @@ std::string KeyboardView_320x240::channelWarning(uint8_t index) const
         return "";
     const meshtastic_Channel &ch = channels[index];
     const pb_size_t size = ch.settings.psk.size;
+    if (mcBuild()) // MeshCore: no key of its own means the public channel or a hashtag channel, by design
+        return size == 16 || size == 32 ? "" : "Anyone can read this channel";
     if ((size == 0 && ch.role == meshtastic_Channel_Role_PRIMARY) || (size == 1 && ch.settings.psk.bytes[0] == 0))
         return "No key: anyone can read this channel";
     if (size == 0) // not the first channel
