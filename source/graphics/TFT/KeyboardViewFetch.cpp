@@ -88,8 +88,15 @@ void KeyboardView_320x240::handleStoreForward(const meshtastic_MeshPacket &p)
             // when it was written is not sent along; it is filed under the time it came in
             uint32_t time = now();
             const uint32_t to = toAll ? UINT32_MAX : ownNode;
-            newTextMessage(p.from, to, p.channel, text.c_str(), time, sf.original_id, 0);
-            controller->storeTextMessage(p.from, to, p.channel, time, sf.original_id, text.c_str());
+            // What the message answered and whether it is a reaction are not in the body: the server puts them
+            // on the packet, where the message had them when it was first sent.
+            const uint32_t replyId = p.decoded.reply_id;
+            const bool reaction = p.decoded.emoji && replyId;
+            if (reaction)
+                newReaction(p.from, to, p.channel, text.c_str(), time, sf.original_id, replyId);
+            else
+                newTextMessage(p.from, to, p.channel, text.c_str(), time, sf.original_id, replyId);
+            controller->storeTextMessage(p.from, to, p.channel, time, sf.original_id, text.c_str(), replyId, reaction);
             sfTaken++;
         }
         if (sfExpected && sfTaken + sfKnown >= sfExpected) {
@@ -147,7 +154,8 @@ bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t targ
                                            "Add the channel you share", "with the server first."});
         return true;
     }
-    // the servers heard, most recent first; with none, the routers are the ones to try
+    // the servers heard, most recent first; with none, any node may be one: a server that runs with the
+    // defaults of its firmware is an ordinary client that never says what it is
     std::vector<std::pair<uint32_t, uint32_t>> known(sfServers.begin(), sfServers.end());
     std::sort(known.begin(), known.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
     if (known.size() == 1) {
@@ -163,12 +171,17 @@ bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t targ
     if (known.empty()) {
         std::vector<const NodeRecord *> routers;
         for (const auto &[nodeNum, node] : nodeStore.records()) {
-            const bool router = node.user.role == meshtastic_Config_DeviceConfig_Role_ROUTER ||
-                                node.user.role == meshtastic_Config_DeviceConfig_Role_ROUTER_LATE;
-            if (nodeNum != ownNode && (router || favorites.count(nodeNum)))
+            if (nodeNum != ownNode)
                 routers.push_back(&node);
         }
-        std::sort(routers.begin(), routers.end(), [](const NodeRecord *a, const NodeRecord *b) { return a->lastHeard > b->lastHeard; });
+        // routers and favorites are the likeliest and come first, then whoever was heard last
+        const auto likely = [this](const NodeRecord *node) {
+            return node->user.role == meshtastic_Config_DeviceConfig_Role_ROUTER ||
+                   node->user.role == meshtastic_Config_DeviceConfig_Role_ROUTER_LATE || favorites.count(node->id) > 0;
+        };
+        std::sort(routers.begin(), routers.end(), [&likely](const NodeRecord *a, const NodeRecord *b) {
+            return likely(a) != likely(b) ? likely(a) : a->lastHeard > b->lastHeard;
+        });
         if (routers.size() > 30)
             routers.resize(30);
         for (const NodeRecord *node : routers) {
@@ -177,11 +190,11 @@ bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t targ
         }
     }
     if (items.empty()) {
-        openInfo("Fetch missed messages", {"No store-and-forward server", "has been heard, and there is", "no router or favorite to try."});
+        openInfo("Fetch missed messages", {"No store-and-forward server", "has been heard, and there is", "no other node to try."});
         return true;
     }
     openPicker(Setting::FetchServer, known.empty() ? "No server heard yet. Ask which node?" : "Ask which server?", std::move(items),
-               std::move(values), -1, known.empty() ? "Routers and favorites; only a server answers" : "");
+               std::move(values), -1, known.empty() ? "Routers and favorites first; only a server answers" : "");
     return true;
 }
 
@@ -197,7 +210,7 @@ void KeyboardView_320x240::sendFetch(uint32_t server)
     pb_ostream_t stream = pb_ostream_from_buffer(bytes, sizeof(bytes));
     if (!pb_encode(&stream, &meshtastic_StoreAndForward_msg, &sf))
         return;
-    const uint32_t id = (uint32_t)rand() ^ (lv_tick_get() << 8) ^ server;
+    const uint32_t id = requests.generatePacketId();
     const bool sent = controller->sendBytes(server, sfChannel, lora.hop_limit ? lora.hop_limit : 3, id ? id : 1,
                                             meshtastic_PortNum_STORE_FORWARD_APP, bytes, stream.bytes_written);
     sfExpected = sfTaken = sfKnown = 0;

@@ -83,10 +83,11 @@ class ViewController
     // sends bytes to one node so that only it can read them: encrypted to its own key, or not sent at all
     virtual bool sendPrivate(uint32_t to, uint8_t hopLimit, uint32_t id, meshtastic_PortNum portnum, const uint8_t *bytes, size_t len);
     // keeps a text that did not come as a text message (a TAK chat message) with the stored messages
-    virtual void storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text);
+    virtual void storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text,
+                                  uint32_t replyId = 0, bool reaction = false);
     // one message; from, to and ch as it was logged, id its packet id (0: found by its time)
     virtual void removeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id);
-    virtual bool requestPosition(uint32_t to, uint8_t ch, uint32_t requestId);
+    virtual bool requestPosition(uint32_t to, uint8_t ch, uint32_t requestId, uint8_t hopLimit = 0);
     virtual bool requestLocalStats(void);
     virtual void traceRoute(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32_t requestId);
 

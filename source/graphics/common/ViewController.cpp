@@ -597,8 +597,10 @@ bool ViewController::sendWaypoint(uint32_t to, uint8_t ch, uint8_t hopLimit, uin
     return send(to, ch, hopLimit, requestId, meshtastic_PortNum_WAYPOINT_APP, false, false, payload.bytes, payload.size);
 }
 
-bool ViewController::requestPosition(uint32_t to, uint8_t ch, uint32_t requestId)
+bool ViewController::requestPosition(uint32_t to, uint8_t ch, uint32_t requestId, uint8_t hopLimit)
 {
+    // The radio sends a request with hop limit 0 as it is (only a packet that wants an ack gets the default), so
+    // a node behind a relay never hears it: the caller passes the hop limit the radio is configured with.
     ILOG_DEBUG("sending position request");
     meshtastic_Position position{};
     meshtastic_Data_payload_t payload;
@@ -611,7 +613,7 @@ bool ViewController::requestPosition(uint32_t to, uint8_t ch, uint32_t requestId
                                    .which_payload_variant = meshtastic_MeshPacket_decoded_tag,
                                    .decoded{.portnum = meshtastic_PortNum_POSITION_APP, .payload{payload}, .want_response = true},
                                    .id = requestId,
-                                   .hop_limit = 0,
+                                   .hop_limit = hopLimit,
                                    .want_ack = false}});
 }
 
@@ -827,10 +829,11 @@ bool ViewController::sendPrivate(uint32_t to, uint8_t hopLimit, uint32_t id, mes
  * Writes a received text to the message log, as a text message that came over the mesh is written, so that
  * it is there again after a restart.
  */
-void ViewController::storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text)
+void ViewController::storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text,
+                                      uint32_t replyId, bool reaction)
 {
     uint8_t logged[messagePayloadSize];
-    const size_t loggedLen = logPayload(logged, (const uint8_t *)text, strlen(text), id, 0);
+    const size_t loggedLen = logPayload(logged, (const uint8_t *)text, strlen(text), id, replyId, reaction ? c_logReaction : 0);
     if (!messageLog.append(std::make_unique<LogMessageEnv>(from, to, ch, msgTime, LogMessage::eDefault, false, loggedLen, logged)))
         ILOG_ERROR("Message log is shutting down; message not persisted");
 }
