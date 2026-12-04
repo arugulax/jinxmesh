@@ -98,6 +98,12 @@ struct Status {
     uint32_t propagationCost; // the stamp it asks for, in bits
     uint32_t held, collected;
     const char *syncResult;   // how the last collection went
+    /// The network stamp that goes with every announce (RNS 1.6.2 hears no announce without one): what it is
+    /// worth in 1/256 of a bit, 0 while there is none; whether the search still runs (for the first one, or
+    /// for a better one); and how many candidates it has tried.
+    uint16_t stampValue;
+    bool stampWorking;
+    uint64_t stampTries;
 };
 
 /**

@@ -25,7 +25,10 @@
 #include "Cryptography/Token.h"
 #include "Cryptography/Random.h"
 
+#include <RnsStamps.h>
+
 #include <algorithm>
+#include <map>
 #include <string.h>
 
 using namespace RNS;
@@ -314,6 +317,31 @@ Recall last heard app_data for a destination hash.
 	return {Bytes::NONE};
 }
 
+// JinxMesh: link request costs heard in announces. Kept beside the known destinations rather than in them,
+// so the stored record format stays as it is; whoever wants them across a restart saves them itself.
+static std::map<Bytes, uint16_t> _link_costs;
+static const size_t _link_costs_max = 256;
+
+/*static*/ int32_t Identity::recall_link_cost(const Bytes& destination_hash) {
+	auto iter = _link_costs.find(destination_hash);
+	return iter == _link_costs.end() ? -1 : (int32_t)iter->second;
+}
+
+/*static*/ void Identity::remember_link_cost(const Bytes& destination_hash, int32_t cost) {
+	if (cost < 0) {
+		_link_costs.erase(destination_hash);
+		return;
+	}
+	if (cost > jinxrns::stamps::COST_CAP) cost = jinxrns::stamps::COST_CAP;
+	auto iter = _link_costs.find(destination_hash);
+	if (iter != _link_costs.end()) {
+		iter->second = (uint16_t)cost;
+		return;
+	}
+	if (_link_costs.size() >= _link_costs_max) _link_costs.erase(_link_costs.begin());
+	_link_costs.insert({destination_hash, (uint16_t)cost});
+}
+
 /*static*/ bool Identity::validate_announce(const Packet& packet, bool only_validate_signature /*= false*/) {
 	try {
 		if (packet.packet_type() == Type::Packet::ANNOUNCE) {
@@ -369,6 +397,35 @@ Recall last heard app_data for a destination hash.
 				app_data.clear();
 			}
 
+			// JinxMesh: the network stamp of RNS 1.6 (Identity.validate_announce): the last 18 bytes of the
+			// app data are 0xC1, flags, a 14-byte stamp over destination hash, public key and name hash, and
+			// the link request cost the destination asks, fraction byte first. As in the reference it is
+			// taken off the app data only when the stamp is worth the default cost. Unlike the reference, an
+			// announce without one is still accepted: releases before 1.6.2 send none.
+			int32_t link_cost = 0;
+			{
+				using namespace jinxrns::stamps;
+				const size_t ext_size = 2 + NET_STAMP_LEN + 2;
+				if (app_data.size() >= ext_size) {
+					const uint8_t* ext = app_data.data() + app_data.size() - ext_size;
+					const uint8_t anchor = ext[ext_size - 1];
+					const uint16_t ext_cost = (uint16_t)(((uint16_t)(anchor & 0x7F) << 8) | ext[ext_size - 2]);
+					if (ext[0] == 0xC1 && !(anchor & 0x80) && ext_cost <= COST_CAP) {
+						Bytes material;
+						material << destination_hash << public_key << name_hash;
+						Hasher hasher;
+						hasher.start(material.data(), material.size());
+						uint8_t digest[DIGEST_LEN], wanted[DIGEST_LEN];
+						hasher.digest(ext + 2, NET_STAMP_LEN, digest);
+						target(COST_DESTINATION, wanted);
+						if (meets(digest, wanted)) {
+							link_cost = ext_cost;
+							app_data = app_data.left(app_data.size() - ext_size);
+						}
+					}
+				}
+			}
+
 			Identity announced_identity(false);
 			announced_identity.load_public_key(public_key);
 
@@ -395,12 +452,19 @@ Recall last heard app_data for a destination hash.
 							CRITICAL("This may indicate an attempt to modify network paths, or a random hash collision. The announce was rejected.");
 							return false;
 						}
+						// JinxMesh: what a destination announces about itself (its name, the stamp cost it
+						// asks) changes, and announce handlers are handed the stored copy: store it again
+						// when it differs. An announce that only repeats is still not written.
+						if (app_data != identity_entry._app_data) {
+							remember(packet.get_hash(), destination_hash, public_key, app_data);
+						}
 					}
 					else {
 						// DIVERGENCE: To lessen flash wear, only adding known destination if it's not already known
 						// NOTE: A side-effect of this is timestamp will not be updated and record may expire sooner
 						remember(packet.get_hash(), destination_hash, public_key, app_data);
 					}
+					remember_link_cost(destination_hash, link_cost);
 
 					std::string signal_str;
 					if (!Type::isNan(packet.rssi()) or !Type::isNan(packet.snr())) {

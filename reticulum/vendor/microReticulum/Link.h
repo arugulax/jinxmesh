@@ -182,6 +182,10 @@ namespace RNS {
 		static RNS::Type::Link::link_mode mode_from_lp_packet(const Packet& packet);
 		static Bytes link_id_from_lr_packet(const Packet& packet);
 		static Link validate_request( const Destination& owner, const Bytes& data, const Packet& packet);
+		// JinxMesh: RNS 1.6 link request stamps. The X25519 key a link request opens with is itself the
+		// stamp, so it is searched for beforehand. Keys set here (32 bytes each, the X25519 private key and
+		// the Ed25519 seed) are used by the next link opened from this side, once.
+		static void set_next_initiator_keys(const Bytes& prv_bytes, const Bytes& sig_prv_bytes);
 
 	public:
 		void load_peer(const Bytes& peer_pub_bytes, const Bytes& peer_sig_pub_bytes);

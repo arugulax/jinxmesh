@@ -283,6 +283,10 @@ Packet Destination::announce(const Bytes& app_data, bool path_response, const In
 			if (new_app_data.empty() && !_object->_default_app_data.empty()) {
 				new_app_data = _object->_default_app_data;
 			}
+			// JinxMesh: signed with the app data, as Destination._announce does in RNS 1.6.
+			if (!_object->_announce_ext.empty()) {
+				new_app_data = new_app_data + _object->_announce_ext;
+			}
 
 			Bytes signed_data;
 			//TRACEF("Destination::announce: hash:         %s", _object->_hash.toHex().c_str());

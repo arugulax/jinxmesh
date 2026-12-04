@@ -145,6 +145,14 @@ inline bool unpack_request_envelope(const Bytes& packed, ResourceRequest& reques
 /*static*/ std::set<link_mode> Link::ENABLED_MODES = {MODE_AES256_CBC};
 /*static*/ link_mode Link::MODE_DEFAULT = MODE_AES256_CBC;
 
+static Bytes _next_initiator_prv;
+static Bytes _next_initiator_sig_prv;
+
+/*static*/ void Link::set_next_initiator_keys(const Bytes& prv_bytes, const Bytes& sig_prv_bytes) {
+	_next_initiator_prv = prv_bytes;
+	_next_initiator_sig_prv = sig_prv_bytes;
+}
+
 Link::Link(const Destination& destination /*= {Type::NONE}*/, Callbacks::established established_callback /*= nullptr*/, Callbacks::closed closed_callback /*= nullptr*/, const Destination& owner /*= {Type::NONE}*/, const Bytes& peer_pub_bytes /*= {Bytes::NONE}*/, const Bytes& peer_sig_pub_bytes /*= {Bytes::NONE}*/, link_mode mode /*= MODE_DEFAULT*/) :
 	_object(new LinkData(destination))
 {
@@ -169,8 +177,16 @@ Link::Link(const Destination& destination /*= {Type::NONE}*/, Callbacks::establi
 		_object->_expected_hops = Transport::hops_to(_object->_destination.hash());
 		_object->_establishment_timeout = Reticulum::get_instance().get_first_hop_timeout(destination.hash());
 		_object->_establishment_timeout += ESTABLISHMENT_TIMEOUT_PER_HOP * std::max((uint8_t)1, Transport::hops_to(destination.hash()));
-		_object->_prv     = Cryptography::X25519PrivateKey::generate();
-		_object->_sig_prv = Cryptography::Ed25519PrivateKey::generate();
+		if (_next_initiator_prv.size() == 32 && _next_initiator_sig_prv.size() == 32) {
+			_object->_prv     = Cryptography::X25519PrivateKey::from_private_bytes(_next_initiator_prv);
+			_object->_sig_prv = Cryptography::Ed25519PrivateKey::from_private_bytes(_next_initiator_sig_prv);
+		}
+		else {
+			_object->_prv     = Cryptography::X25519PrivateKey::generate();
+			_object->_sig_prv = Cryptography::Ed25519PrivateKey::generate();
+		}
+		_next_initiator_prv.clear();
+		_next_initiator_sig_prv.clear();
 	}
 	assert(_object->_prv);
 	assert(_object->_sig_prv);

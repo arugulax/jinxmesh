@@ -13,6 +13,8 @@
 #include "RnsFrame.h"
 #include "RnsHdlc.h"
 #include "RnsPort.h"
+#include "RnsStamper.h"
+#include "RnsStamps.h"
 
 #include <microReticulum.h>
 #include <microReticulum/Cryptography/HKDF.h>
@@ -100,6 +102,13 @@ constexpr uint8_t kSyncRoundsMax = 8;
 constexpr size_t kSyncBatch = 8;
 constexpr uint32_t kSyncLimitKb = kMessageMax / 1000U + 1U;
 constexpr const char *kSyncPath = "/get";
+/* Network stamps (RNS 1.6.2 takes no announce, path request or link request without one). The link request
+ * cost this device announces is Reticulum's default. A peer may announce any cost up to 40 bits; each bit
+ * doubles the keys tried, and past this many the link is not attempted. */
+constexpr uint16_t kLinkCostAnnounced = stamps::COST_LINK_REQUEST;
+constexpr uint16_t kLinkCostMax = 18 * stamps::COST_ONE;
+constexpr uint64_t kLinkKeyTimeoutMs = 120000;
+constexpr uint64_t kKeyPollMs = 100;
 
 Events events = {};
 Config config = {};
@@ -702,6 +711,200 @@ uint8_t syncRetries = 0;
 uint64_t syncRetryAtMs = 0;
 const char *syncResult = "";
 
+// ---------------------------------------------------------------------------------------------------------
+// Network stamps: the announce stamp, path request stamps and link request keys, made by the background worker
+// ---------------------------------------------------------------------------------------------------------
+
+std::string announceStampPath;
+uint32_t announceStampSerial = 0;
+uint64_t announceStampBeganMs = 0;
+bool announceStamped = false;
+bool announceUnstampedNoted = false;
+/* A link is waiting for its key: the outbound job looks again shortly instead of at its usual interval. */
+bool linkKeyWanted = false;
+
+/* The extension behind the app data of an announce: 0xC1, flags, the stamp, and the link request cost asked
+ * of whoever opens a link to this device, fraction byte first (Destination._announce in RNS 1.6). */
+RNS::Bytes announceExt(const uint8_t stamp[stamps::NET_STAMP_LEN])
+{
+    uint8_t ext[2 + stamps::NET_STAMP_LEN + 2] = {0xC1, 0x00};
+    memcpy(ext + 2, stamp, stamps::NET_STAMP_LEN);
+    ext[2 + stamps::NET_STAMP_LEN] = (uint8_t)(kLinkCostAnnounced & 0xFFU);
+    ext[3 + stamps::NET_STAMP_LEN] = (uint8_t)(kLinkCostAnnounced >> 8);
+    return RNS::Bytes(ext, sizeof(ext));
+}
+
+/* Starts (or takes up again) the search for the announce stamp. The stamp covers the destination hash, the
+ * public key and the name hash, none of which change, so one stamp serves every announce this identity ever
+ * makes: it is kept in a file and only checked at the next start. */
+void beginAnnounceStamp()
+{
+    RNS::Bytes material(inbound.hash());
+    material.append(identity.get_public_key());
+    material.append(RNS::Destination::name_hash(kAppName, kAspect));
+    uint8_t known[1 + stamps::NET_STAMP_LEN];
+    bool haveKnown = false;
+    FILE *file = fopen(announceStampPath.c_str(), "rb");
+    if (file != nullptr) {
+        haveKnown = fread(known, sizeof(known), 1, file) == 1 && known[0] == 1;
+        fclose(file);
+    }
+    uint8_t seed[stamps::NET_STAMP_LEN];
+    jinx_rns_random(seed, sizeof(seed));
+    announceStampSerial = 0;
+    announceStampBeganMs = jinx_rns_uptime_ms();
+    announceStamped = false;
+    announceUnstampedNoted = false;
+    inbound.set_announce_ext(RNS::Bytes());
+    stamper::announceBegin(material.data(), material.size(), stamps::COST_DESTINATION, stamps::VALUE_DESTINATION,
+                           haveKnown ? known + 1 : nullptr, seed);
+    stamper::start();
+}
+
+/* Takes over what the worker has found since the last pass. */
+void followAnnounceStamp()
+{
+    stamper::AnnounceState state;
+    stamper::announceState(state);
+    if (!state.have || state.serial == announceStampSerial)
+        return;
+    const bool first = !announceStamped;
+    const bool loaded = state.attempts == 0;
+    announceStampSerial = state.serial;
+    announceStamped = true;
+    inbound.set_announce_ext(announceExt(state.stamp));
+    if (!loaded) {
+        FILE *file = fopen(announceStampPath.c_str(), "wb");
+        if (file != nullptr) {
+            const uint8_t version = 1;
+            fwrite(&version, 1, 1, file);
+            fwrite(state.stamp, sizeof(state.stamp), 1, file);
+            fclose(file);
+        }
+    }
+    char how[72] = "kept from before";
+    if (!loaded) {
+        /* The time is worth having in the log: it is what a first start costs on this hardware. */
+        snprintf(how, sizeof(how), "found after %u thousand tries in %u s", (unsigned)(state.attempts / 1000ULL),
+                 (unsigned)((jinx_rns_uptime_ms() - announceStampBeganMs) / 1000ULL));
+    }
+    logf(2, "Reticulum: announce stamp worth %u.%02u %s%s", (unsigned)(state.value >> 8), (unsigned)((state.value & 0xFFU) * 100U / 256U),
+         how, state.working ? "; looking for a better one" : "");
+    /* The announces so far went out without one, and RNS 1.6.2 did not take them. */
+    if (first && !loaded)
+        announceRequested = true;
+}
+
+bool stampPathRequest(const RNS::Bytes &destination, const RNS::Bytes &tag, RNS::Bytes &stamp)
+{
+    uint8_t out[stamps::NET_STAMP_LEN] = {};
+    if (destination.size() != HASH_LEN || tag.size() != HASH_LEN) {
+        stamp = RNS::Bytes(out, sizeof(out)); // not a request of this device's making: sent as it is
+        return true;
+    }
+    uint8_t seed[stamps::NET_STAMP_LEN];
+    jinx_rns_random(seed, sizeof(seed));
+    if (stamper::pathStamp(destination.data(), tag.data(), seed, out) != stamper::READY)
+        return false;
+    stamp = RNS::Bytes(out, sizeof(out));
+    return true;
+}
+
+/* Path requests whose stamp is ready go out now. */
+void sendStampedPathRequests()
+{
+    uint8_t destination[HASH_LEN], tag[HASH_LEN];
+    for (int budget = 0; budget < 4 && stamper::pathStampFinished(destination, tag); budget++)
+        RNS::Transport::request_path(RNS::Bytes(destination, HASH_LEN), {RNS::Type::NONE}, RNS::Bytes(tag, HASH_LEN));
+}
+
+/* A link request key being searched for: the signing key the search is bound to waits here. */
+struct LinkKey {
+    RNS::Bytes destination;
+    RNS::Bytes signingPrivate, signingPublic;
+    uint16_t cost = 0;
+    uint64_t startedMs = 0;
+};
+LinkKey linkKeys[2]; // one for the peer, one for the propagation node
+
+enum class KeyState { ready, working, refused };
+
+void forgetLinkKey(const RNS::Bytes &destination)
+{
+    for (LinkKey &key : linkKeys) {
+        if (key.destination && key.destination == destination) {
+            stamper::linkKeyDrop(destination.data());
+            key = LinkKey();
+        }
+    }
+}
+
+/*
+ * What a link to `destination` needs before it can be opened. ready: open it now (the key, if one is needed,
+ * is set for the next link). working: ask again on a later pass. refused: the destination asks for more work
+ * than this device does for a link.
+ *
+ * As Link.__init__ does in RNS 1.6: the cost is the one the destination announced; a destination of which
+ * nothing is known gets the default; one whose announce carried no stamp runs a release that asks for none.
+ */
+KeyState prepareLinkKey(const RNS::Bytes &destination)
+{
+    const int32_t announced = RNS::Identity::recall_link_cost(destination);
+    const uint16_t cost = announced < 0 ? stamps::COST_LINK_REQUEST : (uint16_t)announced;
+    if (cost == 0)
+        return KeyState::ready;
+    if (cost > kLinkCostMax)
+        return KeyState::refused;
+    LinkKey *key = nullptr;
+    for (LinkKey &slot : linkKeys) {
+        if (slot.destination && slot.destination == destination)
+            key = &slot;
+    }
+    const uint64_t now = jinx_rns_uptime_ms();
+    if (key != nullptr && (key->cost != cost || now - key->startedMs > kLinkKeyTimeoutMs)) {
+        forgetLinkKey(destination);
+        key = nullptr;
+    }
+    if (key == nullptr) {
+        for (LinkKey &slot : linkKeys) {
+            if (!slot.destination)
+                key = &slot;
+        }
+        if (key == nullptr) {
+            /* Both in use for others: the older gives way. */
+            key = linkKeys[0].startedMs <= linkKeys[1].startedMs ? &linkKeys[0] : &linkKeys[1];
+            forgetLinkKey(RNS::Bytes(key->destination));
+        }
+        const auto signing = RNS::Cryptography::Ed25519PrivateKey::generate();
+        key->destination = destination;
+        key->signingPrivate = signing->private_bytes();
+        key->signingPublic = signing->public_key()->public_bytes();
+        key->cost = cost;
+        key->startedMs = now;
+        logf(3, "Reticulum: working out a link key worth %u.%u for <%s>", (unsigned)(cost >> 8), (unsigned)((cost & 0xFFU) * 10U / 256U),
+             destination.toHex().c_str());
+    }
+    uint8_t seed[32], privateKey[32], publicKey[32];
+    jinx_rns_random(seed, sizeof(seed));
+    linkKeyWanted = true;
+    if (stamper::linkKey(destination.data(), key->signingPublic.data(), cost, seed, privateKey, publicKey) != stamper::READY)
+        return KeyState::working;
+    const RNS::Bytes prv(privateKey, sizeof(privateKey));
+    const RNS::Bytes signingPrivate = key->signingPrivate;
+    logf(2, "Reticulum: link key worth %u.%u found in %u ms", (unsigned)(cost >> 8), (unsigned)((cost & 0xFFU) * 10U / 256U),
+         (unsigned)(now - key->startedMs));
+    *key = LinkKey();
+    /* The search has its own arithmetic: the key is only used if the library derives the same public key. */
+    if (RNS::Cryptography::X25519PrivateKey::from_private_bytes(prv)->public_key()->public_bytes() !=
+        RNS::Bytes(publicKey, sizeof(publicKey))) {
+        logf(0, "Reticulum: a link key did not check out; searching again");
+        return KeyState::working;
+    }
+    linkKeyWanted = false;
+    RNS::Link::set_next_initiator_keys(prv, signingPrivate);
+    return KeyState::ready;
+}
+
 bool anyInterfaceOnline()
 {
     return (tcpInterface && tcpInterface.online()) || (loraInterface && loraInterface.online());
@@ -762,6 +965,11 @@ void announceNow()
     /* Path responses carry the default; keep it the latest name. */
     inbound.set_default_app_data(appData);
     inbound.announce(appData);
+    if (!announceStamped && !announceUnstampedNoted) {
+        announceUnstampedNoted = true;
+        logf(1, "Reticulum: announced without a network stamp, which is still being worked out; nodes on RNS 1.6.2 "
+                "and later do not hear this device until it is there");
+    }
     counters.announcesSent++;
     lastAnnounceMs = jinx_rns_uptime_ms();
 }
@@ -1583,10 +1791,21 @@ void processOutbound()
         }
         return;
     }
+    RNS::Identity peer = RNS::Identity::recall(pending.destination);
+    const bool reachable = peer && RNS::Transport::has_path(pending.destination);
+    if (reachable) {
+        /* The key the link request opens with comes first; it does not count as a try. */
+        const KeyState key = prepareLinkKey(pending.destination);
+        if (key == KeyState::working)
+            return;
+        if (key == KeyState::refused) {
+            conclude(pending.id, FAILED, "the peer asks for too costly a link");
+            return;
+        }
+    }
     pending.attempts++;
     pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
-    RNS::Identity peer = RNS::Identity::recall(pending.destination);
-    if (!peer || !RNS::Transport::has_path(pending.destination)) {
+    if (!reachable) {
         logf(2, "LXMF: message 0x%08x: asking for a path (%s)", (unsigned)pending.id, peer ? "none known" : "peer not heard yet");
         RNS::Transport::request_path(pending.destination);
         pending.nextAttemptMs = now + kPathRequestWaitMs;
@@ -1837,10 +2056,20 @@ void processPropagated()
         conclude(pending.id, FAILED, "the propagation node did not take it");
         return;
     }
+    RNS::Identity node = RNS::Identity::recall(propagationNode.destination);
+    const bool reachable = node && RNS::Transport::has_path(propagationNode.destination);
+    if (reachable) {
+        const KeyState key = prepareLinkKey(propagationNode.destination);
+        if (key == KeyState::working)
+            return;
+        if (key == KeyState::refused) {
+            conclude(pending.id, FAILED, "the propagation node asks for too costly a link");
+            return;
+        }
+    }
     pending.attempts++;
     pending.nextAttemptMs = now + kDeliveryRetryWaitMs;
-    RNS::Identity node = RNS::Identity::recall(propagationNode.destination);
-    if (!node || !RNS::Transport::has_path(propagationNode.destination)) {
+    if (!reachable) {
         RNS::Transport::request_path(propagationNode.destination);
         pending.nextAttemptMs = now + kPathRequestWaitMs;
         return;
@@ -2044,10 +2273,20 @@ void processSync()
         finishSync("no link to the propagation node");
         return;
     }
+    RNS::Identity node = RNS::Identity::recall(propagationNode.destination);
+    const bool reachable = node && RNS::Transport::has_path(propagationNode.destination);
+    if (reachable) {
+        const KeyState key = prepareLinkKey(propagationNode.destination);
+        if (key == KeyState::working)
+            return;
+        if (key == KeyState::refused) {
+            finishSync("the node asks for too costly a link");
+            return;
+        }
+    }
     syncState.tries++;
     syncState.nextTryMs = now + kDeliveryRetryWaitMs;
-    RNS::Identity node = RNS::Identity::recall(propagationNode.destination);
-    if (!node || !RNS::Transport::has_path(propagationNode.destination)) {
+    if (!reachable) {
         RNS::Transport::request_path(propagationNode.destination);
         syncState.nextTryMs = now + kPathRequestWaitMs;
         return;
@@ -2077,8 +2316,11 @@ void tickMessages()
     const uint64_t now = jinx_rns_uptime_ms();
     if (pending.active && pending.propagated && stampOpen)
         stampStep();
-    if (lastProcessMs != 0 && now - lastProcessMs < kProcessingIntervalMs && !(queue.size() && !pending.active))
+    /* A link waiting for its key is looked at again shortly: the key takes about a second to find. */
+    const uint64_t interval = linkKeyWanted ? kKeyPollMs : kProcessingIntervalMs;
+    if (lastProcessMs != 0 && now - lastProcessMs < interval && !(queue.size() && !pending.active))
         return;
+    linkKeyWanted = false;
     lastProcessMs = now ? now : 1;
     try {
         if (pending.active)
@@ -2116,6 +2358,11 @@ void teardown()
     try {
         dropLink();
         dropPropagationLink();
+        RNS::Transport::set_path_request_stamper(nullptr);
+        stamper::stop();
+        for (LinkKey &key : linkKeys)
+            key = LinkKey();
+        linkKeyWanted = false;
         stampOpen = false;
         syncState = Sync();
         if (tcpInterface) {
@@ -2211,6 +2458,9 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
         inbound.set_proof_strategy(RNS::Type::Destination::PROVE_APP);
         inbound.set_proof_requested_callback(provePacket);
         inbound.set_default_app_data(announceData());
+        announceStampPath = std::string(config.storage) + "/announce_stamp.bin";
+        beginAnnounceStamp();
+        RNS::Transport::set_path_request_stamper(stampPathRequest);
 
         /* The radio first: it is the one that can refuse. A build or a board without one goes on without. */
         if (config.lora) {
@@ -2271,6 +2521,8 @@ void loop()
         return;
     try {
         reticulum.loop();
+        followAnnounceStamp();
+        sendStampedPathRequests();
         /* An announce before an interface is up has nowhere to go. */
         const bool online = anyInterfaceOnline();
         if (online && !wasOnline)
@@ -2384,6 +2636,11 @@ void status(Status &out)
             out.loraSendErrors = loraImpl->sendErrors();
         }
         out.paths = (uint32_t)RNS::Transport::new_path_table().size();
+        stamper::AnnounceState stampState;
+        stamper::announceState(stampState);
+        out.stampValue = stampState.have ? stampState.value : 0;
+        out.stampWorking = stampState.working;
+        out.stampTries = stampState.attempts;
     } catch (const std::exception &) {
     }
 }

@@ -54,6 +54,10 @@ typedef struct {
     char lora_network[33], tcp_network[33]; // network names; the passphrases are never given out
     uint8_t lora_closed, tcp_closed;        // the interface takes only packets of its network
     uint8_t lora_has_passphrase, tcp_has_passphrase;
+    // The network stamp that goes with every announce; nodes on RNS 1.6.2 and later hear none without it.
+    uint16_t stamp_value;   // what it is worth, in 1/256 of a bit; 0 while there is none yet
+    uint8_t stamp_working;  // the search still runs: for the first stamp, or for a better one
+    uint32_t stamp_tries_k; // candidates tried so far, in thousands
 } jinxmesh_rns_status_t;
 
 /// 1 when filled, 0 when this build has no Reticulum.

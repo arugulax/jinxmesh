@@ -917,6 +917,9 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->held = status.held;
     out->collected = status.collected;
     strncpy(out->sync_result, status.syncResult ? status.syncResult : "", sizeof(out->sync_result) - 1);
+    out->stamp_value = status.stampValue;
+    out->stamp_working = status.stampWorking;
+    out->stamp_tries_k = (uint32_t)(status.stampTries / 1000ULL);
     return 1;
 }
 

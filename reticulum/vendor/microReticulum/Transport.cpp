@@ -3744,21 +3744,38 @@ will announce it.
 :param on_interface: If specified, the path request will only be sent on this interface. In normal use, Reticulum handles this automatically, and this parameter should not be used.
 */
 ///*static*/ void Transport::request_path(const Bytes& destination_hash, const Interface& on_interface /*= {Type::NONE}*/, const Bytes& tag /*= {}*/, bool recursive /*= false*/) {
-/*static*/ void Transport::request_path(const Bytes& destination_hash, const Interface& on_interface, const Bytes& tag /*= {}*/, bool recursive /*= false*/) {
+static Transport::PathRequestStamper _path_request_stamper = nullptr;
+
+/*static*/ void Transport::set_path_request_stamper(PathRequestStamper stamper) {
+	_path_request_stamper = stamper;
+}
+
+/*static*/ void Transport::request_path(const Bytes& destination_hash, const Interface& on_interface, const Bytes& tag /*= {}*/, bool recursive /*= false*/, const Bytes& ext_payload /*= {}*/) {
 	Bytes request_tag;
 	if (!tag) {
 		request_tag = Identity::get_random_hash();
 	}
 	else {
-		request_tag = tag;
+		request_tag = tag.left(Type::Identity::TRUNCATED_HASHLENGTH/8);
 	}
 
-	Bytes path_request_data;
-	if (Reticulum::transport_enabled()) {
-		path_request_data = destination_hash + _identity.hash() + request_tag;
+	// JinxMesh: as RNS 1.6 sends it (Transport.request_path): destination hash, transport ID, tag, then
+	// the extension 0xC1, 0x00 and the stamp. From 1.6.0 a path request always carries the transport ID,
+	// and 1.6.2 drops one without a stamp. Older releases read the first three parts and ignore the rest.
+	Bytes path_request_data = destination_hash + _identity.hash() + request_tag;
+	if (ext_payload) {
+		// A request passed on for someone else goes out with the extension it came with.
+		path_request_data += ext_payload;
 	}
-	else {
-		path_request_data = destination_hash + request_tag;
+	else if (_path_request_stamper) {
+		Bytes stamp;
+		if (!_path_request_stamper(destination_hash, request_tag, stamp)) {
+			_path_requests[destination_hash] = OS::time();
+			return;
+		}
+		const uint8_t ext_header[2] = {0xC1, 0x00};
+		path_request_data += Bytes(ext_header, 2);
+		path_request_data += stamp;
 	}
 
 	Destination path_request_dst({Type::NONE}, Type::Destination::OUT, Type::Destination::PLAIN, Type::Transport::APP_NAME, "path.request");
@@ -4283,6 +4300,15 @@ static void remote_path_pack_rate_entry(MsgPack::Packer& p,
 				Bytes unique_tag = destination_hash + tag_bytes;
 				//TRACEF("Transport::path_request_handler: unique_tag: %s", unique_tag.toHex().c_str());
 
+				// JinxMesh: a request in the RNS 1.6 format ends in a 16-byte extension (0xC1, flags and the
+				// stamp over destination hash and tag). It is kept, so that a request passed on still
+				// carries the stamp its sender made: the next node on 1.6.2 would drop it otherwise.
+				Bytes ext_payload;
+				const size_t hash_len = Type::Identity::TRUNCATED_HASHLENGTH/8;
+				if (data.size() == hash_len*3 + 16 && data[hash_len*3] == 0xC1) {
+					ext_payload = data.mid(hash_len*3);
+				}
+
 				if (!_discovery_pr_tags.contains(unique_tag)) {
 					// CBA ACCUMULATES
 					_discovery_pr_tags.insert(unique_tag);
@@ -4292,7 +4318,8 @@ static void remote_path_pack_rate_entry(MsgPack::Packer& p,
 						from_local_client(packet),
 						packet.receiving_interface(),
 						requesting_transport_instance,
-						tag_bytes
+						tag_bytes,
+						ext_payload
 					);
 				}
 				else {
@@ -4314,8 +4341,16 @@ static void remote_path_pack_rate_entry(MsgPack::Packer& p,
 	TRACE("Transport::probe_request_handler");
 }
 
-/*static*/ void Transport::path_request(const Bytes& destination_hash, bool is_from_local_client, const Interface& attached_interface, const Bytes& requestor_transport_id /*= {}*/, const Bytes& tag /*= {}*/) {
+/*static*/ void Transport::path_request(const Bytes& destination_hash, bool is_from_local_client, const Interface& attached_interface, const Bytes& requestor_transport_id /*= {}*/, const Bytes& tag /*= {}*/, const Bytes& ext_payload /*= {}*/) {
 	TRACE("Transport::path_request");
+	// JinxMesh: what a request passed on carries behind the tag: the extension it came with, or, for one
+	// that came without (from a release that makes no stamps), the marker 0xC1, 0xFF and an empty stamp,
+	// as RNS 1.6 passes such a request on.
+	Bytes relay_ext(ext_payload);
+	if (!relay_ext && _path_request_stamper) {
+		uint8_t unstamped[16] = {0xC1, 0xFF};
+		relay_ext = Bytes(unstamped, sizeof(unstamped));
+	}
 	bool should_search_for_unknown = false;
 	std::string interface_str;
 
@@ -4551,7 +4586,7 @@ TRACEF("announce_packet hops: %u", announce_packet.hops());
 					TRACEF("Transport::path_request: requesting path on interface %s", interface.toString().c_str());
 					// Use the previously extracted tag from this path request
 					// on the new path requests as well, to avoid potential loops
-					request_path(destination_hash, interface, tag, true);
+					request_path(destination_hash, interface, tag, true, relay_ext);
 				}
 				else {
 					TRACEF("Transport::path_request: not requesting path on same interface %s", interface.toString().c_str());

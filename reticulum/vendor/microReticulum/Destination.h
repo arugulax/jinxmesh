@@ -162,6 +162,10 @@ namespace RNS {
 		inline bool accepts_links() { assert(_object); return _object->_accept_link_requests; }
 		inline void set_default_app_data(const Bytes& app_data) { assert(_object); _object->_default_app_data = app_data; }
 		inline void clear_default_app_data() { assert(_object); _object->_default_app_data = {Bytes::NONE}; }
+		// JinxMesh: the extension that goes behind the app data of every announce (RNS 1.6: the network
+		// stamp and the link request cost). Empty: none.
+		inline void set_announce_ext(const Bytes& ext) { assert(_object); _object->_announce_ext = ext; }
+		inline const Bytes& announce_ext() const { assert(_object); return _object->_announce_ext; }
 
 		/*
 			Registers a function to be called when a link has been established to
@@ -273,6 +277,7 @@ namespace RNS {
 
 			// CBA TODO when is _default_app_data a "callable"?
 			Bytes _default_app_data;
+			Bytes _announce_ext;
 			//z _callback = None
 			//z _proofcallback = None
 

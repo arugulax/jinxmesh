@@ -411,7 +411,13 @@ namespace RNS {
 		static void persist_blackhole();
 		static Bytes blackhole_list_handler(const Bytes& path, const Bytes& data, const Bytes& request_id, const Bytes& link_id, const Identity& remote_identity, double requested_at);
 		//static void request_path(const Bytes& destination_hash, const Interface& on_interface = {Type::NONE}, const Bytes& tag = {}, bool recursive = false);
-		static void request_path(const Bytes& destination_hash, const Interface& on_interface, const Bytes& tag = {}, bool recursive = false);
+		static void request_path(const Bytes& destination_hash, const Interface& on_interface, const Bytes& tag = {}, bool recursive = false, const Bytes& ext_payload = {});
+		// JinxMesh: RNS 1.6 path request stamps. The stamper is asked for the 14-byte stamp over
+		// destination hash and tag of every request made here. It returns true with the stamp, or false
+		// when the stamp is still being worked out: the request is then not sent, and whoever set the
+		// stamper calls request_path again with the same tag once the stamp is there.
+		using PathRequestStamper = bool (*)(const Bytes& destination_hash, const Bytes& tag, Bytes& stamp);
+		static void set_path_request_stamper(PathRequestStamper stamper);
 		static void request_path(const Bytes& destination_hash);
 		static Bytes remote_status_handler(const Bytes& path, const Bytes& data, const Bytes& request_id, const Bytes& link_id, const Identity& remote_identity, double requested_at);
 		static Bytes remote_path_handler(const Bytes& path, const Bytes& data, const Bytes& request_id, const Bytes& link_id, const Identity& remote_identity, double requested_at);
@@ -420,7 +426,7 @@ namespace RNS {
 #endif
 		static void probe_request_handler(const Bytes& data, const Packet& packet);
 		static void path_request_handler(const Bytes& data, const Packet& packet);
-		static void path_request(const Bytes& destination_hash, bool is_from_local_client, const Interface& attached_interface, const Bytes& requestor_transport_id = {}, const Bytes& tag = {});
+		static void path_request(const Bytes& destination_hash, bool is_from_local_client, const Interface& attached_interface, const Bytes& requestor_transport_id = {}, const Bytes& tag = {}, const Bytes& ext_payload = {});
 		static bool from_local_client(const Packet& packet);
 		static bool is_local_client_interface(const Interface& interface);
 		static bool interface_to_shared_instance(const Interface& interface);

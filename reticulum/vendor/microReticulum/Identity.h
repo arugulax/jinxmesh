@@ -115,6 +115,11 @@ namespace RNS {
 		static void remember(const Bytes& packet_hash, const Bytes& destination_hash, const Bytes& public_key, const Bytes& app_data = {Bytes::NONE});
 		static Identity recall(const Bytes& destination_hash);
 		static Bytes recall_app_data(const Bytes& destination_hash);
+		// JinxMesh: RNS 1.6 network stamps. The link request cost a destination announced, in 1/256 of a
+		// bit: -1 when nothing is known of it, 0 when its announce carried no valid stamp (a release that
+		// asks for none).
+		static int32_t recall_link_cost(const Bytes& destination_hash);
+		static void remember_link_cost(const Bytes& destination_hash, int32_t cost);
 
 		/*
 		Get a SHA-256 hash of passed data.
