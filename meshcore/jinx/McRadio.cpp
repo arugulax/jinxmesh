@@ -37,9 +37,17 @@ LockingArduinoHal *hal = nullptr;
 Module *module = nullptr;
 LR1110 *lora = nullptr;
 bool listening = false;
+bool sending = false;
+/* For jinx_mc_radio_receiving(): since when a preamble or a header stands, and how long each may. */
+uint32_t activityAt = 0;
+bool headerSeen = false;
+uint32_t preambleMillis = 66;
+uint32_t payloadMillis = 3934;
 
 bool listen()
 {
+    activityAt = 0;
+    headerSeen = false;
     listening = lora && lora->startReceive() == RADIOLIB_ERR_NONE;
     return listening;
 }
@@ -101,6 +109,21 @@ extern "C" bool jinx_mc_radio_start(const jinx_mc_radio_config_t *config)
         const int16_t again = lora->setRxBoostedGainMode(true);
         LOG_WARN("MeshCore radio: boosted receiver gain refused (%d), second try %d", (int)gain, (int)again);
     }
+    {
+        /* How long a preamble may stand before its header comes, and a header before the frame is in: the
+         * time of the preamble with sync word and header, and of the longest frame after it at the slowest
+         * coding rate. As MeshCore's own radios work it out. */
+        const uint8_t sf = config->spreading_factor;
+        const uint32_t symbolUs = (uint32_t)(((uint64_t)1000000 << sf) / (config->bandwidth_hz ? config->bandwidth_hz : 125000));
+        const uint32_t preambleUs = ((uint32_t)(config->preamble + 8) * 4 + (sf <= 6 ? 25 : 17)) * symbolUs / 4;
+        const uint32_t totalUs = (uint32_t)lora->getTimeOnAir(255);
+        uint32_t payloadUs = totalUs > preambleUs ? totalUs - preambleUs : 4000000;
+        if (config->coding_rate >= 5 && config->coding_rate < 8)
+            payloadUs = (uint32_t)((uint64_t)payloadUs * 8 / config->coding_rate);
+        preambleMillis = (preambleUs + 999) / 1000;
+        payloadMillis = (payloadUs + 999) / 1000;
+    }
+    sending = false;
     LOG_INFO("MeshCore radio: %.3f MHz, %.1f kHz, SF%u, 4/%u, %d dBm, preamble %u", (double)config->frequency_hz / 1e6,
              (double)config->bandwidth_hz / 1e3, (unsigned)config->spreading_factor, (unsigned)config->coding_rate,
              (int)config->power_dbm, (unsigned)config->preamble);
@@ -110,12 +133,15 @@ extern "C" bool jinx_mc_radio_start(const jinx_mc_radio_config_t *config)
 extern "C" void jinx_mc_radio_stop(void)
 {
     listening = false;
+    sending = false;
     if (lora)
         lora->standby();
 }
 
 extern "C" int jinx_mc_radio_receive(uint8_t *out, size_t capacity, int16_t *rssi_dbm, int8_t *snr_db)
 {
+    if (sending)
+        return 0; // a frame is going out; the line that is read below is the sender's until it is
     if (!lora || !listening)
         return -2;
     /* The interrupt line stays up until the flags are cleared, so it is read rather than counted: nothing is
@@ -149,6 +175,12 @@ extern "C" int jinx_mc_radio_receive(uint8_t *out, size_t capacity, int16_t *rss
     return outcome;
 }
 
+#ifdef JINX_MC_BLOCKING_SEND
+
+/*
+ * The send as it was before: it waits for a quiet channel and for the frame, and the firmware's loop stands
+ * still meanwhile. Kept behind this switch to fall back on, should the send below misbehave on a radio.
+ */
 extern "C" bool jinx_mc_radio_send(const uint8_t *frame, size_t length)
 {
     if (!lora)
@@ -165,6 +197,117 @@ extern "C" bool jinx_mc_radio_send(const uint8_t *frame, size_t length)
         LOG_WARN("MeshCore radio: not sent (%d)", result);
     return result == RADIOLIB_ERR_NONE && back;
 }
+
+extern "C" bool jinx_mc_radio_sent(void)
+{
+    return true;
+}
+
+extern "C" bool jinx_mc_radio_listen(void)
+{
+    return listening || listen();
+}
+
+extern "C" bool jinx_mc_radio_receiving(void)
+{
+    return false;
+}
+
+#else
+
+/*
+ * The send is started and left to the radio: its interrupt line goes up when the frame is out (or when the
+ * radio's own limit for it ran out), jinx_mc_radio_sent() reads the line, and jinx_mc_radio_listen() puts the
+ * radio back to listening. Whether the channel is free was asked before, by jinx_mc_radio_receiving().
+ */
+extern "C" bool jinx_mc_radio_send(const uint8_t *frame, size_t length)
+{
+    if (!lora)
+        return false;
+    listening = false;
+    const int16_t result = lora->startTransmit(frame, length);
+    if (result != RADIOLIB_ERR_NONE) {
+        LOG_WARN("MeshCore radio: not sent (%d)", result);
+        lora->finishTransmit();
+        listen();
+        return false;
+    }
+    sending = true;
+    return true;
+}
+
+extern "C" bool jinx_mc_radio_sent(void)
+{
+    return !lora || !sending || digitalRead(LR1110_IRQ_PIN) == HIGH;
+}
+
+extern "C" bool jinx_mc_radio_listen(void)
+{
+    if (!lora)
+        return false;
+    if (sending) {
+        sending = false;
+        lora->finishTransmit(); // clears the flags and takes the transmitter off
+    }
+    return listen();
+}
+
+/*
+ * A frame is coming in when the radio has seen a preamble or a valid header and the frame is not in yet. The
+ * radio keeps these flags until they are cleared, so a preamble that no header followed and a header that no
+ * frame followed are cleared after the time each may take: as MeshCore's own LR1110 radio does it.
+ */
+extern "C" bool jinx_mc_radio_receiving(void)
+{
+    if (!lora || !listening || sending)
+        return false;
+    if (digitalRead(LR1110_IRQ_PIN) == HIGH)
+        return true; // a frame is in and waits to be read
+    const uint32_t flags = lora->getIrqFlags();
+    const bool preamble = flags & RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED;
+    const bool header = flags & RADIOLIB_LR11X0_IRQ_SYNC_WORD_HEADER_VALID;
+    const uint32_t stale = RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR11X0_IRQ_SYNC_WORD_HEADER_VALID | RADIOLIB_LR11X0_IRQ_HEADER_ERR;
+    const uint32_t now = millis();
+    if (flags & RADIOLIB_LR11X0_IRQ_HEADER_ERR) {
+        lora->clearIrqFlags(stale);
+        activityAt = 0;
+        headerSeen = false;
+        return false;
+    }
+    if (!header && headerSeen) {
+        activityAt = 0;
+        headerSeen = false;
+        return false;
+    }
+    if (header) {
+        if (!headerSeen) {
+            headerSeen = true;
+            activityAt = now;
+        }
+        if (now - activityAt > payloadMillis) {
+            lora->clearIrqFlags(stale);
+            activityAt = 0;
+            headerSeen = false;
+            return false;
+        }
+        return true;
+    }
+    if (preamble) {
+        if (activityAt == 0)
+            activityAt = now ? now : 1;
+        if (now - activityAt > preambleMillis) {
+            lora->clearIrqFlags(RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
+            activityAt = 0;
+            return false;
+        }
+        return true;
+    }
+    activityAt = 0;
+    headerSeen = false;
+    return false;
+}
+
+#endif
 
 #endif
 
@@ -280,6 +423,22 @@ extern "C" bool jinx_mc_radio_send(const uint8_t *frame, size_t length)
     return sendto(air, out, length + 4, 0, (sockaddr *)&group, sizeof(group)) == (ssize_t)(length + 4);
 }
 
+/* On the simulated air a frame is out as soon as it is sent, and nothing is ever half in. */
+extern "C" bool jinx_mc_radio_sent(void)
+{
+    return true;
+}
+
+extern "C" bool jinx_mc_radio_listen(void)
+{
+    return air >= 0;
+}
+
+extern "C" bool jinx_mc_radio_receiving(void)
+{
+    return false;
+}
+
 #elif !defined(JINX_MC_LR1110)
 
 extern "C" bool jinx_mc_radio_start(const jinx_mc_radio_config_t *)
@@ -295,6 +454,21 @@ extern "C" int jinx_mc_radio_receive(uint8_t *, size_t, int16_t *, int8_t *)
 }
 
 extern "C" bool jinx_mc_radio_send(const uint8_t *, size_t)
+{
+    return false;
+}
+
+extern "C" bool jinx_mc_radio_sent(void)
+{
+    return true;
+}
+
+extern "C" bool jinx_mc_radio_listen(void)
+{
+    return false;
+}
+
+extern "C" bool jinx_mc_radio_receiving(void)
 {
     return false;
 }

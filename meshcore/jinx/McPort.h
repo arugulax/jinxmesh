@@ -34,8 +34,15 @@ void jinx_mc_radio_stop(void);
 /// One received frame: its length, 0 for none, -1 for a frame with a bad checksum, -2 when the radio no longer
 /// listens (start it again).
 int jinx_mc_radio_receive(uint8_t *out, size_t capacity, int16_t *rssi_dbm, int8_t *snr_db);
-/// Sends one frame and goes back to listening. Blocks for the frame's time on the air.
+/// Starts sending one frame and returns at once: jinx_mc_radio_sent() says when it is out, and
+/// jinx_mc_radio_listen() is called after it. False: not started, and the radio listens again.
 bool jinx_mc_radio_send(const uint8_t *frame, size_t length);
+/// True once the frame started last is out, or the radio gave up on it.
+bool jinx_mc_radio_sent(void);
+/// Back to listening after a frame was sent (or was given up). False: the radio does not listen.
+bool jinx_mc_radio_listen(void);
+/// True while a frame is coming in (its preamble or header was seen): not the time to start sending.
+bool jinx_mc_radio_receiving(void);
 
 #ifdef __cplusplus
 }

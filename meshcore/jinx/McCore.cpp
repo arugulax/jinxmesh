@@ -112,6 +112,7 @@ class Air : public mesh::Radio
     int16_t rssi = 0;
     int8_t snr = 0;
     unsigned long retryAt = 0;
+    bool sending = false; // a frame is on its way out: the radio does not listen until it is
 
   public:
     void begin() override {}
@@ -159,7 +160,10 @@ class Air : public mesh::Radio
         double symbols = ceil(bits / (4.0 * (sf - (lowRate ? 2.0 : 0.0)))) * cfg.radio.codingRate;
         if (symbols < 0)
             symbols = 0;
-        return (uint32_t)((preamble + 8.0 + symbols) * symbol);
+        /* Never less than a fifth of a second, as MeshCore's own LR1110 radio has it: the dispatcher gives a
+         * frame one and a half times this before it calls the send lost. */
+        const uint32_t airtime = (uint32_t)((preamble + 8.0 + symbols) * symbol);
+        return airtime < 200 ? 200 : airtime;
     }
 
     float packetScore(float snrDb, int packet_len) override
@@ -178,17 +182,35 @@ class Air : public mesh::Radio
     {
         if (!radioOnline)
             return false;
+        /* The send is only started here: the firmware's loop goes on while the frame is on the air, and the
+         * dispatcher asks isSendComplete() until it is out. */
         const bool ok = jinx_mc_radio_send(bytes, (size_t)len);
-        if (ok)
+        if (ok) {
             stats.tx++;
-        else
+            sending = true;
+        } else {
             stats.sendErrors++;
+        }
         return ok;
     }
 
-    bool isSendComplete() override { return true; } // the send above waits for the frame
-    void onSendFinished() override {}
-    bool isInRecvMode() const override { return true; }
+    bool isSendComplete() override { return !sending || jinx_mc_radio_sent(); }
+
+    void onSendFinished() override
+    {
+        if (!sending)
+            return;
+        sending = false;
+        if (!jinx_mc_radio_listen()) {
+            // started again at the next look for a packet
+            radioOnline = false;
+            retryAt = millis() - 10000;
+        }
+    }
+
+    bool isInRecvMode() const override { return !sending; }
+    /* The dispatcher waits with a send while someone else's frame is coming in. */
+    bool isReceiving() override { return radioOnline && !sending && jinx_mc_radio_receiving(); }
     float getLastRSSI() const override { return rssi; }
     float getLastSNR() const override { return snr; }
 };
