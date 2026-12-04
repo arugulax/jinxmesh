@@ -1,6 +1,6 @@
 #pragma once
 /*
- * What the MeshCore side of JinxMesh-MeshCore needs from the firmware, as plain C: the clock, random bytes,
+ * What the MeshCore side of JinxMesh for MeshCore needs from the firmware, as plain C: the clock, random bytes,
  * the own position and the LoRa radio. Implemented in JinxMc.cpp and McRadio.cpp, which see the firmware's
  * headers; called from McCore.cpp, which sees MeshCore's.
  */

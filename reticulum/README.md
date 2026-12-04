@@ -1,7 +1,7 @@
-# JinxMesh-Reticulum: the Reticulum backend
+# JinxMesh for Reticulum: the Reticulum backend
 
-This folder turns the firmware into **JinxMesh-Reticulum**: the same keyboard view, maps and apps as
-JinxMesh-Meshtastic, on the [Reticulum](https://reticulum.network) network with LXMF messages instead of the
+This folder turns the firmware into **JinxMesh for Reticulum**: the same keyboard view, maps and apps as
+JinxMesh for Meshtastic, on the [Reticulum](https://reticulum.network) network with LXMF messages instead of the
 Meshtastic mesh. It is compiled only into the `thinknode_m9-tft-rns` and `native-tft-rns` (simulator)
 environments; every other environment is untouched by it.
 

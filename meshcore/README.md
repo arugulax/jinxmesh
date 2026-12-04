@@ -1,7 +1,7 @@
-# JinxMesh-MeshCore: the MeshCore backend
+# JinxMesh for MeshCore: the MeshCore backend
 
-This folder turns the firmware into **JinxMesh-MeshCore**: the same keyboard view, maps and apps as
-JinxMesh-Meshtastic, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh instead of the Meshtastic
+This folder turns the firmware into **JinxMesh for MeshCore**: the same keyboard view, maps and apps as
+JinxMesh for Meshtastic, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh instead of the Meshtastic
 mesh. It is compiled only into the `thinknode_m9-tft-mc` and `native-tft-mc` (simulator) environments; every
 other environment is untouched by it.
 
@@ -33,8 +33,8 @@ jinx/McRadio.cpp                   the LR1110 with MeshCore's settings; in the s
   is matched to a contact, and failing that the writer becomes a node known by name alone, which cannot be
   written to directly.
 - What the view sends besides text (TAK packets, waypoints, team invitations) travels as **datagrams of this
-  firmware's own kind**: on channels with a key of their own, and to single contacts. Only JinxMesh-MeshCore
-  devices read them; other MeshCore programs drop them. Nothing of the kind goes out on the public channel
+  firmware's own kind**: on channels with a key of their own, and to single contacts. Only JinxMesh
+  devices on MeshCore read them; other MeshCore programs drop them. Nothing of the kind goes out on the public channel
   or on a hashtag channel.
 - Positions, telemetry and node information of Meshtastic's kind are not sent. Who and where is what
   MeshCore's adverts say; the own position goes into them only when that is switched on.
@@ -45,7 +45,7 @@ talk through `McCore.h` (plain C++ types) and `McPort.h` (plain C: clock, random
 
 ## What works with whom
 
-| | Other JinxMesh-MeshCore devices | Other MeshCore devices and apps |
+| | Other JinxMesh devices on MeshCore | Other MeshCore devices and apps |
 |---|---|---|
 | Direct messages, with delivery | yes | yes |
 | Channel messages (public, hashtag, private) | yes | yes |

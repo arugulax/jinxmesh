@@ -1,6 +1,6 @@
 #pragma once
 /*
- * The MeshCore side of JinxMesh-MeshCore: one identity, the contacts, the channels and the radio. Nothing
+ * The MeshCore side of JinxMesh for MeshCore: one identity, the contacts, the channels and the radio. Nothing
  * here names a MeshCore or a Meshtastic type, so the firmware's bridge (JinxMc.cpp) and the MeshCore sources
  * never meet in one compilation.
  *
