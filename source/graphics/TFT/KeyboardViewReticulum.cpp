@@ -60,6 +60,9 @@ typedef struct {
     char lora_network[33], tcp_network[33]; // network names; the passphrases are never given out
     uint8_t lora_closed, tcp_closed;        // the interface takes only packets of its network
     uint8_t lora_has_passphrase, tcp_has_passphrase;
+    uint16_t stamp_value;   // the announce's network stamp, in 1/256 of a bit; 0 while there is none yet
+    uint8_t stamp_working;  // the search still runs: for the first stamp, or for a better one
+    uint32_t stamp_tries_k; // candidates tried so far, in thousands
 } jinxmesh_rns_status_t;
 
 int jinxmesh_rns_status(jinxmesh_rns_status_t *out) __attribute__((weak));
@@ -126,6 +129,20 @@ std::string intervalName(uint32_t seconds)
     return buf;
 }
 
+/**
+ * The network stamp: the proof of work that Reticulum 1.6.2 and later ask of every announce. Until the device
+ * has found one (minutes, once per identity), nodes on those releases do not hear it.
+ */
+std::string stampText(const jinxmesh_rns_status_t &s)
+{
+    char buf[64];
+    if (!s.stamp_value)
+        snprintf(buf, sizeof(buf), "Network stamp: in work, %.1f M tried", s.stamp_tries_k / 1000.0);
+    else
+        snprintf(buf, sizeof(buf), "Network stamp: %.1f bits%s", s.stamp_value / 256.0, s.stamp_working ? ", improving" : "");
+    return buf;
+}
+
 std::string linkText(const jinxmesh_rns_status_t &s)
 {
     if (!s.running)
@@ -170,7 +187,9 @@ void KeyboardView_320x240::rnsTile(TileView &view) const
     }
     char buf[40];
     view.value = linkText(s);
-    if (s.lora_online)
+    if (s.running && !s.stamp_value)
+        snprintf(buf, sizeof(buf), "Stamp in work"); // not heard by Reticulum 1.6.2 and later until it is there
+    else if (s.lora_online)
         snprintf(buf, sizeof(buf), "%.1f · SF%u", s.frequency_hz / 1e6, (unsigned)s.spreading_factor);
     else if (s.tcp_online)
         snprintf(buf, sizeof(buf), "%u paths", (unsigned)s.paths);
@@ -206,7 +225,10 @@ void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::RnsName, "Name others see", s.name});
         rows.push_back({Setting::RnsAnnounce, "Announce now", ""});
         rows.push_back({Setting::RnsAddPeer, "Add a contact by address", ""});
-        snprintf(buf, sizeof(buf), "%s · %u heard", linkText(s).c_str(), (unsigned)s.peers);
+        if (s.running && !s.stamp_value)
+            snprintf(buf, sizeof(buf), "%s · stamp in work", linkText(s).c_str());
+        else
+            snprintf(buf, sizeof(buf), "%s · %u heard", linkText(s).c_str(), (unsigned)s.peers);
         rows.push_back({Setting::RnsStatus, "Status", buf});
         rows.push_back({Setting::RnsSharePosition, "Send my position with messages", s.share_position ? "On" : "Off"});
         rows.push_back({Setting::RnsCollect, "Collect held messages now", s.sync_result});
@@ -329,6 +351,11 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
         if (s.tcp_host[0]) {
             snprintf(buf, sizeof(buf), "Server %s:%u %s", s.tcp_host, (unsigned)s.tcp_port, s.tcp_online ? "connected" : "not reached");
             lines.push_back(buf);
+        }
+        if (s.running) {
+            lines.push_back(stampText(s));
+            if (!s.stamp_value)
+                lines.push_back("Until it is found, Reticulum 1.6.2+ does not hear this device.");
         }
         snprintf(buf, sizeof(buf), "%u heard · %u paths", (unsigned)s.peers, (unsigned)s.paths);
         lines.push_back(buf);
