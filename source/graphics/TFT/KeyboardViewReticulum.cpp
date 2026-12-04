@@ -63,6 +63,11 @@ typedef struct {
     uint16_t stamp_value;   // the announce's network stamp, in 1/256 of a bit; 0 while there is none yet
     uint8_t stamp_working;  // the search still runs: for the first stamp, or for a better one
     uint32_t stamp_tries_k; // candidates tried so far, in thousands
+    uint8_t pnode_proven;   // the propagation node in use has taken a message or answered a collection before
+    uint8_t airtime_limit;  // percent of any hour the LoRa radio may send; 0: no limit
+    uint8_t airtime_used;   // percent of the last hour it did send
+    uint32_t airtime_held;  // packets not sent because the limit was reached
+    uint32_t link_requests_dropped; // inbound link requests left unanswered because too many came in
 } jinxmesh_rns_status_t;
 
 int jinxmesh_rns_status(jinxmesh_rns_status_t *out) __attribute__((weak));
@@ -192,7 +197,7 @@ void KeyboardView_320x240::rnsTile(TileView &view) const
     else if (s.lora_online)
         snprintf(buf, sizeof(buf), "%.1f · SF%u", s.frequency_hz / 1e6, (unsigned)s.spreading_factor);
     else if (s.tcp_online)
-        snprintf(buf, sizeof(buf), "%u paths", (unsigned)s.paths);
+        snprintf(buf, sizeof(buf), "%u heard", (unsigned)s.peers);
     else
         snprintf(buf, sizeof(buf), "OK: Reticulum");
     view.sub = buf;
@@ -233,7 +238,7 @@ void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::RnsSharePosition, "Send my position with messages", s.share_position ? "On" : "Off"});
         rows.push_back({Setting::RnsCollect, "Collect held messages now", s.sync_result});
         rows.push_back({Setting::RnsNode, "Propagation node",
-                        s.pnode[0] ? grouped(s.pnode, 0, 8) + (s.pnode_mode == 1 ? " (nearest)" : "")
+                        s.pnode[0] ? grouped(s.pnode, 0, 8) + (s.pnode_mode != 1 ? "" : s.pnode_proven ? " (used before)" : " (nearest, new)")
                                    : s.pnode_mode == 0 ? "None" : "None heard yet",
                         0, s.pnode_mode != 0 && !s.pnode[0]});
         rows.push_back({Setting::RnsSync, "Collect by itself", s.pnode_mode != 2 ? "Needs a node set by hand" : intervalName(s.sync_s)});
@@ -367,18 +372,29 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
         if (s.pnode[0]) {
             snprintf(buf, sizeof(buf), "Node %.8s: %u hops, stamp %u bits", s.pnode, (unsigned)s.pnode_hops, (unsigned)s.pnode_cost);
             lines.push_back(buf);
+            if (s.pnode_mode == 1 && !s.pnode_proven)
+                lines.push_back("Picked from announces; it has not held a message yet.");
             snprintf(buf, sizeof(buf), "%u left with it · %u collected", (unsigned)s.held, (unsigned)s.collected);
             lines.push_back(buf);
         }
         if (s.rejected) {
-            snprintf(buf, sizeof(buf), "%u not taken (unknown sender, bad signature)", (unsigned)s.rejected);
+            snprintf(buf, sizeof(buf), "%u not taken (bad signature, malformed, too long)", (unsigned)s.rejected);
+            lines.push_back(buf);
+        }
+        if (s.lora_enabled && s.airtime_limit) {
+            snprintf(buf, sizeof(buf), "Airtime: %u%% of %u%% an hour, %u held back", (unsigned)s.airtime_used, (unsigned)s.airtime_limit,
+                     (unsigned)s.airtime_held);
+            lines.push_back(buf);
+        }
+        if (s.link_requests_dropped) {
+            snprintf(buf, sizeof(buf), "%u link requests not answered (too many)", (unsigned)s.link_requests_dropped);
             lines.push_back(buf);
         }
         if (s.queued) {
             snprintf(buf, sizeof(buf), "%u waiting to go out", (unsigned)s.queued);
             lines.push_back(buf);
         }
-        lines.push_back(s.transport ? "This device relays for others." : "This device does not relay for others.");
+        lines.push_back(s.transport ? "This device relays for others, without checking stamps." : "This device does not relay for others.");
         openInfo("Reticulum", std::move(lines));
         return true;
     }
