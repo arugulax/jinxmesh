@@ -294,11 +294,12 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
                     continue;
                 if (i == wardrivePingChannel())
                     current = (int32_t)items.size();
-                items.push_back("# " + chatName(i));
+                const bool repeats = !mcBuild() && !rnsBuild() && publicKey(i);
+                items.push_back("# " + chatName(i) + (repeats ? " (public)" : ""));
                 values.push_back(i);
             }
             openPicker(Setting::WardriveChannel, "Ping on the channel", std::move(items), std::move(values), current,
-                       "Only nodes that have the channel can answer");
+                       "Nodes that have the channel answer; on a public one, rarely");
         }
         return true;
     }
@@ -504,7 +505,9 @@ void KeyboardView_320x240::wardrivePingNow(void)
     if (prefs.wardrive)
         wardriveWrite(0, 0, 0, sent ? 2 : 3);
     if (sent)
-        toast(("Ping sent on # " + chatName(wardrivePingChannel())).c_str());
+        toast(("Ping sent on # " + chatName(wardrivePingChannel()) +
+               (!mcBuild() && !rnsBuild() && publicKey(wardrivePingChannel()) ? " (public: few answer)" : ""))
+                  .c_str());
     else
         toast(!jinxmesh_ping ? "This radio cannot ping" : busy ? "No ping: the channel is busy" : "No ping: no position yet", 3000);
     dirty = true;
@@ -708,13 +711,19 @@ void KeyboardView_320x240::wardriveToggle(void)
 }
 
 /**
- * The channel the ping goes out on: the chosen one, or else the public one (the default key) that most of the
- * nodes around can read, or else the first.
+ * The channel the ping goes out on: the chosen one, or else the first private one that shares the position,
+ * or else the public one (the default key), or else the first. Most nodes around read the public channel, but
+ * there the firmware of others (2.8 on) takes a position of a node that has not moved out of its cell for a
+ * repeat and drops it without an answer, so a ping on a private channel is the one that gets answers.
  */
 uint8_t KeyboardView_320x240::wardrivePingChannel(void) const
 {
     if (prefs.wardriveChannel < c_max_channels && channelInfo[prefs.wardriveChannel].enabled)
         return prefs.wardriveChannel;
+    for (uint8_t i = 0; i < c_max_channels && !mcBuild() && !rnsBuild(); i++) {
+        if (channelInfo[i].enabled && channelInfo[i].precision > 0 && !publicKey(i))
+            return i;
+    }
     for (uint8_t i = 0; i < c_max_channels; i++) {
         const meshtastic_ChannelSettings &settings = channels[i].settings;
         if (channelInfo[i].enabled && settings.psk.size == 1 && settings.psk.bytes[0] == 1)
