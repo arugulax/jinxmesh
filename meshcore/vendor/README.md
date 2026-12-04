@@ -1,7 +1,7 @@
 # MeshCore, as used by JinxMesh-MeshCore
 
 The mesh core and the chat helpers of [MeshCore](https://github.com/meshcore-dev/MeshCore) (MIT, see
-`LICENSE.meshcore.txt`), from commit `75b04ef06def54b348400cb1b138afb6749ffd4f`, unchanged but for one addition (an `ltoa()` for the
+`LICENSE.meshcore.txt`), from commit `a2921870ce519bc05db29e1a8aa6d717ba19624c` (2026-12-03), unchanged but for one addition (an `ltoa()` for the
 simulator in `helpers/TxtDataHelpers.cpp`, marked "JinxMesh"):
 
 - `src/`: `Dispatcher`, `Mesh`, `Packet`, `Identity`, `Utils`, `MeshCore.h`
