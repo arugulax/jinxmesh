@@ -10,8 +10,11 @@ the start screen and **Settings > System > About** say which.
 | Build | Network | State |
 |---|---|---|
 | JinxMesh-Meshtastic | The Meshtastic mesh (firmware 2.8.3) | The main build |
-| JinxMesh-Reticulum | Reticulum, with LXMF messages | Experimental |
-| JinxMesh-MeshCore | A MeshCore mesh | Experimental, not yet offered for download |
+| JinxMesh-Reticulum | Reticulum, with LXMF messages | Experimental but functional |
+| JinxMesh-MeshCore | A MeshCore mesh | Experimental but functional |
+
+"Experimental but functional" means the build works, but it probably has bugs, minor or major, that keep
+it from doing everything its network's specification allows.
 
 The three cannot hear each other, and going from one to another is a full install. Most of this
 guide is the same for all three. It is written for the Meshtastic build; what differs on the other
@@ -613,7 +616,8 @@ full measured discharge, so treat the last few percent with caution.
 
 The same interface on the [Reticulum](https://reticulum.network) network, with LXMF messages: the
 people you reach are users of Sideband, MeshChat, NomadNet, and other JinxMesh-Reticulum devices,
-over LoRa (RNode devices are peers) or through a Reticulum server on Wi-Fi. It is experimental.
+over LoRa (RNode devices are peers) or through a Reticulum server on Wi-Fi. It is experimental but functional: it works, but it probably
+has bugs, minor or major, that keep it from doing everything Reticulum allows.
 
 What is different from the rest of this guide:
 
@@ -653,8 +657,10 @@ sound settings work as described in the other sections.
 ## 16. JinxMesh-MeshCore
 
 The same interface on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh. It talks to other
-MeshCore devices and apps in direct messages, channels, and adverts. It is experimental, has run
-only in the simulator so far, and is not yet offered for download.
+MeshCore devices and apps in direct messages, channels, and adverts. It is experimental but functional:
+it works, but it probably has bugs, minor or major, that keep it from doing everything MeshCore allows.
+On an M9 it has exchanged messages with other MeshCore clients on the public channel and on a hashtag
+channel; the rest has run in the simulator only.
 
 What is different from the rest of this guide:
 
@@ -724,6 +730,8 @@ of it, and you should know which is which.
   over the USB cable, compared against the originals. Wi-Fi with a stored password.
 - Bluetooth together with the screen, with messages and waypoints passing both ways.
 - Vector maps drawn from the card, sleep behind a dark screen, a tune on the buzzer.
+- JinxMesh-MeshCore: the region question at first start, and messages exchanged with other
+  MeshCore clients on the public channel and on a hashtag channel.
 
 **Only run in the simulator so far, or not confirmed on a device**
 
@@ -747,7 +755,8 @@ of it, and you should know which is which.
 - Fetch missed messages against a real store-and-forward server.
 - JinxMesh-Reticulum: sending from the device's keyboard, the own position going out, and the
   Wi-Fi server link on the device. Receiving over LoRa was tried on an M9.
-- JinxMesh-MeshCore: everything on a device, and everything against another MeshCore device or app.
+- JinxMesh-MeshCore: direct messages with another MeshCore device or app, private channels, TAK mode on
+  devices, the position in adverts, and room servers and repeaters as contacts.
 
 If something in the second list works or fails for you, a report is welcome at
 https://github.com/arugulax/jinxmesh. Keep a way to flash the stock firmware back.

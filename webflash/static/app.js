@@ -141,6 +141,8 @@ async function run(cmd) {
       return identify(device);
     case "flash":
       return flash(device, cmd, (file, written, total) => send({ t: "progress", id: cmd.id, file, written, total }));
+    case "read":
+      return readBack(device, cmd, (m) => send({ t: "progress", id: cmd.id, ...m }));
     default:
       throw new Error(`unknown command ${cmd.op}`);
   }
@@ -275,6 +277,46 @@ function identify(device) {
     mac: await loader.chip.readMac(loader),
     flash: (await loader.detectFlashSize()) ?? "unknown",
   }));
+}
+
+function base64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+// Read a stretch of the flash and hand it over piece by piece: a backup of the device as it is.
+// Each piece is compared with the MD5 the chip computes over the same stretch.
+async function readBack(device, job, onPiece) {
+  const piece = 0x80000;
+  const bar = $("progress");
+  bar.hidden = false;
+  bar.value = 0;
+  try {
+    return await withLoader(device, job.baud || 921600, async (loader) => {
+      const size = job.size || parseInt(await loader.detectFlashSize(), 10) * 1024 * 1024;
+      if (!size) throw new Error("the size of the flash is not known");
+      tool(`device ${device.id}: reading ${size} bytes from 0x${(job.offset || 0).toString(16)}`);
+      for (let done = 0; done < size; done += piece) {
+        const address = (job.offset || 0) + done;
+        const length = Math.min(piece, size - done);
+        let data = null;
+        for (let attempt = 0; attempt < 3 && !data; attempt++) {
+          const read = await loader.readFlash(address, length);
+          const chipSum = await loader.flashMd5sum(address, length);
+          if (read.length === length && SparkMD5.ArrayBuffer.hash(read.slice().buffer) === chipSum) data = read;
+          else tool(`device ${device.id}: piece at 0x${address.toString(16)} did not match, reading it again`, "err");
+        }
+        if (!data) throw new Error(`piece at 0x${address.toString(16)} did not match what the chip holds`);
+        onPiece({ file: 0, written: done + length, total: size, at: done, data: base64(data) });
+        bar.value = (100 * (done + length)) / size;
+      }
+      tool(`device ${device.id}: read and verified ${size} bytes`);
+      return { chip: loader.chip.CHIP_NAME, bytes: size, mac: await loader.chip.readMac(loader) };
+    });
+  } finally {
+    bar.hidden = true;
+  }
 }
 
 async function flash(device, job, onProgress) {

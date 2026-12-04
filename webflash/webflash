@@ -7,6 +7,7 @@
     webflash send TEXT | --hex 94c3...      write to the open device
     webflash reset                          pulse RTS to restart the device
     webflash chip                           enter the bootloader and identify the chip
+    webflash read FILE                      copy the whole flash into FILE, a backup (it holds the device's keys)
     webflash offer NAME 0x10000:app.bin     list firmware on the page for a manual flash
     webflash flash NAME [0x10000:app.bin]   flash an offer (or these parts) and restart
     webflash put FILE /geo/file.bin         copy a file to the device's SD card over the serial cable
@@ -111,6 +112,41 @@ def cmd_reset(args):
 def cmd_chip(args):
     for key, value in command(args, "chip").items():
         print(f"{key}: {value}")
+
+
+def cmd_read(args):
+    """Copy the device's flash into a file: a backup that `flash NAME 0x0:FILE` puts back."""
+    import base64, hashlib, os
+
+    body = dict(target(args), op="read", args={"offset": args.offset, "size": args.size, "baud": args.baud}, timeout=args.timeout)
+    shown, got, digest = -1, 0, hashlib.sha256()
+    fd = os.open(args.file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # it holds the device's keys
+    with os.fdopen(fd, "wb") as out:
+        for line in call(args, "cmd", body, stream=True):
+            m = json.loads(line)
+            if m["t"] == "log":
+                print(m["text"], flush=True)
+            elif m["t"] == "progress":
+                data = base64.b64decode(m["data"])
+                if m["at"] != got:
+                    sys.exit(f"webflash: a piece is missing: expected offset {got}, got {m['at']}")
+                out.write(data)
+                digest.update(data)
+                got += len(data)
+                percent = 100 * got // max(m["total"], 1)
+                if percent // 10 != shown:
+                    shown = percent // 10
+                    print(f"  {percent}%", flush=True)
+            elif m["t"] == "reply":
+                if not m["ok"]:
+                    sys.exit(f"webflash: read failed on {m['client']} device {m['port']}: {m['error']}")
+                result = m.get("result", {})
+                if result.get("bytes") != got:
+                    sys.exit(f"webflash: the page read {result.get('bytes')} bytes, {got} arrived")
+                print(f"read {got} bytes from {result['chip']} {result['mac']} into {args.file}")
+                print(f"sha256 {digest.hexdigest()}")
+                return
+    sys.exit("webflash: the server closed the connection before the page replied")
 
 
 def cmd_send(args):
@@ -267,6 +303,12 @@ def main():
     sub.add_parser("close").set_defaults(run=cmd_close)
     sub.add_parser("reset").set_defaults(run=cmd_reset)
     sub.add_parser("chip").set_defaults(run=cmd_chip)
+    p = sub.add_parser("read", help="copy the device's flash into a file, a backup")
+    p.add_argument("file")
+    p.add_argument("--offset", type=lambda v: int(v, 0), default=0)
+    p.add_argument("--size", type=lambda v: int(v, 0), default=0, help="bytes; default: the whole flash")
+    p.add_argument("--baud", type=int, default=921600)
+    p.set_defaults(run=cmd_read)
     p = sub.add_parser("send")
     p.add_argument("text", nargs="?")
     p.add_argument("--hex")

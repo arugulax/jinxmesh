@@ -6,6 +6,13 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+## 2026-12-03
+
+Builds: JinxMesh-Meshtastic `2026-12-03-1634`, JinxMesh-MeshCore `2026-12-03-1607`, JinxMesh-Reticulum
+`2026-12-04-0754`, all from firmware `2.8.3.4bc70e7`. MeshCore and Reticulum are experimental but
+functional: they work, but probably have bugs, minor or major, that keep them from doing everything
+their network's specification allows.
+
 - **JinxMesh-MeshCore:** a third build, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh, with
   the same screens, maps and apps. Contacts are the nodes, MeshCore's channels are the channels (private by
   key, the public channel, hashtag channels by name), direct messages are delivered with up to three tries.
@@ -13,8 +20,9 @@ version followed by the JinxMesh firmware commit.
   sending a channel to a node and waypoints work between JinxMesh-MeshCore devices, on a private channel.
   Settings, MeshCore has the key, the name, adverts, the status and the radio settings. Described in
   `meshcore/README.md` of the firmware. On first start it asks for the region and keeps the radio off until
-  one is chosen; an unnamed device calls itself "MeshCore" and its number. It boots on an M9; the rest was
-  tried in the simulator only.
+  one is chosen; an unnamed device calls itself "MeshCore" and its number. Experimental but functional: on
+  an M9 it has exchanged messages with other MeshCore clients on the public channel and a hashtag channel;
+  the rest was tried in the simulator only.
 - A received message shows how many hops it took, beside its time in the chat and in its details.
 - JinxMesh-MeshCore: hashtag and private channels are added by name under Settings, Channels; the first
   channel is named Public; a channel message shows "sent" and no longer claims it was relayed; the GPS
