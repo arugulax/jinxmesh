@@ -644,6 +644,14 @@ ErrorCode Router::send(meshtastic_MeshPacket *p)
         return meshtastic_Routing_Error_TOO_LARGE;
     }
 
+#ifdef JINX_BACKEND
+    if (!iface) {
+        // no Meshtastic radio by design: nothing that got this far may take the device down
+        LOG_WARN("Drop 0x%08x: no radio to send it on", p->id);
+        packetPool.release(p);
+        return ERRNO_NO_INTERFACES;
+    }
+#endif
     assert(iface); // This should have been detected already in sendLocal (or we just received a packet from outside)
     return iface->send(p);
 }
