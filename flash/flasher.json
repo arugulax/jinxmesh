@@ -2,13 +2,13 @@
  "lines": [
   {
    "id": "meshtastic",
-   "title": "JinxMesh-Meshtastic",
+   "title": "JinxMesh for Meshtastic",
    "summary": "The Meshtastic mesh: channels, direct messages, and positions shared with every other Meshtastic device.",
    "dir": "../firmware/"
   },
   {
    "id": "reticulum",
-   "title": "JinxMesh-Reticulum",
+   "title": "JinxMesh for Reticulum",
    "summary": "The same screens on the Reticulum network, with LXMF messages to Sideband, MeshChat, and NomadNet users. Experimental: it runs on the M9, but not every feature has been tested, and it probably has bugs, minor or major.",
    "dir": "../firmware-reticulum/",
    "experimental": true,
@@ -20,7 +20,7 @@
   },
   {
    "id": "meshcore",
-   "title": "JinxMesh-MeshCore",
+   "title": "JinxMesh for MeshCore",
    "summary": "The same screens on a MeshCore mesh: contacts, direct messages, and the public, hashtag, and private channels shared with other MeshCore devices and apps. Experimental but functional: it works, but it probably has bugs, minor or major, that keep it from doing everything its network allows.",
    "dir": "../firmware-meshcore/",
    "experimental": true,
