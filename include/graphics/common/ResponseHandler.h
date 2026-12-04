@@ -42,8 +42,10 @@ class ResponseHandler
 
     ~ResponseHandler() = default;
 
-  protected:
+    // also for packets that wait for no answer: an id that does not repeat after a restart
     virtual uint32_t generatePacketId(void);
+
+  protected:
 
     static uint32_t rollingPacketId;
     uint32_t requestIdCounter;

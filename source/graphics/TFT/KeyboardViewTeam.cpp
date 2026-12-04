@@ -4,15 +4,18 @@
 #include "graphics/driver/DisplayDriver.h"
 #include "graphics/view/TFT/KeyboardViewKit.h"
 #include "graphics/view/TFT/KeyboardView_320x240.h"
+#include "meshtastic/apponly.pb.h"
 #include "meshtastic/atak.pb.h"
 #include "meshtastic/channel.pb.h"
 #include "storage/IStorage.h"
 #include "util/GeoMath.h"
 #include "util/ILog.h"
+#include "util/macaron_Base64.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <pb_decode.h>
 
 #define ZSTD_STATIC_LINKING_ONLY // for a decoder that takes its memory from where it is told
@@ -50,6 +53,9 @@ constexpr size_t c_homeRows = 4;          // members listed on the TAK screen
 const uint32_t c_plotRanges[] = {0, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000};
 constexpr uint8_t c_plotRangeCount = sizeof(c_plotRanges) / sizeof(c_plotRanges[0]);
 constexpr size_t c_chatMax = 120;         // bytes of a chat message, so that the packet fits one frame
+// An alarm is shown every time, but it sounds and wakes the screen at most this often: once per member, and
+// once for all of them, so that neither one node that repeats itself nor many nodes at once keep the device busy.
+constexpr uint32_t c_alarmMemberMs = 5 * 60 * 1000, c_alarmAnyMs = 20 * 1000;
 
 // the teams of TAK, in the order of meshtastic_Team; the colors are those ATAK draws them in
 const struct {
@@ -270,13 +276,69 @@ enum TeamRow : uint8_t { RowInvitation, RowMode, RowColor, RowRole, RowChannel, 
 
 constexpr size_t c_teamVisible = 7;
 const char *const c_teamFile = "/apps/team/team.cfg";
+// Builds before the link (and the MeshCore build, whose air has no such link) hand a channel over as a packet on
+// the private port: one of these marks, then the channel's settings. Still read, no longer sent on Meshtastic.
 const char c_inviteMark[] = {'J', 'X', 'T', '1'};  // what an invitation to a team starts with, before the channel
 const char c_channelMark[] = {'J', 'X', 'C', '1'}; // and a channel that is shared, nothing more
+// On Meshtastic a channel is handed over as a direct message that holds the link every Meshtastic app opens
+// (a ChannelSet behind "#", "add=true": the channel is added, nothing is replaced). The words before the link
+// are for whoever reads it in an app; this view reads from them whether it is an invitation to a team.
+const char c_linkHead[] = "https://meshtastic.org/e/";
+const char c_teamWords[] = "TAK team # ";
+const char c_channelWords[] = "Channel # ";
+
+/**
+ * The channels of a link "https://meshtastic.org/e/...#<ChannelSet as URL-safe base64>" somewhere in a text.
+ * False: there is no such link in it, or it is not a sound one.
+ */
+bool readChannelLink(const char *text, size_t length, meshtastic_ChannelSet &set)
+{
+    const std::string all(text, strnlen(text, length));
+    const size_t head = all.find(c_linkHead);
+    const size_t mark = head == std::string::npos ? head : all.find('#', head);
+    if (mark == std::string::npos)
+        return false;
+    std::string base64;
+    for (size_t i = mark + 1; i < all.size(); i++) {
+        const char c = all[i];
+        if (c == '-' || c == '+')
+            base64 += '+';
+        else if (c == '_' || c == '/')
+            base64 += '/';
+        else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            base64 += c;
+        else
+            break; // the link ends here
+    }
+    if (base64.size() < 8 || base64.size() % 4 == 1)
+        return false;
+    base64.append((4 - base64.size() % 4) % 4, '=');
+    std::string bytes;
+    if (!macaron::Base64::Decode(base64, bytes).empty())
+        return false;
+    set = meshtastic_ChannelSet_init_zero;
+    pb_istream_t stream = pb_istream_from_buffer((const uint8_t *)bytes.data(), bytes.size());
+    return pb_decode(&stream, &meshtastic_ChannelSet_msg, &set);
+}
+
+/**
+ * Coordinates as exact as a channel shares positions (the bits of its position precision), the way the radio
+ * does it for a position report: the low bits are cut and the middle of what is left is given.
+ */
+int32_t coarse(int32_t coordinate, uint32_t precision)
+{
+    if (precision == 0 || precision >= 32)
+        return coordinate;
+    const uint32_t cut = (uint32_t)coordinate & (UINT32_MAX << (32 - precision));
+    return (int32_t)(cut + (1UL << (31 - precision)));
+}
 
 } // namespace
 
 // of the firmware (src/jinx/JinxTak.cpp); a firmware without it has no TAK mode
 extern "C" void jinxmesh_tak_set(uint8_t on, uint8_t team, uint8_t role) __attribute__((weak));
+// the channel the firmware sends the TAK position on; a firmware without it uses the first that shares the position
+extern "C" void jinxmesh_tak_channel(int channel) __attribute__((weak));
 
 uint32_t KeyboardView_320x240::teamColor(uint8_t team)
 {
@@ -288,6 +350,11 @@ uint32_t KeyboardView_320x240::teamColor(uint8_t team)
  */
 void KeyboardView_320x240::applyTak(void)
 {
+    // The position of a team member goes out on the team's channel and on no other. The channel that was chosen
+    // is passed as it is, also before the radio has sent its channels: the firmware sends nothing on a channel
+    // that is not there or shares no position, where a guess could put the position on the public channel.
+    if (jinxmesh_tak_channel && !mcBuild() && !rnsBuild())
+        jinxmesh_tak_channel(prefs.takChannel < c_max_channels ? prefs.takChannel : -1);
     if (jinxmesh_tak_set)
         jinxmesh_tak_set(prefs.takMode, prefs.takTeam, prefs.takRole);
     // the mode has its own backdrop
@@ -365,9 +432,20 @@ void KeyboardView_320x240::handleTak(const meshtastic_MeshPacket &p)
         } else if (member.alert != type || !type) {
             member.alert = type ? type : (uint8_t)meshtastic_EmergencyAlert_Type_Type_Custom;
             toast((std::string(takAlertName(member.alert)) + ": " + takName(p.from)).c_str(), 6000);
-            playAlarm();
-            if (screenOff)
-                displaydriver->forceWakeup();
+            // anyone who has the channel can raise an alarm, so how often it may sound is limited
+            static uint32_t sounded = 0;                 // the tick an alarm last sounded at; 0: never
+            static std::map<uint32_t, uint32_t> alarmed; // and for each node, by its number
+            const uint32_t tick = lv_tick_get() ? lv_tick_get() : 1;
+            if (alarmed.size() > 2 * c_maxMembers)
+                alarmed.clear(); // more senders than a team has: start over, the limit for all still holds
+            uint32_t &last = alarmed[p.from];
+            if ((!last || tick - last >= c_alarmMemberMs) && (!sounded || tick - sounded >= c_alarmAnyMs)) {
+                last = sounded = tick;
+                ILOG_INFO("TAK alarm of %08x sounds", (unsigned)p.from);
+                playAlarm();
+                if (screenOff)
+                    displaydriver->forceWakeup();
+            }
         }
         break;
     }
@@ -563,6 +641,15 @@ void KeyboardView_320x240::demoTeam(void)
         invite.to = ownNode;
         invite.pki_encrypted = true;
         invite.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+        // KBVIEW_TAK_INVITE=<a text with a channel link>: a direct message as the Meshtastic build sends it, or
+        // as someone pastes a link from an app; it is not filed as a message, only offered
+        if (strstr(getenv("KBVIEW_TAK_INVITE"), c_linkHead)) {
+            invite.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+            invite.decoded.payload.size = (pb_size_t)std::min<size_t>(strlen(getenv("KBVIEW_TAK_INVITE")), 232);
+            memcpy(invite.decoded.payload.bytes, getenv("KBVIEW_TAK_INVITE"), invite.decoded.payload.size);
+            handleInvite(invite);
+            return;
+        }
         invite.decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
         // KBVIEW_TAK_INVITE=channel: the channel alone, as "Send to a node" of a channel's menu sends it
         memcpy(invite.decoded.payload.bytes, !strcmp(getenv("KBVIEW_TAK_INVITE"), "channel") ? c_channelMark : c_inviteMark,
@@ -672,7 +759,17 @@ void KeyboardView_320x240::teamActivate(void)
         prefs.takMode = !prefs.takMode;
         applyTak();
         savePrefs();
-        toast(prefs.takMode ? "TAK mode on: position goes out as TAK" : "TAK mode off");
+        if (!prefs.takMode) {
+            toast("TAK mode off");
+        } else if (mcBuild()) {
+            toast("TAK mode on: position goes out as TAK");
+        } else if (!channelInfo[channel].precision) {
+            toast(("TAK mode on, but # " + chatName(channel) + " shares no position: the team will not see this device").c_str(), 6000);
+        } else if (publicKey(channel)) {
+            toast(("TAK mode on. # " + chatName(channel) + " is public: anyone sees the team and can raise alarms. Choose a private team channel.").c_str(), 7000);
+        } else {
+            toast(("TAK mode on: position goes to the team on # " + chatName(channel)).c_str(), 4000);
+        }
         if (!prefs.takMode && mapView == c_viewTeam)
             setMapView(c_viewAll);
         dirty = true;
@@ -698,17 +795,20 @@ void KeyboardView_320x240::teamActivate(void)
         for (uint8_t i = 0; i < c_max_channels; i++) {
             if (!channelInfo[i].enabled)
                 continue;
+            // MeshCore: Public and hashtag channels are other people's air and carry text only
+            if (mcBuild() && channels[i].settings.psk.size != 16 && channels[i].settings.psk.size != 32)
+                continue;
             if (prefs.takChannel == i)
                 current = (int32_t)items.size();
             items.push_back("# " + chatName(i) + (channelInfo[i].precision ? "" : " (position off)"));
             values.push_back(i);
         }
         openPicker(Setting::TakChannel, "The team's channel", std::move(items), std::move(values), current,
-                   "Alarms and chat go out on it; whoever has it is on the team");
+                   "Position, alarms and chat go out on it; whoever has it is on the team");
         break;
     }
     case RowInvite: {
-        if (channels[channel].settings.psk.size <= 1) {
+        if (publicKey(channel)) {
             toast("The team channel has the default key. Make a private channel first.", 4000);
             return;
         }
@@ -801,10 +901,15 @@ void KeyboardView_320x240::pickKeyedNode(Setting what, const char *title, uint32
 }
 
 /**
- * Sends a channel with its key to one node: as an invitation to the team (the node then shares its position
- * on the channel and switches TAK mode on), or as the channel alone. It goes as a direct message that asks
- * for encryption to the node's own key; the radio refuses to send it any other way, so the key of the channel
- * is never sent under a key that others hold.
+ * Sends a channel with its key to one node: as an invitation to the team (a device with this view then shares
+ * its position on the channel and switches TAK mode on), or as the channel alone. It goes as a direct message
+ * that asks for encryption to the node's own key; the radio refuses to send it any other way, so the key of the
+ * channel is never sent under a key that others hold.
+ *
+ * On Meshtastic the message is a text with the channel link of the Meshtastic apps, so that it works whatever
+ * the node runs: an app shows a link to open, this view offers to add the channel (or to join the team). It is
+ * a message of the chat with that node like any other, and what is known of it is what is known of a message:
+ * that the node's radio received it, never that the channel was added.
  */
 void KeyboardView_320x240::sendInvite(uint32_t nodeNum, uint8_t channel, bool team)
 {
@@ -816,6 +921,27 @@ void KeyboardView_320x240::sendInvite(uint32_t nodeNum, uint8_t channel, bool te
     settings.module_settings = meshtastic_ModuleSettings_init_zero;
     if (team)
         settings.module_settings.position_precision = 32;
+    if (!mcBuild()) {
+        static meshtastic_ChannelSet set; // large: not for the stack of the display's task
+        set = meshtastic_ChannelSet_init_zero;
+        set.settings_count = 1;
+        set.settings[0] = settings;
+        uint8_t encoded[meshtastic_ChannelSettings_size + 8];
+        const size_t size = pb_encode_to_bytes(encoded, sizeof(encoded), &meshtastic_ChannelSet_msg, &set);
+        std::string base64 = size ? pskToBase64(encoded, (uint32_t)size) : "";
+        std::replace(base64.begin(), base64.end(), '+', '-');
+        std::replace(base64.begin(), base64.end(), '/', '_');
+        while (!base64.empty() && base64.back() == '=')
+            base64.pop_back();
+        const std::string text = std::string(team ? c_teamWords : c_channelWords) + chatName(channel) + ": " + c_linkHead + "?add=true#" + base64;
+        if (base64.empty() || text.size() > 200) {
+            toast("The channel does not fit a message");
+            return;
+        }
+        sendText(nodeNum, text);
+        toast(((team ? "Invitation sent to " : "Channel link sent to ") + chatName(nodeNum) + " as a direct message").c_str(), 4000);
+        return;
+    }
     uint8_t bytes[meshtastic_Constants_DATA_PAYLOAD_LEN];
     memcpy(bytes, team ? c_inviteMark : c_channelMark, sizeof(c_inviteMark));
     pb_ostream_t stream = pb_ostream_from_buffer(bytes + sizeof(c_inviteMark), 180);
@@ -823,7 +949,7 @@ void KeyboardView_320x240::sendInvite(uint32_t nodeNum, uint8_t channel, bool te
         toast("The channel does not fit a message");
         return;
     }
-    const uint32_t id = (uint32_t)rand() ^ (lv_tick_get() << 8) ^ nodeNum;
+    const uint32_t id = requests.generatePacketId();
     const bool sent = controller->sendPrivate(nodeNum, lora.hop_limit ? lora.hop_limit : 3, id ? id : 1, meshtastic_PortNum_PRIVATE_APP,
                                               bytes, stream.bytes_written + sizeof(c_inviteMark));
     takInviteId = sent ? (id ? id : 1) : 0;
@@ -858,29 +984,56 @@ bool KeyboardView_320x240::inviteResult(uint32_t id, uint32_t from, uint8_t reas
 }
 
 /**
- * A packet on the private port for this device: an invitation to a team, if it starts like one. It only
- * counts when it came encrypted to this device's own key.
+ * A channel that was handed to this device: a direct message with a channel link (from this view on another
+ * device, or from anyone who pasted the link of an app into a message), or a packet on the private port as
+ * older builds and the MeshCore build send it. It only counts when it came encrypted to this device's own key;
+ * a link in any other message stays a text. The channel is offered, and added when the user says so.
  */
 void KeyboardView_320x240::handleInvite(const meshtastic_MeshPacket &p)
 {
     const size_t mark = sizeof(c_inviteMark);
     if (p.to != ownNode || p.from == ownNode || p.decoded.payload.size <= mark)
         return;
-    const bool team = memcmp(p.decoded.payload.bytes, c_inviteMark, mark) == 0;
-    if (!team && memcmp(p.decoded.payload.bytes, c_channelMark, mark) != 0)
-        return;
-    if (!p.pki_encrypted) {
-        ILOG_WARN("channel of %08x ignored: it was not encrypted to this device", (unsigned)p.from);
-        return;
-    }
-    if (team && !takAvailable())
-        return;
+    const bool link = p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
+    bool team;
     meshtastic_ChannelSettings settings = meshtastic_ChannelSettings_init_zero;
-    pb_istream_t stream = pb_istream_from_buffer(p.decoded.payload.bytes + mark, p.decoded.payload.size - mark);
-    if (!pb_decode(&stream, &meshtastic_ChannelSettings_msg, &settings) || !settings.name[0] ||
-        (settings.psk.size != 16 && settings.psk.size != 32)) {
-        ILOG_WARN("team invitation of %08x not understood", (unsigned)p.from);
-        return;
+    if (link) {
+        if (p.decoded.emoji || !p.pki_encrypted)
+            return;
+        static meshtastic_ChannelSet set; // large: not for the stack of the display's task
+        if (!readChannelLink((const char *)p.decoded.payload.bytes, p.decoded.payload.size, set))
+            return;
+        // the first channel with a name and a key of its own; the public channel of a whole setup is not news
+        const meshtastic_ChannelSettings *found = nullptr;
+        for (pb_size_t i = 0; i < set.settings_count && !found; i++) {
+            if (set.settings[i].name[0] && (set.settings[i].psk.size == 16 || set.settings[i].psk.size == 32))
+                found = &set.settings[i];
+        }
+        if (!found)
+            return;
+        settings = *found;
+        team = p.decoded.payload.size >= sizeof(c_teamWords) - 1 &&
+               memcmp(p.decoded.payload.bytes, c_teamWords, sizeof(c_teamWords) - 1) == 0;
+    } else {
+        team = memcmp(p.decoded.payload.bytes, c_inviteMark, mark) == 0;
+        if (!team && memcmp(p.decoded.payload.bytes, c_channelMark, mark) != 0)
+            return;
+        if (!p.pki_encrypted) {
+            ILOG_WARN("channel of %08x ignored: it was not encrypted to this device", (unsigned)p.from);
+            return;
+        }
+        pb_istream_t stream = pb_istream_from_buffer(p.decoded.payload.bytes + mark, p.decoded.payload.size - mark);
+        if (!pb_decode(&stream, &meshtastic_ChannelSettings_msg, &settings) || !settings.name[0] ||
+            (settings.psk.size != 16 && settings.psk.size != 32)) {
+            ILOG_WARN("team invitation of %08x not understood", (unsigned)p.from);
+            return;
+        }
+    }
+    // a team's channel has a key of its own: with the default key written out it is a channel like any other
+    if (team && (!takAvailable() || publicPsk(settings.psk.bytes, settings.psk.size))) {
+        if (!link)
+            return;
+        team = false;
     }
     takInvite.from = p.from;
     takInvite.team = team;
@@ -986,7 +1139,7 @@ void KeyboardView_320x240::saveTeamFile(void)
 {
     const uint8_t channel = takChannel();
     meshtastic_ChannelSettings &settings = channels[channel].settings;
-    if (channels[channel].role == meshtastic_Channel_Role_DISABLED || settings.psk.size <= 1) {
+    if (channels[channel].role == meshtastic_Channel_Role_DISABLED || publicKey(channel)) {
         toast("The team channel has the default key. Make a private channel first.", 4000);
         return;
     }
@@ -1068,9 +1221,28 @@ uint8_t KeyboardView_320x240::takChannel(void) const
 /**
  * Sends a TAK packet (a meshtastic_TAKPacketV2) to everyone on the team's channel, as it is: phones read that
  * as well as what they send themselves.
+ *
+ * The own position is put in here: as exact as the team's channel shares positions, and not at all when it
+ * shares none. The radio does the same for the position report; on a channel with a key that anyone has it
+ * allows 15 bits at most.
  */
 bool KeyboardView_320x240::takSend(const void *packet)
 {
+    static meshtastic_TAKPacketV2 tak; // large: not for the stack of the display's task
+    tak = *(const meshtastic_TAKPacketV2 *)packet;
+    const NodeRecord *own = nodeStore.find(ownNode);
+    uint32_t precision = 32;
+    if (!mcBuild()) {
+        precision = channelInfo[takChannel()].precision;
+        if (publicKey(takChannel()))
+            precision = std::min<uint32_t>(precision, 15);
+    }
+    if (own && own->position.hasCoordinates() && precision) {
+        tak.latitude_i = coarse(own->position.latitude, precision);
+        tak.longitude_i = coarse(own->position.longitude, precision);
+        tak.altitude = own->position.altitude;
+    }
+    packet = &tak;
     uint8_t bytes[meshtastic_Constants_DATA_PAYLOAD_LEN];
     bytes[0] = 0xFF; // not compressed
     pb_ostream_t stream = pb_ostream_from_buffer(bytes + 1, 224); // the wire format's limit of 225 with the first byte
@@ -1078,7 +1250,7 @@ bool KeyboardView_320x240::takSend(const void *packet)
         toast("Too long for one TAK packet");
         return false;
     }
-    const uint32_t id = (uint32_t)rand() ^ (lv_tick_get() << 8) ^ ownNode;
+    const uint32_t id = requests.generatePacketId();
     return controller->sendBytes(UINT32_MAX, takChannel(), lora.hop_limit ? lora.hop_limit : 3, id ? id : 1,
                                  meshtastic_PortNum_ATAK_PLUGIN_V2, bytes, stream.bytes_written + 1);
 }
@@ -1091,12 +1263,6 @@ void KeyboardView_320x240::takSendAlert(bool cancel)
 {
     static meshtastic_TAKPacketV2 packet;
     packet = meshtastic_TAKPacketV2_init_zero;
-    const NodeRecord *own = nodeStore.find(ownNode);
-    if (own && own->position.hasCoordinates()) {
-        packet.latitude_i = own->position.latitude;
-        packet.longitude_i = own->position.longitude;
-        packet.altitude = own->position.altitude;
-    }
     if (!cancel)
         takAlertSerial++;
     char self[12], alarm[32];
@@ -1139,19 +1305,14 @@ void KeyboardView_320x240::takSendChat(const std::string &text)
         return;
     static meshtastic_TAKPacketV2 packet;
     packet = meshtastic_TAKPacketV2_init_zero;
-    const NodeRecord *own = nodeStore.find(ownNode);
-    if (own && own->position.hasCoordinates()) {
-        packet.latitude_i = own->position.latitude;
-        packet.longitude_i = own->position.longitude;
-        packet.altitude = own->position.altitude;
-    }
     char self[12];
     snprintf(self, sizeof(self), "!%08x", (unsigned)ownNode);
     packet.cot_type_id = meshtastic_CotType_CotType_b_t_f;
     packet.how = meshtastic_CotHow_CotHow_h_g_i_g_o;
     packet.stale_seconds = 120;
-    // the id of the message, as short as it can be: TAK's own form of it does not fit the field
-    snprintf(packet.uid, sizeof(packet.uid), "GeoChat.%s.All.%08x", self, (unsigned)(rand() ^ lv_tick_get()));
+    // The id of the message in TAK's own form: sender, chat room, message. "All Chat Rooms" is the room of
+    // messages to everyone; an app rebuilds the room from this id, so any other word opens a room of its own.
+    snprintf(packet.uid, sizeof(packet.uid), "GeoChat.%s.All Chat Rooms.%08x", self, (unsigned)requests.generatePacketId());
     packet.which_payload_variant = meshtastic_TAKPacketV2_chat_tag;
     meshtastic_GeoChat &chat = packet.payload_variant.chat;
     snprintf(chat.message, sizeof(chat.message), "%s", text.substr(0, c_chatMax).c_str());

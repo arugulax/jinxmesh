@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <string>
 
 extern "C" {
@@ -557,4 +558,12 @@ inline void emptyNote(lv_obj_t *parent, const char *text)
 {
     lv_obj_center(label(parent, 0, 0, 0, font14, c_muted, text));
 }
+
+// A channel key that anyone has: none, one of the one-byte defaults, or the default key written out
+// (KeyboardViewSettings.cpp). For a key that is in no channel yet; publicKey() of the view is for one that is.
+bool publicPsk(const uint8_t *key, size_t size);
+
+// The channel each waypoint that this device shared went out on, by the waypoint's id: where to take it back
+// when it is deleted. Kept with the view's preferences.
+inline std::map<uint32_t, uint8_t> waypointShared;
 } // namespace kbview
