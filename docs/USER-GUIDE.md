@@ -10,11 +10,11 @@ the start screen and **Settings > System > About** say which.
 | Build | Network | State |
 |---|---|---|
 | JinxMesh-Meshtastic | The Meshtastic mesh (firmware 2.8.3) | The main build |
-| JinxMesh-Reticulum | Reticulum, with LXMF messages | Experimental but functional |
+| JinxMesh-Reticulum | Reticulum, with LXMF messages | Functional but experimental |
 | JinxMesh-MeshCore | A MeshCore mesh | Experimental but functional |
 
-"Experimental but functional" means the build works, but it probably has bugs, minor or major, that keep
-it from doing everything its network's specification allows.
+Both labels mean the build works, but not every feature has been tested, and it probably has bugs,
+minor or major, that keep it from doing everything its network's specification allows.
 
 The three cannot hear each other, and going from one to another is a full install. Most of this
 guide is the same for all three. It is written for the Meshtastic build; what differs on the other
@@ -616,8 +616,9 @@ full measured discharge, so treat the last few percent with caution.
 
 The same interface on the [Reticulum](https://reticulum.network) network, with LXMF messages: the
 people you reach are users of Sideband, MeshChat, NomadNet, and other JinxMesh-Reticulum devices,
-over LoRa (RNode devices are peers) or through a Reticulum server on Wi-Fi. It is experimental but functional: it works, but it probably
-has bugs, minor or major, that keep it from doing everything Reticulum allows.
+over LoRa (RNode devices are peers) or through a Reticulum server on Wi-Fi. It is functional but experimental: it runs on the M9, but not every
+feature has been tested, and it probably has bugs, minor or major, that keep it from doing everything
+Reticulum allows.
 
 What is different from the rest of this guide:
 
