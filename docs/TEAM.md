@@ -10,6 +10,8 @@ runs between M9s, and it has not been tried against ATAK yet.
 This document describes JinxMesh for Meshtastic. On **JinxMesh for MeshCore** the screens and keys are the same and a
 team is still one private channel, but the packets are JinxMesh's own on a MeshCore channel with a key of its
 own: only other JinxMesh devices on MeshCore are team members, and neither ATAK nor a phone app sees them.
+An invitation there is a packet of JinxMesh's own too, not a message with a link, and only a JinxMesh device
+takes it.
 **JinxMesh for Reticulum** has no TAK mode, because Reticulum has no channels.
 
 ## What a team is
@@ -17,13 +19,19 @@ own: only other JinxMesh devices on MeshCore are team members, and neither ATAK 
 A team is whoever shares one private channel and has TAK mode on. There is no list to be entered in and no
 device in charge. Three things make a device a member:
 
-1. the team's channel, with its key;
+1. the team's channel, with its key, chosen as the Team channel;
 2. position sharing switched on for that channel;
 3. TAK mode on.
 
-While TAK mode is on, the position goes out as a TAK packet **in place of** the ordinary position report.
-Meshtastic devices that are not in a TAK application do not see the device on their maps until the mode is
-switched off again. Nothing about the radio changes: the modem preset, the frequency slot and the region stay
+While TAK mode is on, the position goes out as a TAK packet **in place of** the ordinary position broadcast,
+on the team's channel and on no other. The broadcast on the first sharing channel (often the public one)
+stops. Meshtastic devices that are not in a TAK application do not see the device move on their maps until
+the mode is switched off again. A node that asks for the position still gets an ordinary one, and so does
+the wardrive ping.
+
+The position is as exact as the team channel's Position setting, in the broadcast, in alarms, and in chat.
+A team channel with position off sends no position. A TAK packet has no field for precision, so ATAK draws
+a reduced position as if it were exact. Nothing about the radio changes: the modem preset, the frequency slot and the region stay
 as they are, and every member needs the same ones, as for any channel.
 
 ## Switching it on
@@ -35,12 +43,16 @@ as they are, and every member needs the same ones, as for any channel.
 | TAK mode | On or off |
 | My team color | One of the fourteen colors of TAK |
 | My role | Team member, team lead, HQ, sniper, medic, forward observer, RTO, K9 |
-| Team channel | The channel alarms and chat go out on. Without a choice it is the first channel that shares the position. The row turns orange when no channel shares the position: then no one sees the device |
+| Team channel | The channel position, alarms, and chat go out on; whoever has it is on the team. With "The first that shares my position" it is that channel, with its precision. The row turns orange when the channel shares no position: then no one sees the device |
 | Invite a node | Sends the team to one other device (below) |
 | QR code for phones | The team's channel as a QR code for the Meshtastic app |
 | Save the team to the card, Load a team from the card | The team as a file (below) |
 
 The callsign is the device's long name (Settings, Device).
+
+Switching TAK mode on says where the position goes: "TAK mode on: position goes to the team on # name". It
+warns when that channel shares no position, and when it is public: anyone then sees the team and can raise
+alarms. A public team channel is warned about, not refused.
 
 ## The team screen
 
@@ -63,18 +75,25 @@ While TAK mode is on, Home is the team's screen instead of the tiles:
 | E | The Team settings |
 | T | The ordinary tiles, and back |
 
-An alarm of a member sounds the emergency tone, wakes the screen and names the member. A chat message of TAK
+An alarm of a member sounds the emergency tone, wakes the screen and names the member. Every alarm is shown;
+the sound and the wake-up happen at most once per sender in 5 minutes and once in 20 seconds overall. A chat
+message goes to ATAK's "All Chat Rooms". A chat message of TAK
 is a message of the channel it came on, or a direct message when it was written to this device alone; it is
 kept like any other message.
 
 ## Bringing a device into the team
 
-- **Another M9: Invite a node.** Pick the device from the list. The team's channel travels to that one device
-  encrypted to its own key; the radio does not send it any other way. The device sounds, asks "Join the
-  team?", and on yes adds the channel, shares its position on it and switches TAK mode on. The inviting
-  device then says whether the invitation arrived. The two devices must have heard each other before, so that
-  each knows the other's key; only such nodes are in the list. A channel with the default key cannot be a
-  team's channel.
+- **Another node: Invite a node.** Pick the node from the list. The team's channel travels to that one node
+  as a direct message encrypted to its own key; the radio does not send it any other way. The message reads
+  "TAK team # name:" and the standard Meshtastic channel link. A JinxMesh device sounds, asks "Join the team
+  # name?", and on yes adds the channel, shares its position on it and switches TAK mode on. A Meshtastic
+  app shows a link to tap, which adds the channel. The message is in the chat with that node on both devices,
+  with the channel's key in it, and its status is that of any message: "received" means the node's radio has
+  it, not that anyone joined. The two devices must have heard each other before, so that each knows the
+  other's key; only such nodes are in the list. Invitations from JinxMesh builds before 2026-12-04 are still
+  taken. A channel whose key is public in any form cannot be sent as an invitation or saved to the card: the
+  default key, also written out, or no key of its own on a public primary channel. An invitation that
+  arrives with such a key is offered as a plain channel, not as a team.
 - **A phone: QR code for phones.** Scan it with the Meshtastic app, then use ATAK with the Meshtastic plugin
   or the app's own TAK support.
 - **Several devices at a desk: the card.** "Save the team to the card" writes `/apps/team/team.cfg`; copy the

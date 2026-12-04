@@ -6,6 +6,134 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+## 2026-12-04
+
+Builds: JinxMesh for Meshtastic `2026-12-04-1608`, JinxMesh for MeshCore `2026-12-04-1610`, JinxMesh for Reticulum
+`2026-12-04-1551`, all from firmware `2.8.3.7e801e1`. Reticulum is experimental: it runs on the M9, but
+not every feature has been tested. MeshCore is experimental but functional. Both probably have bugs, minor
+or major, that keep them from doing everything their network's specification allows. The three builds were
+each run on an M9; most of what is listed here was checked in the simulator only, against stock peers of
+each network.
+
+All three builds:
+
+- An unnamed device takes the name of its build's network and the end of its number ("Meshtastic 1a2b",
+  "MeshCore 1a2b", "Reticulum 1a2b") at its first start, whichever build it came from. A name that was set
+  is left alone. Not run on a device yet.
+- Going from one build to another needs a first install with an erase. An update, or the full image written
+  at `0x0` without an erase, keeps the other network's nodes, channels, and chats.
+
+JinxMesh for Meshtastic:
+
+- TAK mode: the position goes out on the team's channel and on no other, and the ordinary broadcast on the
+  first sharing channel stops while the mode is on. It is as exact as that channel's Position setting, in
+  the broadcast, in alarms, and in chat (it was always exact, and went out on the first channel that shared
+  a position, often the public one). A team channel with position off sends none. Switching the mode on says
+  where the position goes and warns of a channel that shares no position or is public.
+- TAK mode: a node that asks for the position gets an ordinary position, and the wardrive ping is one too.
+  Team chat lands in ATAK's "All Chat Rooms". Not tried against ATAK.
+- TAK alarms: every alarm is shown; the sound and the screen wake-up happen at most once per sender in
+  5 minutes and once in 20 seconds overall.
+- "Send to a node" (a channel) and "Invite a node" (a team) send a direct message with the standard
+  Meshtastic channel link, encrypted to that node: `Channel # name: https://meshtastic.org/e/...` or
+  `TAK team # name: ...`. A Meshtastic app shows a link to tap; JinxMesh asks "Add the channel # name?" or
+  "Join the team # name?" for any such link in a direct message encrypted to it. The message is in the chat
+  on both devices, key included, and nothing claims the channel was added. Invitations of older builds are
+  still taken. The encrypted message on the air and the Android and iOS apps were not tried. No warning
+  when the link's radio settings differ from the receiver's.
+- "Invite a node" and "Save the team to the card" refuse a channel whose key is public in any form: the
+  default key, also written out, or no key on a public primary channel.
+- Ping (node menu) goes out with the configured hop limit and crosses relays. A node that shares no position
+  answers "... is reachable (it shares no position)" where it said "did not answer". A stock 2.8.3 relay can
+  drop the answer on a public channel as a repeat.
+- Direct messages and reactions go out with the configured hop limit (3 when unset), not one guessed from
+  how far the node was last heard.
+- Waypoints: one this device shared has "Delete for everyone" and "Delete on this device only". Only for
+  waypoints shared from this build on.
+- Wardrive: the ping defaults to the first private channel that shares the position (it was the public
+  one). Public channels are marked "(public)", and "Ping now" on one says "(public: few answer)".
+- Fetch missed messages: a fetched reply shows its quote, a fetched reaction sits on its message. With no
+  server heard, every known node is offered (30 at most), routers and favorites first.
+- Settings, Radio, Frequency slot: the number of slots, the public slot, and the frequencies are the radio's
+  own. This corrects EU_866, EU_N_868, and the amateur regions; TinyFast and TinySlow are 15.6 kHz wide. In
+  regions with a fixed public slot the row still reads "By name (n)".
+- "Announce me now" (Settings, Position) reads "Sends my node info"; it and the Location key say "Node info
+  sent". Settings, Position names the channel that broadcasts and those that answer on request.
+
+JinxMesh for MeshCore:
+
+- Fixed: a received channel message could restart the device (build `2026-12-03-1607`).
+- The region list is the one MeshCore's own apps offer, 27 entries under their names there. "USA and
+  Canada" is now "USA" and "Canada", Australia and New Zealand are separate. Spreading factor 5 to 12. The
+  list changes now and then and is taken anew with a release.
+- New settings: "Path hash size" (1 to 3 bytes, set by the region) and "Region scope" (what is sent through
+  the mesh is marked for a named region). The scope was checked against MeshCore's formula, not against a
+  repeater that filters by region; private regions with a key of their own are not supported.
+- Adverts through the mesh go out only when asked, by default; the choices are 12, 24, and 48 hours. A device
+  on the old default of 12 hours is now on "Only when asked". After the first region choice a note says how
+  to advert through the mesh.
+- Hashtag channel names are case-sensitive, as on stock MeshCore: a channel typed "Vermont" was `#vermont`
+  on the air and is `#Vermont` now. Channel names run to 31 bytes when typed on the device.
+- A typed channel key is 32 hex digits or base64, and 16 bytes. "Share by QR code" shows a `meshcore://`
+  link for MeshCore apps, and "My key" shows one that adds this device as a contact. A channel with a
+  32-byte key still works between JinxMesh devices and cannot be shared. The codes were not scanned with a
+  MeshCore app.
+- Direct messages show "sent", then "received" when the other side confirmed, or "not confirmed". The
+  answer to any of the three tries confirms a message, a message repeated by its sender is shown once, and
+  a long message is never cut beyond the limit.
+- A message to a repeater, room server, or sensor is not sent: "failed: needs a login". A post of a room
+  shows its author in front.
+- Contacts: favorites and everyone there is a direct chat with are kept when the list is full. "Remove"
+  removes the contact for good, until its next advert.
+- A private-channel member whose advert was not heard shows as "Member aabbccdd". When many new names come
+  up on a channel at once, their messages are shown under "Others on the channel"; 40 names are remembered.
+- A channel message from someone with this device's name is shown, and a name is matched to the contact of
+  that name heard last. A contact's changed position is taken at once.
+- Waypoints, TAK packets, and invitations to a contact not known to run JinxMesh are tried once, not three
+  times.
+- No "Position" and no "Fetch missed messages" in channel menus; waypoints and the team's channel take
+  private channels only.
+- The clock is kept across restarts and never goes back. The radio send no longer holds the device up while
+  a frame goes out; this was not checked on a device by itself.
+- Not fixed: the packets JinxMesh devices use among themselves have no type assigned by the MeshCore
+  project (other MeshCore programs receive them and make nothing of them; a clash with a future type is
+  possible); logging in to repeaters and room servers is not built; the Bluetooth row is still shown.
+
+JinxMesh for Reticulum:
+
+- Network stamps, which RNS 1.6.2 asks for: announces, path requests, and link requests carry them, made in
+  the background. The announce stamp is made once per identity and kept; on an M9 it took 209 seconds. Until
+  it exists the status says "stamp in work" and nodes on RNS 1.6.2 or later do not hear the device; older
+  ones do. Checked in the simulator against RNS 1.6.2 with LXMF 1.3.2 and RNS 1.6.1 with LXMF 1.3.1.
+- Those heard and the paths to them are kept across a restart: a contact can be written to right after
+  one (it failed until the contact announced again).
+- A message from a sender not heard yet is shown at once, marked "[Unverified sender] ", and checked when
+  the sender's announce comes (it was withheld, and could be lost while the sender saw "delivered").
+- Messages carry the stamp or ticket their recipient asks for (they were dropped by recipients that
+  enforce stamps). Too high a cost fails with "the recipient asks for too costly a stamp". Tickets are
+  forgotten at a restart.
+- Propagation nodes on LXMF 1.3.2 work; leaving a message with one is estimated at 1 to 3 minutes of work
+  on the device. With "auto", a node that has held or handed over a message is kept ("(used before)") and
+  not replaced by a nearer one. A device that has never used a node still takes the first it hears.
+- The Wi-Fi server is given by host name or address. A server that goes silent without closing the
+  connection is noticed within about half a minute, and the device connects again, looking the name up
+  anew. A connection that keeps dropping brings one announce at once and one more after 3 minutes.
+  Simulator only.
+- LoRa: an airtime limit per hour that follows the region's duty cycle (`airtime_percent` in
+  `/prefs/rns.cfg`), and RNode's preamble rule. Not run on a radio.
+- With no frequency set, the default is the middle of the band of the Meshtastic region the device carries
+  (869.525 MHz for EU_868); US and unset stay at 915.000 MHz. A device in another region that never saved
+  its Reticulum settings changes frequency with this update.
+- Messages outside a link are encrypted to the ratchet key a peer announces. A flood of link requests is
+  answered only up to a small allowance. A relayed path request keeps its stamp (not run).
+- The node list says "LXMF" and shows Reticulum's hop count; MECP does not open and says why; the Bluetooth
+  row reads "Bluetooth (Meshtastic app only)"; the Home radio tile shows how many were heard; a message with
+  nothing to read is not shown; names are cut at a whole character; a device without a clock takes the time
+  from the announces it hears.
+- Not fixed: the LoRa receive path is still polled, and the send blocks; the device publishes no ratchets
+  of its own, so a single packet to it has no forward secrecy; unverified messages cannot be refused by a
+  setting.
+
 ## 2026-12-03
 
 Builds: JinxMesh for Meshtastic `2026-12-03-1634`, JinxMesh for MeshCore `2026-12-03-1607`, JinxMesh for Reticulum

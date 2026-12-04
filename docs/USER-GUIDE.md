@@ -17,7 +17,9 @@ the start screen and **Settings > System > About** say which.
 functional" means it works. Either probably has bugs, minor or major, that keep it from doing everything
 its network's specification allows.
 
-The three cannot hear each other, and going from one to another is a full install. Most of this
+The three cannot hear each other, and going from one to another is a first install that erases the
+device ([INSTALL.md](INSTALL.md)). An update, or the full image written without an erase, keeps the
+other network's nodes, channels, and chats, which mean nothing on the new one. Most of this
 guide is the same for all three. It is written for the Meshtastic build; what differs on the other
 two is in [section 15](#15-jinxmesh-for-reticulum) and [section 16](#16-jinxmesh-for-meshcore), and TAK mode
 on each build is under [Team](#team-tak-mode).
@@ -40,7 +42,9 @@ says "No region".
 2. Open it and choose **Region**. Pick where you are; this sets the legal frequency band. The
    radio restarts.
 3. Under **Settings > Device**, give the device a long name and a short name (up to four
-   letters). Renaming restarts the radio after a few seconds.
+   letters). Renaming restarts the radio after a few seconds. A device that was never named calls
+   itself after its build's network and the end of its number, for example "Meshtastic 1a2b",
+   "MeshCore 1a2b", or "Reticulum 1a2b", whichever build it came from. A name you set is left alone.
 
 Other things worth knowing on day one:
 
@@ -48,7 +52,9 @@ Other things worth knowing on day one:
   **Settings > Position** if you want others to see you.
 - On its very first start the firmware updates the radio chip's own firmware. This takes about
   8 seconds. Leave the device powered.
-- A later update keeps your settings, channels and chats. A full install wipes everything.
+- A later update keeps your settings, channels and chats. A full install wipes everything, as long
+  as the device is erased first: the full image written at `0x0` without an erase leaves the
+  settings where they were.
 
 ## 2. The keys
 
@@ -61,7 +67,7 @@ Other things worth knowing on day one:
 | Home | The Home tab. Pressed on Home with nothing open, it turns the screen off |
 | Chat | The Chats tab |
 | Preset | In a chat: quick replies. Elsewhere: mentions and unread messages |
-| Location | Sends a position ping ("Ping sent") |
+| Location | Announces the device: it sends its node info ("Node info sent"). On the MeshCore and Reticulum builds: "Ping sent" |
 | Location held | GPS on or off |
 | MAP | The Map tab. On the map, switches between moving the map and the tab bar |
 | Del | Backspace |
@@ -157,6 +163,9 @@ mesh" (another node relayed it), "received" (a direct message the other radio co
 to mesh, not confirmed", "failed to send to mesh", or "failed:" with the radio's reason (no such
 channel, too long, airtime limit, key not known, and so on). The message details spell it out.
 
+Direct messages and reactions go out with the hop limit set under Settings > Radio (3 when none is
+set), however near or far the other node was last heard.
+
 ## 6. Nodes
 
 - Up and Down move. Typing filters by name; Del edits the filter.
@@ -171,6 +180,12 @@ nodes** puts a green ring around both, so your own devices stand out.
 
 **Trace route** opens a popup that stays up and reports what was sent, how far it got, the route,
 or why it failed. You can leave it with BACK; the answer shows when it comes.
+
+**Ping** asks the node for its position and goes out with the hop limit of Settings > Radio, so it
+crosses relays. Any answer counts: "... is reachable", or "... is reachable (it shares no position)"
+when the node answers that it has none to give. "... did not answer" means nothing came back. On a
+public channel a stock relay can drop the answer as a repeat of the node's last position report; on a
+private channel that does not happen.
 
 ## 7. Map
 
@@ -214,8 +229,10 @@ appear until they do. Your own position, trail and waypoints are in every view.
 
 **Waypoints.** "Drop a waypoint here" asks for a name, then whether to keep it on this device or
 share it on a channel. Waypoints sent by others, including from a paired phone, are added to the
-list. From the Waypoints list you can show one on the map, navigate to it, or delete it. The
-device keeps up to 32.
+list. From the Waypoints list you can show one on the map, navigate to it, or delete it. A waypoint
+this device shared on a channel offers **Delete for everyone** (the others on that channel drop it
+too) and **Delete on this device only**; this works for waypoints shared from the build of 2026-12-04
+on, because the channel is remembered from then. The device keeps up to 32.
 
 **Trail.** Your own track is drawn as you move. You can hide it (which also pauses it) or clear
 it.
@@ -353,6 +370,10 @@ computer later.
 - By default it only listens and sends nothing. In the menu (OK held) you can choose a mode that
   also pings every 1 to 30 minutes on a channel of your choice, asking nearby nodes to answer.
   No ping is sent while the channel is busy.
+- The ping goes out on the first private channel that shares your position, unless you choose
+  another. Only nodes that have the channel answer. The list marks public channels "(public)": on
+  those few nodes answer, because stock relays drop such answers as repeats, and "Ping now" says
+  "(public: few answer)".
 - The menu also has Ping now, Mark this place (a numbered row in the log), and Send the log by
   Bluetooth.
 - It needs an SD card and the time, and stops by itself below 50 MB free.
@@ -398,8 +419,17 @@ description is in [TEAM.md](TEAM.md); this is the short form.
 
 - **Switching it on:** Apps > Team (or the Team tile) > **TAK mode**. Choose your team color and
   role there. The callsign is the device's long name.
-- **The team's channel:** a team is whoever shares one private channel and has TAK mode on. The
-  channel must share the position (the Team channel row turns orange when none does).
+- **The team's channel:** a team is whoever shares one private channel and has TAK mode on. Choose
+  it in the **Team channel** row. Position, alarms, and chat go out on that channel and on no other;
+  the ordinary position broadcast on your first sharing channel stops while TAK mode is on. The
+  position is as exact as that channel's Position setting. A team channel with position off sends
+  no position at all (the row turns orange), and switching TAK mode on says so. It also warns when
+  the team channel is public: anyone then sees the team and can raise alarms. With "The first that
+  shares my position" in place of a chosen channel, the position goes where the ordinary one went,
+  with that channel's precision.
+- **Alarms:** every alarm is shown. The sound and the screen waking up happen at most once per
+  sender in 5 minutes and once in 20 seconds overall, so a flood of alarms cannot keep the device
+  ringing.
 - **The team screen:** while TAK mode is on, Home is the team's screen: a plot with you in the
   middle and north at the top, and the members by distance beside it.
 
@@ -414,10 +444,15 @@ description is in [TEAM.md](TEAM.md); this is the short form.
 | E | The Team settings |
 | T | The ordinary tiles, and back |
 
-- **Bringing others in:** **Invite a node** sends the team's channel to one other M9, encrypted to
-  that device alone; it asks "Join the team?" there. **QR code for phones** shows the channel for
-  the Meshtastic app. **Save the team to the card** and **Load a team from the card** move it as a
-  file, which holds the channel's key.
+- **Bringing others in:** **Invite a node** sends the team's channel to one other node as a direct
+  message, encrypted to that device alone: "TAK team # name:" and the standard Meshtastic channel
+  link. A JinxMesh device asks "Join the team # name?"; a Meshtastic app shows a link to tap, which
+  adds the channel. The message is in the chat with that node on both devices, key included, and
+  its status is that of any message: "received" means the node's radio has it, not that anyone
+  joined. **QR code for phones** shows the channel for the Meshtastic app. **Save the team to the
+  card** and **Load a team from the card** move it as a file, which holds the channel's key.
+  Invite a node and Save the team refuse a channel whose key is public in any form: the default
+  key, also written out, or no key of its own on a public primary channel.
 
 What TAK mode reaches depends on the build:
 
@@ -425,13 +460,15 @@ What TAK mode reaches depends on the build:
 |---|---|---|---|
 | Team screen, alarms, team chat between M9s | Yes | Yes, between JinxMesh devices on MeshCore | No TAK mode |
 | Seen by ATAK and the Meshtastic apps | Meant to be; not tried against ATAK yet | No | No |
-| Invite a node | Yes | Yes | No |
+| Invite a node | Yes, as a direct message with the channel link; any Meshtastic node can take it | Yes, to JinxMesh devices only | No |
 | QR code for phones | Yes | Shown, but no phone app reads it for MeshCore | No |
 | The team's channel | A private Meshtastic channel | A channel with a key of its own | None |
 
 On the Meshtastic build the position goes out as a TAK packet **in place of** the ordinary position
-report while the mode is on, so Meshtastic devices outside a TAK application stop seeing you on
-their maps. On the MeshCore build TAK packets go only to a channel with its own key, never to the
+broadcast while the mode is on, so Meshtastic devices outside a TAK application stop seeing you
+move on their maps. A node that asks for your position still gets an ordinary one, and the wardrive
+ping stays an ordinary position too. A TAK packet has no field for precision, so ATAK draws a reduced
+position as if it were exact. Team chat lands in ATAK's "All Chat Rooms". On the MeshCore build TAK packets go only to a channel with its own key, never to the
 public channel or a hashtag channel, and only other JinxMesh devices on MeshCore read them.
 
 ### Newer apps, described in their own documents
@@ -439,7 +476,9 @@ public channel or a hashtag channel, and only other JinxMesh devices on MeshCore
 - **Plugins:** apps written in Lua, from `/plugins` on the card or built in (Radar), listed below the others.
   See [PLUGINS.md](PLUGINS.md).
 - **Fetch missed messages:** in a channel's menu (Chats, hold OK): asks a store-and-forward server for the
-  messages of the last hour to the last day.
+  messages of the last hour to the last day. A fetched reply shows its quote and a fetched reaction sits
+  on its message. With no server heard, every known node is offered, routers and favorites first, then
+  by last heard (30 at most); only a node that is a server answers.
 - A single message is deleted from its menu (hold OK on it), an emergency message also from the MECP list.
 
 ## 9. Settings
@@ -450,8 +489,13 @@ set. On the Reticulum build a Reticulum page takes the place of Channels and Rad
 build a MeshCore page takes the place of Radio.
 
 A channel's menu (hold OK on it under Channels) has **Send to a node**: the channel with its key
-goes to one other JinxMesh device as a direct message that only that device can read, and it asks
-there before the channel is added.
+goes to one other node as a direct message that only that device can read, "Channel # name:" and
+the standard Meshtastic channel link. A Meshtastic app shows a link to tap. A JinxMesh device asks
+"Add the channel # name?" for any such link that comes in a direct message encrypted to it, and
+keeps the offer as the first row of Channels ("Offered: # name") until you answer. The message
+stays in the chat with that node on both devices, so the channel's key is in that chat. "Received"
+under it means the node's radio has the message, not that the channel was added. Nothing warns
+when the link carries radio settings that differ from yours.
 
 Settings for the firmware's modules (MQTT, telemetry and the rest), security keys and remote
 administration are not in JinxMesh. Use a phone app or the Meshtastic command line for those.
@@ -484,22 +528,28 @@ or 24-hour clock, keyboard light (Off, On, Auto), lock when the screen sleeps, n
 ### Position and Bluetooth
 
 - **GPS** on or off (the radio restarts), **Share every** (how often your position is
-  broadcast), **Announce me now** (sends a ping), **My position** (coordinates, altitude,
-  satellites).
+  broadcast), **Announce me now** (sends your node info: "Node info sent"), **My position**
+  (coordinates, altitude, satellites).
 - One row per channel with the precision your position is shared at. The radio broadcasts only
-  on the first channel that shares; the others answer when asked. Channels with the public
-  default key are limited to about 700 m precision.
+  on the first channel that shares; the others answer when asked. Each row says which: "Broadcast"
+  or "On request". In TAK mode the broadcasting channel is the team's channel. Channels with the
+  public default key are limited to about 700 m precision.
 - **Bluetooth** is a single row, on or off. See [Bluetooth and phones](#12-bluetooth-and-phones).
 
 ### Radio
 
 In order: Transmit power, Hop limit, Transmit (on, or off for listening only), Frequency slot,
 Override MHz, Modem preset, Region. Choosing the Custom preset adds rows for bandwidth, spread
-factor and coding rate. Everyone on a mesh needs the same preset and the same frequency.
+factor and coding rate. Everyone on a mesh needs the same preset and the same frequency. The hop
+limit applies to everything the device sends itself: channel messages, direct messages, reactions,
+and pings.
 
 **The frequency slot needs a moment of attention.** The list starts with the public slot of your
 preset by name, for example "20 · 906.875 MHz · LongFast". Then comes "By channel name (n)", then
-all the numbered slots.
+all the numbered slots. How many slots there are, which one is the public slot, and each slot's
+frequency are the radio's own figures for your region and preset, so the list matches what the radio
+tunes to, also in the regions with a fixed public slot (EU_866, EU_N_868, the amateur bands). In
+those regions the row still reads "By name (n)".
 
 - The **public slot** is where the public mesh of that preset lives.
 - **By channel name** makes the radio work out the slot from the name of your primary channel.
@@ -619,38 +669,75 @@ The same interface on the [Reticulum](https://reticulum.network) network, with L
 people you reach are users of Sideband, MeshChat, NomadNet, and other JinxMesh devices on Reticulum,
 over LoRa (RNode devices are peers) or through a Reticulum server on Wi-Fi. It is experimental: it runs on the M9, but not every feature has
 been tested, and it probably has bugs, minor or major, that keep it from doing everything Reticulum
-allows.
+allows. In the simulator it exchanges messages with RNS 1.6.2 and LXMF 1.3.2, and with RNS 1.6.1 and
+LXMF 1.3.1.
 
 What is different from the rest of this guide:
 
+- **The network stamp, once.** Reticulum 1.6.2 and later listen only to nodes whose announce carries
+  a stamp, a piece of work that is costly to make and quick to check. The device makes its own in
+  the background on its first start: 209 seconds on the M9 it was measured on, and it can take
+  longer. It is made once per identity and kept. Until it exists, the Status row says "stamp in
+  work", the Home radio tile says "Stamp in work", and nodes on RNS 1.6.2 or later do not hear the
+  device; nodes on older versions hear it at once. When the stamp is there the device announces
+  again by itself. The Status page shows "Network stamp: in work" with the tries so far, then its
+  worth in bits (", improving" while the device works on a better one, which it does once).
 - **No region to set, and no channels.** Reticulum has no key that everyone shares, so there are
   only direct messages. The Chats tab lists people, not channels, and there are no channel tiles.
 - **Nodes are LXMF addresses.** Whoever announces itself appears on the Nodes tab under its
-  announced name. A favorite is a **contact**: it is kept when the list of those heard is thinned
-  out. A node's menu has **Find a path** and **Paper message (QR code)**, a message shown as a code
-  for the other side to scan.
+  announced name, marked "LXMF", with Reticulum's own hop count (1 hop is a direct neighbor). A
+  favorite is a **contact**: it is kept when the list of those heard is thinned out. Those heard and
+  the paths to them are kept across a restart, so you can write to a contact right after one. A
+  node's menu has **Find a path** and **Paper message (QR code)**, a message shown as a code for the
+  other side to scan. The Home radio tile shows how many were heard.
 - **Settings > Reticulum** has everything of the network:
 
 | Row | |
 |---|---|
 | My address | Your LXMF address, also as a QR code. It is what others type to write to you |
-| Name others see | Sent with every announce. Empty: the device's name |
+| Name others see | Sent with every announce. Empty: the device's name. Up to 32 bytes |
 | Announce now, Announce by itself | Tells the network you are there |
 | Add a contact by address | For someone you have not heard yet |
+| Status | The links, the network stamp, what was heard, sent, and received, the propagation node, the airtime used, and what was not taken or not answered |
 | Send my position with messages | Whoever you write to sees where you are (Sideband's format) |
-| Propagation node, Collect held messages now, Collect by itself | A propagation node holds messages for whoever is away. "auto" uses the nearest one heard |
-| LoRa radio, Frequency, Bandwidth, Spreading factor, Coding rate, Transmit power | The radio. Default 915.000 MHz, 125 kHz, SF8, 4/5, 14 dBm. Everyone on your network needs the same |
+| Propagation node, Collect held messages now, Collect by itself | A propagation node holds messages for whoever is away. "auto" takes the nearest one heard, shown as "(nearest, new)", and stays with a node once it has held or handed over a message, shown as "(used before)" |
+| LoRa radio, Frequency, Bandwidth, Spreading factor, Coding rate, Transmit power | The radio. Default 125 kHz, SF8, 4/5, 14 dBm, on 915.000 MHz or, when the device carries a Meshtastic region other than US, on the middle of that region's band (869.525 MHz for EU_868) with no more power than the region allows. Everyone on your network needs the same |
 | LoRa network name and passphrase, Server network name and passphrase | Close an interface to everyone without the same pair |
-| Server on Wi-Fi, Server port | A Reticulum TCP server to connect to |
-| Relay for others | Makes the device a transport node. Off by default |
+| Server on Wi-Fi, Server port | A Reticulum TCP server to connect to, by host name or by address |
+| Relay for others | Makes the device a transport node. Off by default. It relays without checking stamps |
 
 - **Messages:** "sent", "delivered", and "failed" show as on the other builds. A message for
   someone who is away can be left with the propagation node. Positions that come with messages go
   on the map; files, pictures, and voice recordings that come with a message are stored in
-  `/attachments/<sender>/` on the card.
-- **Not there:** TAK mode, MECP on a channel, fetch missed messages (the propagation node does
-  that job), trace route and ping, the Meshtastic phone app, NomadNet pages, voice calls, and
-  group chats.
+  `/attachments/<sender>/` on the card. A message that holds nothing to read (an icon, a command)
+  is not shown.
+- **Unverified senders.** A message from someone whose announce the device has not heard yet is
+  shown at once, starting with "[Unverified sender] ", and the device asks for the announce. If the
+  signature then does not fit, the chat gets "[The unverified message above was NOT signed by this
+  sender.]". Such messages are always shown, and their attachments are stored like any other.
+- **Message stamps.** Some recipients ask for a stamp on every message. The device makes it in the
+  background before the message leaves: no wait to speak of for a low cost, seconds to half a minute
+  for a high one (estimates, not measured on a device). A cost beyond what the device will work for
+  fails with "the recipient asks for too costly a stamp"; a link can fail the same way with "the
+  peer asks for too costly a link". Current propagation nodes (LXMF 1.3.2) ask for a costly stamp:
+  leaving a message with one is estimated at 1 to 3 minutes of work on the device.
+- **The Wi-Fi server** is given by host name or address. A server that goes silent without closing
+  the connection is noticed within about half a minute, and the device connects again, looking the
+  name up anew. A connection that keeps dropping brings one announce on its return and at most one
+  more 3 minutes later.
+- **Airtime limit on LoRa.** The share of an hour the device may spend sending follows the duty
+  cycle of the Meshtastic region the device carries (10 % for EU_868, no limit for US). Over the
+  limit a packet is held back, and Status shows "Airtime: ... held back". `airtime_percent` in
+  `/prefs/rns.cfg` sets another limit.
+- **The clock.** A device with no time from GPS, Wi-Fi, or a phone takes it from the announces it
+  hears. A peer with a wrong clock can push that time forward until a real source appears.
+- **Not there:** TAK mode, MECP (it needs a channel; the app says so and stays off), fetch missed
+  messages (the propagation node does that job), trace route and ping, the Meshtastic phone app (the
+  Bluetooth row says "Meshtastic app only"), NomadNet pages, voice calls, and group chats.
+- **Known limits.** The device uses the ratchet keys its peers announce and publishes none of its
+  own, so a message sent to it outside a link has no forward secrecy. The LoRa receive path is still
+  polled, not driven by the radio's interrupt. A device that has never used a propagation node
+  takes the first one it hears. Tickets that spare a stamp are forgotten at a restart.
 - The identity and the passphrases are stored on the device unencrypted.
 
 Maps, Navigate, the Town locator, Trip, the compass, plugins, the upload page, and the display and
@@ -662,22 +749,33 @@ The same interface on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mes
 MeshCore devices and apps in direct messages, channels, and adverts. It is experimental but functional:
 it works, but it probably has bugs, minor or major, that keep it from doing everything MeshCore allows.
 On an M9 it has exchanged messages with other MeshCore clients on the public channel and on a hashtag
-channel; the rest has run in the simulator only.
+channel; most of the rest has run in the simulator only, against stock MeshCore peers and a stock
+repeater.
 
 What is different from the rest of this guide:
 
-- **Region on first start.** MeshCore's frequency differs by region, so on first start the device asks
-  where it is: USA and Canada (910.525 MHz, 62.5 kHz, SF7, 4/5), Europe and UK, or Australia and New
-  Zealand. The radio stays off until you choose, and starts as soon as you do. Use what your local
-  MeshCore group uses. The settings are under **Settings > MeshCore**; later changes there apply after
-  a restart.
+- **Region on first start.** MeshCore's radio settings differ by region, so on first start the device
+  asks "Where is this device?" and lists the 27 regions MeshCore's own apps offer, under their names
+  there: "USA" (910.525 MHz, 62.5 kHz, SF7, 4/5), "Canada", "EU/UK (Narrow)", "Australia", "New
+  Zealand (Narrow)", and the rest. A region sets frequency, bandwidth, spreading factor, coding
+  rate, and the path hash size its mesh has agreed on. The radio stays off until you choose, and
+  starts as soon as you do. Use what your local MeshCore group uses. The settings are under
+  **Settings > MeshCore**; later changes to the radio rows apply after a restart.
+- **Adverts only when asked.** Nothing adverts through the mesh by itself unless you choose an
+  interval. After the first region choice the device tells you how to be found far away: **Advert
+  through the mesh** in Settings > MeshCore. A device that was set to the old default of 12 hours is
+  now on "Only when asked"; choose 12 hours again if you want it.
 - **Nodes are contacts.** Whoever's advert was heard appears on the Nodes tab under its advertised
   name, repeaters and room servers included (marked as routers). Details shows the kind, the key,
   and how it is reached. **Forget the path** in a contact's menu makes the next message find a new
-  one. Up to 200 contacts are kept; when the list is full the newest replaces the one heard longest
-  ago.
-- **Direct messages** are tried up to three times, the last time flooded through the mesh, and
-  show "delivered" when the other side confirmed.
+  one. Up to 200 contacts are kept. When the list is full, your favorites and everyone you have a
+  direct chat with stay; of the others, the one heard longest ago gives way. **Remove** in a node's
+  menu removes the contact for good, until its next advert is heard.
+- **Direct messages** are tried up to three times, the last time flooded through the mesh. A
+  message shows "sent" until the other side confirms it, then "received"; "not confirmed" when
+  nobody answered. A long message goes out in parts and is "received" when all parts are. A
+  message to a repeater, a room server, or a sensor is not sent: it shows "failed: needs a login",
+  and the node's details say "Cannot be written to: it needs a login". Logging in is not built.
 - **Channels** are the eight channel slots, as MeshCore channels:
 
 | The slot | Is |
@@ -688,32 +786,54 @@ What is different from the rest of this guide:
 
   To join or make one: **Settings > Channels > Add a hashtag or private channel**, type the name (with
   or without the `#`), then choose **Hashtag: open by its name**, **Private: new random key** (16 bytes,
-  as MeshCore's own apps use), or **Private: type a key**. The list shows each channel as Public,
-  Hashtag, or Private. A channel message is not confirmed: it shows "sent", and whether anyone got it
-  is not known. A received message shows how many hops it took beside its time.
+  as MeshCore's own apps use), or **Private: type a key**. A typed key is 32 hex digits, as MeshCore's
+  apps show it, or base64, and must be 16 bytes. The list shows each channel as Public, Hashtag, or
+  Private. A channel message is not confirmed: it shows "sent", and whether anyone got it is not
+  known. A received message shows how many hops it took beside its time.
+
+  A hashtag name counts as typed, capitals included: "Vermont" is `#Vermont`, not `#vermont`. A
+  channel typed with capitals on a build before 2026-12-04 was in lower case on the air and is not
+  any more; type it as the others have it. A name can be up to 31 bytes when typed on the device.
+
+  **Share by QR code** in a channel's menu shows the channel as a `meshcore://` link for a MeshCore
+  app to scan. A private channel with a 32-byte key from an older build still works between JinxMesh
+  devices but cannot be shared; give it a new key.
 
   A channel message says who wrote it by name only. A writer who is not among your contacts appears
-  as a node known by name alone, which cannot be written to directly.
+  as a node known by name alone, which cannot be written to directly. 40 such names are remembered;
+  when many new names come up at once, their messages are shown under one node, "Others on the
+  channel", with the name in the text. A member of a private channel whose advert was not heard yet
+  shows as "Member" and the start of its key, for example "Member aabbccdd", until its advert comes.
+
+  A channel's menu has no "Position" row and no "Fetch missed messages" on this build. Waypoints and
+  the team's channel can only be put on a private channel.
 - **Settings > MeshCore:**
 
 | Row | |
 |---|---|
-| My key | Your public key: who you are on the mesh |
+| My key | Your public key: who you are on the mesh. Also as a QR code with a `meshcore://` link that a MeshCore app adds you from |
 | Name others see | Sent with every advert. Empty: the device's name |
 | Advert to the neighbors, Advert through the mesh | Tells others you are there. Through the mesh is repeated by every repeater: use it rarely |
-| Advert by itself | How often an advert goes through the mesh by itself |
+| Advert by itself | How often an advert goes through the mesh by itself: Only when asked (the default), or every 12, 24, or 48 hours |
 | My position in adverts | Off by default. On: everyone who hears your adverts sees where you are |
 | Status | Radio, frames, messages, adverts, contacts, time on the air |
-| Radio settings by region, Frequency, Bandwidth, Spreading factor, Coding rate, Transmit power | The radio |
+| Region scope | The name of your mesh's region, if its repeaters ask for one (the `#` is optional). What you send through the mesh is then marked for that region. Empty: none. Private regions with a key of their own are not supported |
+| Radio settings by region, Frequency, Bandwidth, Spreading factor, Coding rate, Transmit power | The radio. Spreading factor 5 to 12 |
+| Path hash size | 1 to 3 bytes per hop, as your mesh has agreed. It comes with the region's settings |
 
 - **TAK mode, team invitations, sending a channel to a node, and waypoints** work between
-  JinxMesh devices on MeshCore, on a channel with a key of its own. Other MeshCore programs do not
-  see them. See [Team](#team-tak-mode).
+  JinxMesh devices on MeshCore, on a channel with a key of its own. Other MeshCore programs
+  receive them and make nothing of them. To a contact not known to run JinxMesh they are tried
+  once. See [Team](#team-tak-mode).
 - **Positions** of others come from their adverts. Yours goes out only in your adverts, when that
   is switched on, and in TAK mode to your team.
 - **Not there:** logging in to room servers and repeaters, remote administration, trace route and
   ping, fetch missed messages, relaying for others, and a connection for the MeshCore phone app.
   Replies and reactions arrive as plain messages.
+- **Known limits.** The packets JinxMesh devices use among themselves have no type number assigned
+  by the MeshCore project and could clash with a future MeshCore type. The region scope was checked
+  against MeshCore's own formula, not against a repeater that filters by region. The QR codes were
+  checked against MeshCore's description of them, not scanned with a MeshCore app.
 
 Maps, Navigate, the Town locator, Trip, the compass, plugins, the upload page, and the display and
 sound settings work as described in the other sections.
@@ -734,6 +854,9 @@ of it, and you should know which is which.
 - Vector maps drawn from the card, sleep behind a dark screen, a tune on the buzzer.
 - JinxMesh for MeshCore: the region question at first start, and messages exchanged with other
   MeshCore clients on the public channel and on a hashtag channel.
+- The three builds of 2026-12-04 were each run on an M9. That was not a check of every change in
+  them: what the lists here name is what is known feature by feature.
+- JinxMesh for Reticulum: the first network stamp was made on an M9, in 209 seconds.
 
 **Only run in the simulator so far, or not confirmed on a device**
 
@@ -752,13 +875,22 @@ of it, and you should know which is which.
 - The Town locator reading its file from the real card.
 - Memory with Wi-Fi and Bluetooth running together for hours, battery life, and the battery
   percentage over a full discharge.
-- TAK mode beyond a position on the air and an invitation between two M9s: alarms, team chat, the
-  card file, and everything against ATAK or a phone.
+- TAK mode beyond a position on the air and an invitation between two M9s: alarms and their sound
+  limit, team chat, the card file, and everything against ATAK or a phone.
+- A channel or a team invitation sent as a direct message with the channel link: the link was
+  opened by the Meshtastic command line and by JinxMesh in the simulator; the encrypted message on
+  the air and the Android and iOS apps were not tried.
 - Fetch missed messages against a real store-and-forward server.
+- The unnamed device taking its build's network name: this has not run on a device.
 - JinxMesh for Reticulum: sending from the device's keyboard, the own position going out, and the
-  Wi-Fi server link on the device. Receiving over LoRa was tried on an M9.
+  Wi-Fi server link with its reconnect after a silent server, on the device. Receiving over LoRa was
+  tried on an M9. The airtime limit, relaying with stamps, and the clock taken from announces ran
+  nowhere: the simulator has no radio, one interface, and always a clock. The times given for
+  message stamps are estimates.
 - JinxMesh for MeshCore: direct messages with another MeshCore device or app, private channels, TAK mode on
-  devices, the position in adverts, and room servers and repeaters as contacts.
+  devices, the position in adverts, room servers and repeaters as contacts, the region scope and
+  path hash size on a real mesh, the QR codes against a MeshCore app, and the reworked radio send,
+  which was not checked on a device by itself.
 
 If something in the second list works or fails for you, a report is welcome at
 https://github.com/arugulax/jinxmesh. Keep a way to flash the stock firmware back.
