@@ -1762,7 +1762,7 @@ async function start() {
       label.append(radio, title);
       if (l.experimental) {
         const tag = document.createElement("span");
-        tag.className = "tag", tag.textContent = "experimental / functional";
+        tag.className = "tag", tag.textContent = l.tag || "experimental / functional";
         label.append(tag);
       }
       if (l.summary) {
