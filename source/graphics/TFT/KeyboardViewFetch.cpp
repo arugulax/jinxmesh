@@ -175,12 +175,12 @@ bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t targ
                 routers.push_back(&node);
         }
         // routers and favorites are the likeliest and come first, then whoever was heard last
-        const auto likely = [this](const NodeRecord *node) {
+        const auto preferred = [this](const NodeRecord *node) {
             return node->user.role == meshtastic_Config_DeviceConfig_Role_ROUTER ||
                    node->user.role == meshtastic_Config_DeviceConfig_Role_ROUTER_LATE || favorites.count(node->id) > 0;
         };
-        std::sort(routers.begin(), routers.end(), [&likely](const NodeRecord *a, const NodeRecord *b) {
-            return likely(a) != likely(b) ? likely(a) : a->lastHeard > b->lastHeard;
+        std::sort(routers.begin(), routers.end(), [&preferred](const NodeRecord *a, const NodeRecord *b) {
+            return preferred(a) != preferred(b) ? preferred(a) : a->lastHeard > b->lastHeard;
         });
         if (routers.size() > 30)
             routers.resize(30);
