@@ -2882,15 +2882,18 @@ void NodeDB::loadFromDisk()
     // Devicestate saved by firmware that allowed 39-byte names gets clamped on
     // first load; from here on owner never carries more than the local cap.
     clampLongName(owner.long_name);
-#ifdef JINX_BACKEND
     {
-        // a device that came from a Meshtastic build still carries that build's name for itself
-        char stock[sizeof(owner.long_name)];
-        snprintf(stock, sizeof(stock), "Meshtastic %04x", getNodeNum() & 0x0ffff);
-        if (strcmp(owner.long_name, stock) == 0)
-            snprintf(owner.long_name, sizeof(owner.long_name), JINX_DEFAULT_NAME " %04x", getNodeNum() & 0x0ffff);
+        // a device that came from a build for another network still carries that build's name for itself
+        static const char *const others[] = {"Meshtastic", "MeshCore", "Reticulum"};
+        for (const char *other : others) {
+            char stock[sizeof(owner.long_name)];
+            snprintf(stock, sizeof(stock), "%s %04x", other, getNodeNum() & 0x0ffff);
+            if (strcmp(owner.long_name, stock) == 0) {
+                snprintf(owner.long_name, sizeof(owner.long_name), JINX_DEFAULT_NAME " %04x", getNodeNum() & 0x0ffff);
+                break;
+            }
+        }
     }
-#endif
 
     state = loadProto(configFileName, meshtastic_LocalConfig_size, sizeof(meshtastic_LocalConfig), &meshtastic_LocalConfig_msg,
                       &config);
