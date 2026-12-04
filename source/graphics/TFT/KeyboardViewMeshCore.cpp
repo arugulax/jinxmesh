@@ -36,6 +36,8 @@ typedef struct {
     uint8_t share_position;
     uint32_t airtime_ms;
     uint8_t region_chosen;
+    uint8_t path_hash_size;
+    char scope[32];
 } jinxmesh_mc_status_t;
 
 int jinxmesh_mc_status(jinxmesh_mc_status_t *out) __attribute__((weak));
@@ -44,6 +46,9 @@ int jinxmesh_mc_contact(uint32_t node, char key[65], uint8_t *type, uint8_t *pat
 int jinxmesh_mc_reset_path(uint32_t node) __attribute__((weak));
 int jinxmesh_mc_forget(uint32_t node) __attribute__((weak));
 int jinxmesh_mc_set(const char *key, const char *value) __attribute__((weak));
+int jinxmesh_mc_channel_name(uint8_t index, char name[33]) __attribute__((weak));
+int jinxmesh_mc_channel_url(uint8_t index, char *url, size_t capacity) __attribute__((weak));
+int jinxmesh_mc_contact_url(uint32_t node, char *url, size_t capacity) __attribute__((weak));
 }
 
 using namespace kbview;
@@ -53,18 +58,48 @@ namespace
 
 const uint32_t c_bandwidths[] = {62500, 125000, 250000, 500000};
 const int32_t c_powers[] = {2, 5, 8, 11, 14, 17, 20, 22};
-const uint32_t c_intervals[] = {0, 3600, 6 * 3600, 12 * 3600, 24 * 3600}; // seconds between flooded adverts; 0: never by itself
+// seconds between flooded adverts; 0: never by itself, as MeshCore's companions. Its repeaters advert every 47 hours.
+const uint32_t c_intervals[] = {0, 12 * 3600, 24 * 3600, 48 * 3600};
 
-/* The settings MeshCore networks use, by where: frequency in Hz, bandwidth in Hz, spreading factor, coding rate. */
+/*
+ * The settings MeshCore networks use, by where: frequency in Hz, bandwidth in Hz, spreading factor, coding rate,
+ * and the bytes per hop in a path where the network has agreed on more than one (0: not said, one is used).
+ * This is the list MeshCore's own apps offer, as published at api.meshcore.nz/api/v1/config on 2026-12-04, names
+ * included (see docs/radio_presets.md of MeshCore). It changes now and then: take it anew with a release.
+ */
 struct Preset {
     const char *name;
     uint32_t frequency, bandwidth;
-    uint8_t spread, coding;
+    uint8_t spread, coding, pathHash;
 };
 const Preset c_presets[] = {
-    {"USA and Canada", 910525000, 62500, 7, 5},
-    {"Europe and UK (narrow)", 869618000, 62500, 8, 8},
-    {"Australia and New Zealand (narrow)", 916575000, 62500, 7, 8},
+    {"Australia", 915800000, 250000, 10, 5, 2},
+    {"Australia (Narrow)", 916575000, 62500, 7, 7, 2},
+    {"Australia (Mid)", 915075000, 125000, 9, 5, 2},
+    {"Australia: SA, WA", 923125000, 62500, 8, 8, 2},
+    {"Australia: QLD", 923125000, 62500, 8, 5, 2},
+    {"Brazil", 923125000, 62500, 8, 8, 0},
+    {"Canada", 910525000, 62500, 7, 5, 3},
+    {"Costa Rica", 910525000, 125000, 11, 5, 0},
+    {"EU/UK (Narrow)", 869618000, 62500, 8, 8, 0},
+    {"EU/UK (Deprecated)", 869525000, 250000, 11, 5, 0},
+    {"Czech Republic (Narrow)", 869432000, 62500, 7, 5, 2},
+    {"EU 433MHz (Long Range)", 433650000, 250000, 11, 5, 0},
+    {"EU 433MHz (Narrow)", 433650000, 62500, 8, 8, 0},
+    {"Hungary", 869618000, 62500, 7, 5, 2},
+    {"Netherlands", 869618000, 62500, 7, 5, 0},
+    {"Netherlands (Limburg)", 869618000, 62500, 8, 8, 2},
+    {"New Zealand (Narrow)", 917375000, 62500, 7, 5, 2},
+    {"New Zealand (Gisborne)", 917375000, 250000, 11, 5, 1},
+    {"Portugal 433", 433375000, 62500, 9, 6, 0},
+    {"Portugal 868", 869618000, 62500, 7, 6, 0},
+    {"Slovakia", 869618000, 62500, 7, 5, 2},
+    {"Switzerland", 869618000, 62500, 8, 8, 0},
+    {"Thailand", 921000000, 62500, 7, 5, 0},
+    {"USA", 910525000, 62500, 7, 5, 0},
+    {"USA - Southern California", 927875000, 62500, 7, 5, 3},
+    {"Vietnam (Narrow)", 920250000, 62500, 8, 5, 0},
+    {"Vietnam (Deprecated)", 920250000, 250000, 11, 5, 0},
 };
 
 bool status(jinxmesh_mc_status_t &out)
@@ -98,6 +133,27 @@ std::string kilohertz(uint32_t hz)
     else
         snprintf(buf, sizeof(buf), "%u kHz", (unsigned)(hz / 1000));
     return buf;
+}
+
+std::string hashSizeName(uint8_t bytes)
+{
+    return bytes <= 1 ? "1 byte" : bytes == 2 ? "2 bytes" : "3 bytes";
+}
+
+/* A long channel name's start for the firmware's channel record: at most 11 bytes, no character cut in two. */
+std::string recordName(const std::string &whole)
+{
+    if (whole.size() <= 11)
+        return whole;
+    size_t cut = 11;
+    while (cut > 0 && ((unsigned char)whole[cut] & 0xC0) == 0x80)
+        cut--;
+    return whole.substr(0, cut);
+}
+
+int hexDigit(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
 std::string intervalName(uint32_t seconds)
@@ -177,6 +233,9 @@ void KeyboardView_320x240::mcDetail(uint32_t nodeNum, std::vector<std::string> &
         return;
     }
     lines.push_back(std::string(typeName(type)) + " · key " + grouped(key, 0, 12) + " ...");
+    if (type >= 2 && type <= 4)
+        // a repeater, a room server and a sensor read only what comes from someone who logged in
+        lines.push_back("Cannot be written to: it needs a login");
     char buf[48];
     if (hops == 0xFF)
         snprintf(buf, sizeof(buf), "No path yet: the next message floods");
@@ -197,10 +256,91 @@ bool KeyboardView_320x240::mcNodeAction(uint32_t value, uint32_t nodeNum)
                                                                              : "No path to forget",
               3000);
         return true;
+    case 8:
+        // Remove: MeshCore's contact goes as well, or the node would be back at the next start
+        if (jinxmesh_mc_forget)
+            jinxmesh_mc_forget(nodeNum);
+        return true;
     default:
         return false;
     }
 }
+
+/**
+ * The whole name of a channel: the firmware's channel record holds 11 bytes, MeshCore's names are up to 31.
+ */
+std::string KeyboardView_320x240::mcChannelName(uint32_t index, const std::string &recorded) const
+{
+    char name[33] = {};
+    if (index < c_max_channels && jinxmesh_mc_channel_name && jinxmesh_mc_channel_name((uint8_t)index, name) == 1 &&
+        recordName(name) == recorded)
+        return name;
+    return recorded;
+}
+
+/**
+ * A channel is being named: the whole name goes to the MeshCore side, its start is what the record gets.
+ */
+std::string KeyboardView_320x240::mcNameChannel(uint32_t index, const std::string &whole)
+{
+    if (index < c_max_channels && jinxmesh_mc_set) {
+        char key[20];
+        snprintf(key, sizeof(key), "channel_name_%u", (unsigned)index);
+        jinxmesh_mc_set(key, whole.size() > 11 ? whole.c_str() : "");
+    }
+    return recordName(whole);
+}
+
+/**
+ * A typed channel key: 32 hex digits as MeshCore's apps show it, or base64. 16 bytes, the only size they take.
+ */
+void KeyboardView_320x240::mcChannelKeyText(uint32_t target, const std::string &text)
+{
+    std::string value;
+    for (char c : text) {
+        if (c != ' ')
+            value += c;
+    }
+    uint8_t key[64] = {};
+    uint16_t size = 0;
+    bool hex = value.size() == 32;
+    for (size_t i = 0; hex && i < 32; i++)
+        hex = hexDigit(value[i]) >= 0;
+    if (hex) {
+        for (size_t i = 0; i < 16; i++)
+            key[i] = (uint8_t)(hexDigit(value[2 * i]) << 4 | hexDigit(value[2 * i + 1]));
+        size = 16;
+    } else {
+        std::replace(value.begin(), value.end(), '-', '+');
+        std::replace(value.begin(), value.end(), '_', '/');
+        while (value.size() % 4)
+            value.push_back('=');
+        if (value.empty() || value.size() > 44 || !base64ToPsk(value, key, size))
+            size = 0;
+    }
+    if (size != 16) {
+        toast(size == 32 ? "MeshCore keys are 16 bytes: 32 hex digits" : "Type the key as 32 hex digits, or as base64", 4000);
+        return;
+    }
+    saveChannelKey(target, key, 16);
+}
+
+/**
+ * The channel as the QR code and link MeshCore's apps add it from.
+ */
+void KeyboardView_320x240::mcShareChannel(uint8_t index)
+{
+    char url[200] = {};
+    if (index >= c_max_channels || !jinxmesh_mc_channel_url || jinxmesh_mc_channel_url(index, url, sizeof(url)) != 1) {
+        toast(index < c_max_channels && channels[index].settings.psk.size == 32 ? "MeshCore apps take 16-byte keys only: give it a new key"
+                                                                                : "This channel cannot be shared",
+              4000);
+        return;
+    }
+    openInfo("Share channel",
+             {"# " + chatName(index), keyName(channels[index]), "", "Scan it with a", "MeshCore app.", "", "Adds the channel."}, url);
+}
+
 
 /**
  * Rows of the settings: the MeshCore page, and its entry on the first page in place of Radio.
@@ -233,6 +373,7 @@ void KeyboardView_320x240::mcRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::McStatus, "Status", buf});
         rows.push_back({Setting::McSharePosition, "My position in adverts", s.share_position ? "On" : "Off"});
         rows.push_back({Setting::McInterval, "Advert by itself", intervalName(s.advert_s)});
+        rows.push_back({Setting::McScope, "Region scope", s.scope[0] ? std::string("#") + s.scope : "None"});
         rows.push_back({Setting::McPreset, "Radio settings by region", s.region_chosen ? "" : "Not chosen", 0, !s.region_chosen});
         rows.push_back({Setting::McFrequency, "Frequency", megahertz(s.frequency_hz)});
         rows.push_back({Setting::McBandwidth, "Bandwidth", kilohertz(s.bandwidth_hz)});
@@ -242,6 +383,7 @@ void KeyboardView_320x240::mcRows(Page of, std::vector<SettingRow> &rows) const
         rows.push_back({Setting::McCoding, "Coding rate", buf});
         snprintf(buf, sizeof(buf), "%d dBm", (int)s.power_dbm);
         rows.push_back({Setting::McPower, "Transmit power", buf});
+        rows.push_back({Setting::McPathHash, "Path hash size", hashSizeName(s.path_hash_size)});
         break;
     }
     default:
@@ -282,7 +424,14 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
         for (size_t from = 0; from < 64; from += 16)
             lines.push_back(grouped(s.key, from, 16));
         lines.push_back(s.name);
-        openInfo("My key", std::move(lines));
+        // the link MeshCore's apps add a contact from
+        char url[200] = {};
+        if (jinxmesh_mc_contact_url && jinxmesh_mc_contact_url(0, url, sizeof(url)) == 1) {
+            lines.push_back("");
+            lines.push_back("Scan it with a MeshCore app");
+            lines.push_back("to add this device.");
+        }
+        openInfo("My key", std::move(lines), url);
         return true;
     }
     case Setting::McName:
@@ -332,15 +481,30 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
         for (uint32_t seconds : c_intervals)
             add(intervalName(seconds), seconds, seconds == s.advert_s);
         openPicker(Setting::McInterval, "Advert through the mesh by itself", std::move(items), std::move(values), current,
-                   "Rarely is enough: every advert is repeated by every repeater. After a restart");
+                   "MeshCore's own devices advert only when asked: every repeater repeats each one. After a restart");
+        return true;
+    case Setting::McScope:
+        if (have)
+            openEditor(Setting::McScope, "Region scope", s.scope, 30, "None",
+                       "Your mesh's region, if its repeaters ask for one. Empty: none");
+        return true;
+    case Setting::McPathHash:
+        if (!have)
+            return true;
+        for (uint32_t bytes = 1; bytes <= 3; bytes++)
+            add(hashSizeName((uint8_t)bytes), bytes, bytes == s.path_hash_size);
+        openPicker(Setting::McPathHash, "Path hash size", std::move(items), std::move(values), current,
+                   "As your mesh has agreed. Comes with the region's settings");
         return true;
     case Setting::McPreset:
         if (!have)
             return true;
         for (uint32_t i = 0; i < sizeof(c_presets) / sizeof(c_presets[0]); i++)
+            // the first that fits is the one shown as in use: some places share their settings
             add(c_presets[i].name, i,
-                c_presets[i].frequency == s.frequency_hz && c_presets[i].bandwidth == s.bandwidth_hz &&
-                    c_presets[i].spread == s.spreading_factor && c_presets[i].coding == s.coding_rate);
+                current < 0 && c_presets[i].frequency == s.frequency_hz && c_presets[i].bandwidth == s.bandwidth_hz &&
+                    c_presets[i].spread == s.spreading_factor && c_presets[i].coding == s.coding_rate &&
+                    (c_presets[i].pathHash ? c_presets[i].pathHash : 1) == s.path_hash_size);
         if (!s.region_chosen)
             current = -1; // nothing is in use until one is picked
         openPicker(Setting::McPreset, s.region_chosen ? "Radio settings by region" : "Where is this device?", std::move(items),
@@ -364,7 +528,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
     case Setting::McSpread:
         if (!have)
             return true;
-        for (uint32_t sf = 7; sf <= 12; sf++) {
+        for (uint32_t sf = 5; sf <= 12; sf++) {
             snprintf(buf, sizeof(buf), "SF%u", (unsigned)sf);
             add(buf, sf, sf == s.spreading_factor);
         }
@@ -416,6 +580,13 @@ bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
     case Setting::McPower:
         key = "power_dbm";
         break;
+    case Setting::McPathHash: {
+        char number[4];
+        snprintf(number, sizeof(number), "%u", (unsigned)value);
+        toast(jinxmesh_mc_set("path_hash_size", number) == 1 ? "Saved" : "Not saved");
+        dirty = true;
+        return true;
+    }
     case Setting::McPreset: {
         if (value >= sizeof(c_presets) / sizeof(c_presets[0]))
             return true;
@@ -430,11 +601,17 @@ bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
         ok = jinxmesh_mc_set("spreading_factor", number) == 1 && ok;
         snprintf(number, sizeof(number), "%u", (unsigned)preset.coding);
         ok = jinxmesh_mc_set("coding_rate", number) == 1 && ok;
+        snprintf(number, sizeof(number), "%u", (unsigned)(preset.pathHash ? preset.pathHash : 1));
+        ok = jinxmesh_mc_set("path_hash_size", number) == 1 && ok;
         jinxmesh_mc_status_t before;
         const bool first = status(before) && !before.region_chosen;
         // the first choice starts the radio; a later one is taken up at the next start
         ok = jinxmesh_mc_set("region_chosen", "1") == 1 && ok;
-        toast(!ok ? "Not saved" : first ? "Saved. The radio is starting" : "Saved. It applies after a restart", 3000);
+        // nothing adverts through the mesh by itself: after the first setup the user is told how to be found
+        toast(!ok ? "Not saved"
+                  : first ? "The radio is starting. To be found beyond your neighbors: Settings, MeshCore, Advert through the mesh"
+                          : "Saved. It applies after a restart",
+              first ? 6000 : 3000);
         dirty = true;
         return true;
     }
@@ -468,6 +645,15 @@ bool KeyboardView_320x240::mcEdit(Setting what, const std::string &text, uint32_
             toast("Not saved");
         }
         break;
+    case Setting::McScope: {
+        while (!value.empty() && value.front() == '#')
+            value.erase(value.begin());
+        if (jinxmesh_mc_set && jinxmesh_mc_set("scope", value.c_str()) == 1)
+            toast(value.empty() ? "No region: what you send is not marked" : ("What you send is marked for #" + value).c_str(), 3000);
+        else
+            toast("A region's name has letters, digits and - only", 3000);
+        break;
+    }
     case Setting::McFrequency: {
         char *end = nullptr;
         const double mhz = strtod(value.c_str(), &end);
