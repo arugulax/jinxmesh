@@ -151,6 +151,9 @@ std::string recordName(const std::string &whole)
     return whole.substr(0, cut);
 }
 
+/* The whole names given to channels here, until the firmware has taken the channel and answers with them itself. */
+std::string s_named[8];
+
 int hexDigit(char c)
 {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
@@ -275,6 +278,8 @@ std::string KeyboardView_320x240::mcChannelName(uint32_t index, const std::strin
     if (index < c_max_channels && jinxmesh_mc_channel_name && jinxmesh_mc_channel_name((uint8_t)index, name) == 1 &&
         recordName(name) == recorded)
         return name;
+    if (index < 8 && s_named[index].size() > recorded.size() && recordName(s_named[index]) == recorded)
+        return s_named[index];
     return recorded;
 }
 
@@ -287,6 +292,8 @@ std::string KeyboardView_320x240::mcNameChannel(uint32_t index, const std::strin
         char key[20];
         snprintf(key, sizeof(key), "channel_name_%u", (unsigned)index);
         jinxmesh_mc_set(key, whole.size() > 11 ? whole.c_str() : "");
+        if (index < 8)
+            s_named[index] = whole;
     }
     return recordName(whole);
 }
@@ -420,18 +427,16 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
             return true;
         }
         std::vector<std::string> lines;
-        lines.push_back("Public key");
-        for (size_t from = 0; from < 64; from += 16)
-            lines.push_back(grouped(s.key, from, 16));
-        lines.push_back(s.name);
-        // the link MeshCore's apps add a contact from
+        // the link MeshCore's apps add a contact from, as a QR code; beside it the lines are short
         char url[200] = {};
-        if (jinxmesh_mc_contact_url && jinxmesh_mc_contact_url(0, url, sizeof(url)) == 1) {
-            lines.push_back("");
-            lines.push_back("Scan it with a MeshCore app");
-            lines.push_back("to add this device.");
-        }
-        openInfo("My key", std::move(lines), url);
+        const bool link = jinxmesh_mc_contact_url && jinxmesh_mc_contact_url(0, url, sizeof(url)) == 1;
+        const size_t perLine = link ? 12 : 16;
+        lines.push_back(s.name);
+        for (size_t from = 0; from < 64; from += perLine)
+            lines.push_back(grouped(s.key, from, perLine));
+        if (link)
+            lines.push_back("Scan: add me");
+        openInfo(link ? "My key, for a MeshCore app" : "My key", std::move(lines), url);
         return true;
     }
     case Setting::McName:
@@ -481,7 +486,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
         for (uint32_t seconds : c_intervals)
             add(intervalName(seconds), seconds, seconds == s.advert_s);
         openPicker(Setting::McInterval, "Advert through the mesh by itself", std::move(items), std::move(values), current,
-                   "MeshCore's own devices advert only when asked: every repeater repeats each one. After a restart");
+                   "Every repeater repeats each one, so MeshCore's own devices never do. After a restart");
         return true;
     case Setting::McScope:
         if (have)
@@ -609,7 +614,7 @@ bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
         ok = jinxmesh_mc_set("region_chosen", "1") == 1 && ok;
         // nothing adverts through the mesh by itself: after the first setup the user is told how to be found
         toast(!ok ? "Not saved"
-                  : first ? "The radio is starting. To be found beyond your neighbors: Settings, MeshCore, Advert through the mesh"
+                  : first ? "The radio is starting. To be found far away: Advert through the mesh, in Settings, MeshCore"
                           : "Saved. It applies after a restart",
               first ? 6000 : 3000);
         dirty = true;
