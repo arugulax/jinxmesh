@@ -31,6 +31,10 @@ constexpr uint8_t kDataMark[2] = {'J', 'X'};
 
 constexpr int kTries = 3;
 constexpr size_t kInFlightMax = 8;
+/* Answers that are still taken for a message that was given up, and for how long: on a slow path the answer
+ * to a try may come after the last one timed out. */
+constexpr size_t kLateMax = 12;
+constexpr uint32_t kLateMs = 2 * 60 * 1000;
 constexpr uint32_t kFirstAdvertMs = 15 * 1000;
 
 Config cfg = {};
@@ -196,9 +200,17 @@ struct InFlight {
     uint8_t length;
     uint8_t attempt;
     uint32_t timestamp;
-    uint32_t expectedAck;
+    uint32_t expectedAck;   // the answer to the try that is being made
+    uint32_t acks[kTries];  // the answers to all tries so far: each try has its own, and any of them confirms
     unsigned long deadline;
     bool waiting; // sent, and an answer is waited for
+};
+
+struct LateAck {
+    uint32_t ack; // 0: free
+    uint32_t id;
+    uint8_t to[KEY_LEN];
+    unsigned long until;
 };
 
 uint8_t hopsOf(const mesh::Packet *packet)
@@ -225,6 +237,8 @@ class JinxMesh : public BaseChatMesh
 {
   public:
     InFlight flights[kInFlightMax] = {};
+    LateAck late[kLateMax] = {};
+    size_t lateNext = 0;
 
     JinxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc, mesh::PacketManager &mgr,
              mesh::MeshTables &tables)
@@ -277,6 +291,7 @@ class JinxMesh : public BaseChatMesh
             finish(flight, FAILED, "no room to send");
             return;
         }
+        flight.acks[flight.attempt] = flight.expectedAck;
         flight.waiting = true;
         flight.deadline = millis() + timeout + 1500;
         if (flight.attempt == 0) {
@@ -310,6 +325,17 @@ class JinxMesh : public BaseChatMesh
                     flight.attempt++;
                     transmit(flight);
                 } else {
+                    /* Given up, but an answer that is still on its way is taken when it comes. */
+                    for (int i = 0; i < kTries; i++) {
+                        if (!flight.acks[i])
+                            continue;
+                        LateAck &slot = late[lateNext];
+                        lateNext = (lateNext + 1) % kLateMax;
+                        slot.ack = flight.acks[i];
+                        slot.id = flight.id;
+                        memcpy(slot.to, flight.to, KEY_LEN);
+                        slot.until = millis() + kLateMs;
+                    }
                     finish(flight, FAILED, "no answer");
                 }
             }
@@ -397,12 +423,41 @@ class JinxMesh : public BaseChatMesh
 
     ContactInfo *processAck(const uint8_t *data) override
     {
+        /* The answer to any try confirms the message, as MeshCore's companion firmware has it with its table
+         * of expected answers: on a slow path the answer to the first try may come after the second went out. */
+        uint32_t ack;
+        memcpy(&ack, data, 4);
         for (InFlight &flight : flights) {
-            if (flight.used && flight.waiting && memcmp(data, &flight.expectedAck, 4) == 0) {
-                ContactInfo *from = find(flight.to);
-                finish(flight, DELIVERED, "");
-                return from;
+            if (!flight.used || !flight.waiting || ack == 0)
+                continue;
+            for (int i = 0; i <= flight.attempt && i < kTries; i++) {
+                if (flight.acks[i] == ack) {
+                    ContactInfo *from = find(flight.to);
+                    finish(flight, DELIVERED, "");
+                    return from;
+                }
             }
+        }
+        for (LateAck &slot : late) {
+            if (!slot.ack || slot.ack != ack)
+                continue;
+            const bool inTime = (long)(millis() - slot.until) < 0;
+            const uint32_t id = slot.id;
+            ContactInfo *from = find(slot.to);
+            /* The other answers to the same message are of no use any more. */
+            for (LateAck &other : late) {
+                if (other.ack && other.id == id && memcmp(other.to, slot.to, KEY_LEN) == 0 && &other != &slot)
+                    other.ack = 0;
+            }
+            slot.ack = 0;
+            if (!inTime)
+                return from;
+            if (stats.failed)
+                stats.failed--;
+            stats.delivered++;
+            if (ev.delivery)
+                ev.delivery(id, DELIVERED, "late");
+            return from;
         }
         return checkConnectionsAck(data);
     }

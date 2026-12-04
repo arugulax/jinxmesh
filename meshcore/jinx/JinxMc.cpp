@@ -56,19 +56,36 @@ struct Peer {
     uint32_t num;
     char name[jinxmc::NAME_LIMIT + 1];
     uint8_t type;
-    uint32_t told; // uptime seconds when the view last got it; not stored
+    uint32_t told;                   // uptime seconds when the view last got it; not stored
+    int32_t latitudeE6, longitudeE6; // the position the view last got; not stored
 };
 
+/* A message of the view that is on its way: a long text goes as several parts under the one number. */
 struct InFlight {
     uint32_t id;
     uint32_t to;
+    uint8_t parts;   // not confirmed yet
+    bool sentTold;   // the view knows that it went out
+    bool failedTold; // the view knows that a part found no answer
 };
+
+/* A message that was shown: the same one sent again by its sender is not shown again. */
+struct Shown {
+    uint32_t from;
+    uint32_t senderTime;
+    uint32_t textHash;
+    uint32_t at; // uptime seconds
+};
+constexpr size_t kShownMax = 24;
+constexpr uint32_t kShownSeconds = 5 * 60;
 
 jinxmc::Config mcConfig = {};
 bool ownName = true; // the name is the device's long name, and follows it
 bool regionChosen = false; // the user said where the device is, or gave radio settings: until then the radio is off
 std::vector<Peer> peers;
 std::vector<InFlight> inFlight;
+Shown shown[kShownMax] = {};
+size_t shownNext = 0;
 uint32_t contactsSavedMs = 0;
 bool contactsDirty = false;
 bool contactsNew = false;
@@ -249,8 +266,21 @@ bool hasKey(const Peer &peer)
     return false;
 }
 
+bool anyByte(const uint8_t *bytes, size_t length)
+{
+    for (size_t i = 0; i < length; i++) {
+        if (bytes[i])
+            return true;
+    }
+    return false;
+}
+
 Peer *peerByKey(const uint8_t *key)
 {
+    /* The all-zero key is nobody's: here it stands for "known by name only", and a message that claims to
+     * come from it was not written by any of those. */
+    if (!anyByte(key, jinxmc::KEY_LEN))
+        return nullptr;
     for (Peer &peer : peers) {
         if (memcmp(peer.key, key, jinxmc::KEY_LEN) == 0)
             return &peer;
@@ -267,19 +297,29 @@ Peer *peerByNum(uint32_t num)
     return nullptr;
 }
 
-/* A chat contact of that name; failing that, whoever was heard under it on a channel before. */
+/* The chat contact of that name that was heard last (a device that came back with a new key has two);
+ * failing that, whoever was heard under the name on a channel before. */
 Peer *peerByName(const char *name)
 {
-    Peer *nameOnly = nullptr;
+    Peer *nameOnly = nullptr, *best = nullptr;
+    uint32_t bestHeard = 0;
     for (Peer &peer : peers) {
         if (strcmp(peer.name, name) != 0)
             continue;
-        if (hasKey(peer) && peer.type == jinxmc::CHAT)
-            return &peer;
-        if (!hasKey(peer))
+        if (!hasKey(peer)) {
             nameOnly = &peer;
+            continue;
+        }
+        if (peer.type != jinxmc::CHAT)
+            continue;
+        jinxmc::Contact contact;
+        const uint32_t heard = jinxmc::contact(peer.key, contact) ? contact.heard : 0;
+        if (!best || heard > bestHeard) {
+            best = &peer;
+            bestHeard = heard;
+        }
     }
-    return nameOnly;
+    return best ? best : nameOnly;
 }
 
 bool numberFree(uint32_t num)
@@ -454,8 +494,10 @@ void tellPeer(Peer &peer, uint8_t hops)
     peer.told = millis() / 1000 + 1;
 }
 
-void tellPosition(const Peer &peer, int32_t latitudeE6, int32_t longitudeE6)
+void tellPosition(Peer &peer, int32_t latitudeE6, int32_t longitudeE6)
 {
+    peer.latitudeE6 = latitudeE6;
+    peer.longitudeE6 = longitudeE6;
     meshtastic_Position position = meshtastic_Position_init_default;
     position.has_latitude_i = position.has_longitude_i = true;
     position.latitude_i = latitudeE6 * 10;
@@ -514,8 +556,8 @@ void channelOf(uint8_t index, jinxmc::Channel &out, bool &isPrivate)
         name = "channel" + std::to_string(index);
     if (name[0] != '#')
         name = "#" + name;
-    for (char &c : name)
-        c = (char)tolower((unsigned char)c);
+    /* The name as it was typed: MeshCore's own programs hash it unchanged, so "#Vermont" and "#vermont" are
+     * two channels there and here. */
     uint8_t hash[32];
     SHA256 sha;
     sha.update(name.data(), name.size());
@@ -595,10 +637,14 @@ void onContact(const jinxmc::Contact &contact, bool isNew, uint8_t hops)
     (void)isNew;
     contactsDirty = true;
     const uint32_t uptime = millis() / 1000 + 1;
+    const bool hasPosition = contact.latitudeE6 || contact.longitudeE6;
     if (changed || peer->told == 0 || uptime - peer->told > kRetellSeconds || !nodeDB->getMeshNode(peer->num)) {
         tellPeer(*peer, hops);
-        if (contact.latitudeE6 || contact.longitudeE6)
+        if (hasPosition)
             tellPosition(*peer, contact.latitudeE6, contact.longitudeE6);
+    } else if (hasPosition && (contact.latitudeE6 != peer->latitudeE6 || contact.longitudeE6 != peer->longitudeE6)) {
+        /* Adverts repeat and are not told each time, but a contact that moved is shown where it is now. */
+        tellPosition(*peer, contact.latitudeE6, contact.longitudeE6);
     }
 }
 
@@ -641,11 +687,32 @@ void deliver(uint32_t from, uint32_t to, uint8_t channel, meshtastic_PortNum por
     packetPool.release(p);
 }
 
-void onMessage(const uint8_t from[jinxmc::KEY_LEN], const char *text, uint32_t, uint8_t hops)
+/* True when this message of that sender was shown within the last minutes: a sender that saw no answer sends
+ * the same message again, under the same time of its own clock. */
+bool shownBefore(uint32_t from, uint32_t senderTime, const char *text)
 {
+    uint32_t hash = 2166136261u;
+    for (const char *c = text; *c; c++)
+        hash = (hash ^ (uint8_t)*c) * 16777619u;
+    const uint32_t uptime = millis() / 1000 + 1;
+    for (const Shown &one : shown) {
+        if (one.at && uptime - one.at <= kShownSeconds && one.from == from && one.senderTime == senderTime && one.textHash == hash)
+            return true;
+    }
+    shown[shownNext] = {from, senderTime, hash, uptime};
+    shownNext = (shownNext + 1) % kShownMax;
+    return false;
+}
+
+void onMessage(const uint8_t from[jinxmc::KEY_LEN], const char *text, uint32_t senderTime, uint8_t hops)
+{
+    if (!anyByte(from, jinxmc::KEY_LEN))
+        return;
     Peer *peer = peerByKey(from);
     if (!peer)
         peer = addPeer(from, "", jinxmc::CHAT);
+    if (shownBefore(peer->num, senderTime, text))
+        return;
     if (hops == 0xFF) {
         /* It came along a known path: as many hops as the path back has. */
         jinxmc::Contact contact;
@@ -665,8 +732,8 @@ void onChannelMessage(uint8_t channel, const char *text, uint32_t, uint8_t hops)
     const char *body = colon ? colon + 2 : text;
     if (name.empty() || name.size() > jinxmc::NAME_LIMIT)
         name = name.substr(0, jinxmc::NAME_LIMIT);
-    if (name == mcConfig.name)
-        return; // the own message, come back
+    /* Someone else may use the name this device has: its own messages do not come back here, MeshCore
+     * drops what it sent itself. */
     Peer *peer = peerByName(name.c_str());
     if (!peer)
         peer = addPeer(nullptr, name.c_str(), jinxmc::CHAT);
@@ -727,28 +794,36 @@ void routingToView(uint32_t from, uint32_t requestId, meshtastic_Routing_Error e
 void onDelivery(uint32_t id, jinxmc::Delivery state, const char *reason)
 {
     if (!id)
-        return; // an earlier part of a long message
-    uint32_t to = 0;
-    for (size_t i = 0; i < inFlight.size(); i++) {
-        if (inFlight[i].id == id) {
-            to = inFlight[i].to;
-            if (state != jinxmc::SENT)
-                inFlight.erase(inFlight.begin() + i);
-            break;
-        }
+        return;
+    InFlight *flight = nullptr;
+    for (InFlight &one : inFlight) {
+        if (one.id == id)
+            flight = &one;
     }
+    if (!flight)
+        return;
     switch (state) {
     case jinxmc::SENT:
-        /* From this device itself: "it went out", as Meshtastic's first rebroadcast heard is. */
-        routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_NONE);
+        /* From this device itself: "it went out". Once, however many parts there are. */
+        if (!flight->sentTold)
+            routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_NONE);
+        flight->sentTold = true;
         break;
     case jinxmc::DELIVERED:
-        LOG_INFO("MeshCore: message 0x%08x delivered", (unsigned)id);
-        routingToView(to ? to : nodeDB->getNodeNum(), id, meshtastic_Routing_Error_NONE);
+        /* Delivered is all parts confirmed. A part may be confirmed after it was given up: an answer that
+         * took long still counts. */
+        if (flight->parts)
+            flight->parts--;
+        if (flight->parts == 0) {
+            LOG_INFO("MeshCore: message 0x%08x delivered%s", (unsigned)id, flight->failedTold ? ", late" : "");
+            routingToView(flight->to, id, meshtastic_Routing_Error_NONE);
+        }
         break;
     case jinxmc::FAILED:
         LOG_WARN("MeshCore: message 0x%08x failed: %s", (unsigned)id, reason ? reason : "");
-        routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_MAX_RETRANSMIT);
+        if (!flight->failedTold)
+            routingToView(nodeDB->getNodeNum(), id, meshtastic_Routing_Error_MAX_RETRANSMIT);
+        flight->failedTold = true;
         break;
     }
 }
@@ -854,9 +929,11 @@ size_t cutAt(const char *text, size_t length, size_t limit)
     size_t cut = limit;
     while (cut > 0 && ((unsigned char)text[cut] & 0xC0) == 0x80)
         cut--;
+    /* After a space or a line break when one is near, and never beyond the limit: the byte at `cut` is the
+     * first of the next part, so the look is at the bytes before it. */
     for (size_t back = cut; back > limit - limit / 4; back--) {
-        if (text[back] == ' ' || text[back] == '\n')
-            return back + 1;
+        if (text[back - 1] == ' ' || text[back - 1] == '\n')
+            return back;
     }
     return cut ? cut : limit;
 }
@@ -946,13 +1023,20 @@ bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
         /* Someone known by name only, from a channel: there is no key to write to. */
         return !(fromUser && (text || p->want_ack));
     }
+    uint8_t parts = 1;
     if (text) {
+        /* All parts or none: a text of which only the start can be queued is not started. */
+        size_t count = 0;
+        for (size_t offset = 0; offset < length; count++)
+            offset += cutAt((const char *)payload + offset, length - offset, jinxmc::TEXT_MAX);
+        if (count == 0 || count > jinxBackendQueueFree())
+            return false;
+        parts = (uint8_t)count;
         size_t offset = 0;
         while (offset < length) {
             const size_t take = cutAt((const char *)payload + offset, length - offset, jinxmc::TEXT_MAX);
             const std::string part((const char *)payload + offset, take);
-            const bool last = offset + take >= length;
-            if (!jinxmc::sendText(peer->key, part.c_str(), last ? p->id : 0))
+            if (!jinxmc::sendText(peer->key, part.c_str(), p->id))
                 return false;
             offset += take;
         }
@@ -968,7 +1052,7 @@ bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
     }
     if (inFlight.size() >= 16)
         inFlight.erase(inFlight.begin());
-    inFlight.push_back({p->id, p->to});
+    inFlight.push_back({p->id, p->to, parts, false, false});
     return true;
 }
 
