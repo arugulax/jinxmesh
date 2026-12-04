@@ -97,7 +97,7 @@ void KeyboardView_320x240::init(IClientBase *client)
     bind(input_policy::UICommand::ToggleGps, [this]() { activateSetting(SettingRow{Setting::Gps, "", ""}); });
     bind(input_policy::UICommand::SendPing, [this]() {
         controller->sendPing();
-        toast("Ping sent");
+        toast(mcBuild() || rnsBuild() ? "Ping sent" : "Node info sent");
     });
 
 #if defined(ARCH_PORTDUINO)
@@ -708,8 +708,10 @@ void KeyboardView_320x240::sendText(uint32_t key, const std::string &text, uint3
 
     uint32_t to = UINT32_MAX;
     uint8_t ch = 0;
-    const uint8_t maxHops = lora.hop_limit ? lora.hop_limit : 3;
-    uint8_t hopLimit = maxHops;
+    // Every message goes out with the hop limit the radio is configured with, as the phone apps do it: the
+    // radio's own routing shortens the way to a node it knows, and how far a node was when last heard says
+    // little about where it is now.
+    const uint8_t hopLimit = lora.hop_limit ? lora.hop_limit : 3;
     bool usePkc = false;
     uint32_t requestId;
     auto callback = [this](const ResponseHandler::Request &req, ResponseHandler::EventType evt, int32_t) {
@@ -727,8 +729,6 @@ void KeyboardView_320x240::sendText(uint32_t key, const std::string &text, uint3
         to = key;
         ch = node ? node->channel : 0;
         usePkc = node && node->hasKey;
-        if (node && node->hopsAway >= 0)
-            hopLimit = node->hopsAway < maxHops ? node->hopsAway + 1 : node->hopsAway;
         requestId = requests.addRequest(to, ResponseHandler::TextMessageRequest, (void *)(uintptr_t)key, callback);
     }
 
@@ -946,7 +946,7 @@ std::string KeyboardView_320x240::chatName(uint32_t key) const
     if (key < c_max_channels) {
         const ChannelInfo &info = channelInfo[key];
         if (!info.name.empty())
-            return info.name;
+            return mcBuild() ? mcChannelName(key, info.name) : info.name; // MeshCore: the whole name, the record has its start
         if (info.primary && mcBuild())
             return "Public"; // MeshCore's channel that every device has
         if (info.primary && lora.use_preset)
@@ -1223,7 +1223,10 @@ void KeyboardView_320x240::packetReceived(const meshtastic_MeshPacket &p)
     }
     if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_ATAK_PLUGIN_V2)
         handleTak(p);
-    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_PRIVATE_APP)
+    // a channel that was handed to this device: a direct message with a channel link, or the private port
+    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+        (p.decoded.portnum == meshtastic_PortNum_PRIVATE_APP ||
+         (p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && p.pki_encrypted && p.to == ownNode)))
         handleInvite(p);
     if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_STORE_FORWARD_APP)
         handleStoreForward(p);
@@ -1302,6 +1305,15 @@ std::string KeyboardView_320x240::messageState(uint32_t key, const Message &msg,
     // MeshCore: a channel message is put on the air and nothing comes back, not even that it was relayed
     if (!direct && mcBuild() && (msg.status == LogMessage::eHeard || msg.status == LogMessage::eAcked))
         return brief ? "sent" : "Sent. A channel message is not confirmed: whether anyone got it is not known";
+    // MeshCore: nobody relays a confirmation either; a direct message is sent until the other side confirms it
+    if (direct && mcBuild()) {
+        if (msg.status == LogMessage::eHeard)
+            return brief ? "sent" : "Sent. Waiting for the other side to confirm it";
+        if (msg.status == LogMessage::eNoResponse)
+            return brief ? "not confirmed" : "The other side did not confirm it";
+        if (msg.status == LogMessage::eFailed && msg.reason == meshtastic_Routing_Error_NOT_AUTHORIZED)
+            return brief ? "failed: needs a login" : "Failed: a repeater or room server only reads what comes after a login";
+    }
     switch (msg.status) {
     case LogMessage::eDefault:
         if (msg.requestId)
@@ -1815,7 +1827,7 @@ void KeyboardView_320x240::renderNodes(void)
                  favorites.count(node.id)     ? "Fav · "
                  : ignoredNodes.count(node.id) ? "Ignored · "
                                                : "",
-                 roleText(node.user.role), hops);
+                 rnsBuild() ? "LXMF" : roleText(node.user.role), hops);
         agoString(node.lastHeard, time, heard, sizeof(heard));
         if (node.hopsAway == 0 && node.lastHeard)
             snprintf(snr, sizeof(snr), "%.1f dB", node.snr);

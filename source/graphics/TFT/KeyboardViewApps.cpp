@@ -500,6 +500,11 @@ void KeyboardView_320x240::openHomeMenu(void)
 void KeyboardView_320x240::openApp(App which, bool fromList)
 {
     closeMenu();
+    if (which == App::Mecp && rnsBuild()) {
+        // MECP sends on a channel, and Reticulum has none: the message would go nowhere
+        toast("Not on Reticulum: MECP needs a channel", 3000);
+        return;
+    }
     if (which == App::List) {
         switchTab(Tab::Apps); // the list is a tab of its own
         dirty = urgent = true;
@@ -913,6 +918,8 @@ void KeyboardView_320x240::holdApp(void)
  */
 std::string KeyboardView_320x240::appState(App which) const
 {
+    if (which == App::Mecp && rnsBuild())
+        return "Off: it needs a channel, Reticulum has none"; // the Home tile shows the first word
     switch (which) {
     case App::Team: {
         if (!prefs.takMode)

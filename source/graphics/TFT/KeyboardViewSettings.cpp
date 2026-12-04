@@ -20,6 +20,14 @@
 
 const char *keyboardViewBuildStamp(); // KeyboardViewBuildStamp.cpp
 
+// The radio's own frequency slot arithmetic (src/jinx/JinxSlots.cpp of the firmware): how many slots a setup
+// has, which one the radio picks, and where a slot is. A firmware without them leaves the view to its own sums.
+extern "C" uint32_t jinxmesh_slot_count(const meshtastic_Config_LoRaConfig *lora) __attribute__((weak));
+extern "C" uint32_t jinxmesh_slot_resolve(const meshtastic_Config_LoRaConfig *lora, const char *channelName) __attribute__((weak));
+extern "C" float jinxmesh_slot_frequency(const meshtastic_Config_LoRaConfig *lora, uint32_t slot) __attribute__((weak));
+// of the firmware (src/jinx/JinxTak.cpp): with it, the position of TAK mode goes out on the team's channel
+extern "C" void jinxmesh_tak_channel(int channel) __attribute__((weak));
+
 using namespace kbview;
 
 namespace
@@ -221,6 +229,19 @@ float bandwidthOf(const meshtastic_Config_LoRaConfig &lora)
     }
 }
 
+/**
+ * The middle of a frequency slot in MHz, without the frequency offset. The radio says where it is (radio: this
+ * is a Meshtastic build); only a firmware that cannot is given the plain sum, which is wrong for the regions
+ * that keep a gap between slots.
+ */
+float slotCenter(const meshtastic_Config_LoRaConfig &lora, uint32_t slot, bool radio)
+{
+    if (radio && jinxmesh_slot_frequency)
+        return jinxmesh_slot_frequency(&lora, slot);
+    const float bw = bandwidthOf(lora);
+    return LoRaPresets::getFrequencyStart(lora.region) + bw / 2 + (slot - 1) * bw;
+}
+
 std::string bandwidthName(uint32_t code)
 {
     char buf[20];
@@ -296,7 +317,9 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
             rows.push_back({Setting::PagePosition, "Position",
                             shared < 0 ? std::string("GPS on · not shared") : "GPS on · # " + chatName((uint32_t)shared)});
         }
-        rows.push_back({Setting::Bluetooth, "Bluetooth", !hasBluetooth ? "" : bluetooth.enabled ? "On" : "Off"});
+        // on Reticulum the link is still Meshtastic's phone API: Sideband and other LXMF programs cannot use it
+        rows.push_back({Setting::Bluetooth, rnsBuild() ? "Bluetooth (Meshtastic app only)" : "Bluetooth",
+                        !hasBluetooth ? "" : bluetooth.enabled ? "On" : "Off"});
         if (!hasLora)
             rows.push_back({Setting::PageRadio, "Radio", "Loading"});
         else if (!noRegion)
@@ -403,7 +426,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         rows.push_back(
             {Setting::PositionInterval, "Share every",
              hasPosition ? durationName(position.position_broadcast_secs ? position.position_broadcast_secs : 900) : ""});
-        rows.push_back({Setting::SendPosition, "Announce me now", "Sends a ping"});
+        rows.push_back({Setting::SendPosition, "Announce me now", mcBuild() || rnsBuild() ? "Sends a ping" : "Sends my node info"});
         const NodeRecord *own = nodeStore.find(ownNode);
         if (own && own->position.hasCoordinates())
             snprintf(buf, sizeof(buf), "%.5f, %.5f", own->position.latitude * 1e-7, own->position.longitude * 1e-7);
@@ -790,16 +813,23 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         std::swap(automatic, lora);
         const uint32_t autoSlot = activeSlot();
         std::swap(automatic, lora);
-        // the slot of the public mesh of this preset: where a primary channel without a name of its own lands
+        // the slot of the public mesh of this preset: where a primary channel without a name of its own lands.
+        // The radio knows it (some regions have one fixed slot for it); the hash of the preset's name is what
+        // is left for a firmware that cannot be asked.
         const std::string publicName = presetName(lora);
+        const bool radio = !mcBuild() && !rnsBuild();
         uint32_t publicSlot = 5381;
         for (char c : publicName)
             publicSlot += (publicSlot << 5) + (unsigned char)c;
         publicSlot = publicSlot % count + 1;
+        if (radio && jinxmesh_slot_resolve) {
+            automatic = lora;
+            automatic.channel_num = 0;
+            publicSlot = jinxmesh_slot_resolve(&automatic, "");
+        }
         // First the two a user most often wants: the public slot, then the one that follows the channel name
         // (named for what it does: with a primary channel of another name it is not the public slot).
-        const float start = LoRaPresets::getFrequencyStart(lora.region), bw = bandwidthOf(lora);
-        snprintf(buf, sizeof(buf), "%u · %.3f MHz · %s", (unsigned)publicSlot, start + bw / 2 + (publicSlot - 1) * bw,
+        snprintf(buf, sizeof(buf), "%u · %.3f MHz · %s", (unsigned)publicSlot, slotCenter(lora, publicSlot, radio),
                  publicName.c_str());
         add(buf, publicSlot, publicSlot == lora.channel_num);
         snprintf(buf, sizeof(buf), "By channel name (%u)", (unsigned)autoSlot);
@@ -807,7 +837,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         for (uint32_t slot = 1; slot <= count; slot++) {
             if (slot == publicSlot)
                 continue;
-            snprintf(buf, sizeof(buf), "%u · %.3f MHz", (unsigned)slot, start + bw / 2 + (slot - 1) * bw);
+            snprintf(buf, sizeof(buf), "%u · %.3f MHz", (unsigned)slot, slotCenter(lora, slot, radio));
             add(buf, slot, slot == lora.channel_num);
         }
         openPicker(Setting::Slot, "Frequency slot", std::move(items), std::move(values), current,
@@ -862,7 +892,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             toast("The radio has not sent its channels yet");
             break;
         }
-        openEditor(Setting::ChannelName, "New channel", "", sizeof(channels[0].settings.name) - 1, "Name", "Next: pick its key",
+        openEditor(Setting::ChannelName, "New channel", "", mcBuild() ? 31 : sizeof(channels[0].settings.name) - 1, "Name", "Next: pick its key",
                    UINT32_MAX);
         break;
 
@@ -939,7 +969,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         break;
     case Setting::SendPosition:
         controller->sendPing();
-        toast("Ping sent");
+        toast(mcBuild() || rnsBuild() ? "Ping sent" : "Node info sent");
         break;
     case Setting::OwnPosition: {
         const NodeRecord *own = nodeStore.find(ownNode);
@@ -1112,7 +1142,8 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             openChat(target);
             break;
         case 2:
-            openEditor(Setting::ChannelName, "Channel name", ch.settings.name, sizeof(ch.settings.name) - 1, "Name",
+            openEditor(Setting::ChannelName, "Channel name", mcBuild() ? mcChannelName(target, ch.settings.name) : std::string(ch.settings.name),
+                       mcBuild() ? 31 : sizeof(ch.settings.name) - 1, "Name",
                        ch.role == meshtastic_Channel_Role_PRIMARY ? "The name also picks the automatic slot"
                                                                   : "Others only hear it under the same name and key",
                        target);
@@ -1161,7 +1192,10 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
     case Setting::ChannelKey: {
         uint8_t key[32] = {1};
         if (value == 3) {
-            openEditor(Setting::ChannelKeyText, "Channel key", "", 44, "Base64", "16 or 32 bytes as base64 text", target);
+            if (mcBuild())
+                openEditor(Setting::ChannelKeyText, "Channel key", "", 44, "32 hex digits", "As a MeshCore app shows it, or as base64", target);
+            else
+                openEditor(Setting::ChannelKeyText, "Channel key", "", 44, "Base64", "16 or 32 bytes as base64 text", target);
         } else if (value == 2) {
             randomBytes(key, sizeof(key));
             // MeshCore's own apps share private channels with keys of 16 bytes
@@ -1458,13 +1492,18 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
         } else if (target < c_max_channels && channels[target].role != meshtastic_Channel_Role_DISABLED) {
             meshtastic_Channel &ch = channels[target];
             memset(ch.settings.name, 0, sizeof(ch.settings.name));
-            strncpy(ch.settings.name, value.c_str(), sizeof(ch.settings.name) - 1);
+            // MeshCore: names are up to 31 bytes; the record gets the start, the MeshCore side the whole
+            strncpy(ch.settings.name, (mcBuild() ? mcNameChannel(target, value) : value).c_str(), sizeof(ch.settings.name) - 1);
             sendChannel((uint8_t)target);
             const std::string warning = channelWarning((uint8_t)target);
             toast(warning.empty() ? ("Renamed to # " + value).c_str() : warning.c_str(), warning.empty() ? 2000 : 5000);
         }
         break;
     case Setting::ChannelKeyText: {
+        if (mcBuild()) {
+            mcChannelKeyText(target, value); // MeshCore: hex as its apps show keys, or base64; 16 bytes
+            break;
+        }
         std::string base64 = value;
         std::replace(base64.begin(), base64.end(), '-', '+');
         std::replace(base64.begin(), base64.end(), '_', '/');
@@ -1618,15 +1657,20 @@ uint32_t KeyboardView_320x240::slotCount(void) const
 {
     if (lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
         return 0;
+    if (jinxmesh_slot_count && !mcBuild() && !rnsBuild())
+        return jinxmesh_slot_count(&lora); // the radio's own count: regions differ in the gaps they keep
     const float range = LoRaPresets::getFrequencyEnd(lora.region) - LoRaPresets::getFrequencyStart(lora.region);
     return (uint32_t)std::max(0.0f, floorf(range / bandwidthOf(lora)));
 }
 
 /**
- * Slot in use: the configured one, else the one the firmware derives from the primary channel name.
+ * Slot in use: the configured one, else the one the firmware derives from the primary channel name (or, in
+ * the regions that have one, the region's fixed default slot).
  */
 uint32_t KeyboardView_320x240::activeSlot(void) const
 {
+    if (jinxmesh_slot_resolve && !mcBuild() && !rnsBuild())
+        return lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET ? 0 : jinxmesh_slot_resolve(&lora, channels[0].settings.name);
     if (lora.channel_num)
         return lora.channel_num;
     const uint32_t count = slotCount();
@@ -1647,8 +1691,7 @@ float KeyboardView_320x240::slotFrequency(uint32_t slot) const
         return lora.override_frequency;
     if (slot == 0)
         return 0.0f;
-    const float bw = bandwidthOf(lora);
-    return LoRaPresets::getFrequencyStart(lora.region) + bw / 2 + (slot - 1) * bw + lora.frequency_offset;
+    return slotCenter(lora, slot, !mcBuild() && !rnsBuild()) + lora.frequency_offset;
 }
 
 void KeyboardView_320x240::toggleGps(void)
@@ -1777,6 +1820,10 @@ void KeyboardView_320x240::openChannelMenu(uint8_t index)
                                       "Tone: " + (prefs.toneChannel[index].empty() ? std::string("same as others") : prefs.toneChannel[index]),
                                       "Position: " + precisionName(channelInfo[index].precision)};
     std::vector<uint32_t> values = {1, 2, 3, 4, 9, 5, 8, 7};
+    if (mcBuild()) { // MeshCore: positions travel in adverts, not on channels, so the last row is not offered
+        items.pop_back();
+        values.pop_back();
+    }
     if (channels[index].role != meshtastic_Channel_Role_PRIMARY) {
         items.push_back("Delete");
         values.push_back(6);
@@ -1908,16 +1955,24 @@ bool KeyboardView_320x240::publicKey(uint8_t index) const
                 return publicKey(i);
         }
     }
-    if (ch.settings.psk.size <= 1)
+    return publicPsk(ch.settings.psk.bytes, ch.settings.psk.size);
+}
+
+bool kbview::publicPsk(const uint8_t *key, size_t size)
+{
+    if (size <= 1)
         return true;
-    return ch.settings.psk.size == sizeof(c_defaultKey) + 1 && memcmp(ch.settings.psk.bytes, c_defaultKey, sizeof(c_defaultKey)) == 0;
+    return size == sizeof(c_defaultKey) + 1 && memcmp(key, c_defaultKey, sizeof(c_defaultKey)) == 0;
 }
 
 /**
- * Channel the radio broadcasts the position on: the first one that shares it, -1 for none.
+ * Channel the radio broadcasts the position on: the first one that shares it, -1 for none. In TAK mode with a
+ * team channel chosen it is that channel, and none when that one shares no position (see applyTak()).
  */
 int KeyboardView_320x240::positionChannel(void) const
 {
+    if (prefs.takMode && prefs.takChannel < c_max_channels && jinxmesh_tak_channel && !mcBuild() && !rnsBuild())
+        return channelInfo[prefs.takChannel].enabled && channelInfo[prefs.takChannel].precision ? prefs.takChannel : -1;
     for (uint8_t i = 0; i < c_max_channels; i++) {
         if (channelInfo[i].enabled && channelInfo[i].precision)
             return i;
@@ -2000,7 +2055,7 @@ void KeyboardView_320x240::saveChannelKey(uint32_t target, const uint8_t *key, s
         ch.index = (int8_t)target;
         ch.has_settings = true;
         ch.role = target == 0 ? meshtastic_Channel_Role_PRIMARY : meshtastic_Channel_Role_SECONDARY;
-        strncpy(ch.settings.name, pendingName.c_str(), sizeof(ch.settings.name) - 1);
+        strncpy(ch.settings.name, (mcBuild() ? mcNameChannel(target, pendingName) : pendingName).c_str(), sizeof(ch.settings.name) - 1);
         pendingName.clear();
     }
     if (target >= c_max_channels || size > sizeof(channels[0].settings.psk.bytes))
@@ -2035,6 +2090,10 @@ void KeyboardView_320x240::shareChannel(uint8_t index)
 {
     if (index >= c_max_channels || channels[index].role == meshtastic_Channel_Role_DISABLED)
         return;
+    if (mcBuild()) {
+        mcShareChannel(index); // MeshCore's apps have a link of their own
+        return;
+    }
     const meshtastic_Channel &ch = channels[index];
     const bool primary = ch.role == meshtastic_Channel_Role_PRIMARY;
 

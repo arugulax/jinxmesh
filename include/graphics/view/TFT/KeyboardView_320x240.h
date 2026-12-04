@@ -334,6 +334,8 @@ class KeyboardView_320x240 : public MeshtasticView
         McSpread,
         McCoding,
         McPower,
+        McPathHash,
+        McScope,
         TimerMenu,
         TimerLength,
     };
@@ -749,6 +751,10 @@ class KeyboardView_320x240 : public MeshtasticView
     void mcTile(TileView &view) const;
     void mcDetail(uint32_t nodeNum, std::vector<std::string> &lines) const;
     bool mcNodeAction(uint32_t value, uint32_t nodeNum);
+    std::string mcChannelName(uint32_t index, const std::string &recorded) const; // the whole name: MeshCore's are longer
+    std::string mcNameChannel(uint32_t index, const std::string &whole);          // keeps the whole name, returns the record's
+    void mcChannelKeyText(uint32_t target, const std::string &text);              // a typed key: hex or base64, 16 bytes
+    void mcShareChannel(uint8_t index);                                           // the link MeshCore's apps add a channel from
     // Reticulum: KeyboardViewReticulum.cpp
     static bool rnsBuild(void); // this firmware talks Reticulum and LXMF, not the Meshtastic mesh
     bool rnsSetting(const SettingRow &row);

@@ -531,6 +531,8 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         msg.which_payload_variant = meshtastic_AdminMessage_remove_by_nodenum_tag;
         msg.remove_by_nodenum = target;
         controller->sendAdminMessage(msg, ownNode);
+        if (mcBuild())
+            mcNodeAction(8, target); // MeshCore's contact goes too, or the node is back at the next start
         removeNode(target);
         toast((name + " removed").c_str());
         return true;
@@ -746,7 +748,7 @@ void KeyboardView_320x240::openNodeDetail(uint32_t nodeNum)
     } else if (mcBuild()) {
         mcDetail(nodeNum, lines);
     } else {
-        snprintf(buf, sizeof(buf), "!%08x · %s · %s", (unsigned)nodeNum, shortName(nodeNum).c_str(), roleText(node->user.role));
+        snprintf(buf, sizeof(buf), "!%08x · %s · %s", (unsigned)nodeNum, shortName(nodeNum).c_str(), rnsBuild() ? "LXMF" : roleText(node->user.role));
         lines.push_back(buf);
     }
     if (nodeNum == ownNode) {
@@ -925,7 +927,7 @@ void KeyboardView_320x240::startPing(uint32_t nodeNum)
                                           pingTarget = pingRequest = 0;
                                           toast((chatName((uint32_t)(uintptr_t)req.cookie) + " did not answer").c_str(), 3000);
                                       });
-    controller->requestPosition(nodeNum, node->channel, pingRequest);
+    controller->requestPosition(nodeNum, node->channel, pingRequest, lora.hop_limit ? lora.hop_limit : 3);
     toast(("Pinging " + chatName(nodeNum)).c_str());
 }
 
@@ -1030,7 +1032,11 @@ void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const mesh
             return; // only relayed so far
         requests.removeRequest(id, ResponseHandler::PositionRequest);
         pingTarget = pingRequest = 0;
-        toast((chatName(target) + (failed ? " did not answer" : " is reachable")).c_str(), 3000);
+        // a node that shares no position says so itself: it has no answer, but it was reached
+        if (failed && from == target && routing.error_reason == meshtastic_Routing_Error_NO_RESPONSE)
+            toast((chatName(target) + " is reachable (it shares no position)").c_str(), 4000);
+        else
+            toast((chatName(target) + (failed ? " did not answer" : " is reachable")).c_str(), 3000);
     }
 }
 
@@ -1087,13 +1093,15 @@ void KeyboardView_320x240::openChatMenu(uint32_t key)
         add("Quick reply", 12);
         addPin();
         add(channelInfo[key].muted ? "Unmute" : "Mute", 1);
-        add(("Position: " + precisionName(channelInfo[key].precision)).c_str(), 6);
+        if (!mcBuild()) // MeshCore: positions travel in adverts, not on channels
+            add(("Position: " + precisionName(channelInfo[key].precision)).c_str(), 6);
         add("Show on the map", 8);
         if (channelInfo[key].enabled) {
             const Tile tile = (Tile)((uint8_t)Tile::Channel0 + key);
             add(std::find(homeTiles.begin(), homeTiles.end(), tile) == homeTiles.end() ? "Add to Home" : "Remove from Home", 13);
         }
-        add("Fetch missed messages", 14);
+        if (!mcBuild()) // MeshCore has no store and forward to ask
+            add("Fetch missed messages", 14);
         add("Channel settings", 4);
         add("Search messages", 7);
         if (any)
