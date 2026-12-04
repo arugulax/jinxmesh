@@ -999,7 +999,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         break;
     case Setting::About: {
         std::vector<std::string> lines;
-        lines.push_back(rnsBuild() ? "JinxMesh-Reticulum" : mcBuild() ? "JinxMesh-MeshCore" : "JinxMesh-Meshtastic");
+        lines.push_back(rnsBuild() ? "JinxMesh for Reticulum" : mcBuild() ? "JinxMesh for MeshCore" : "JinxMesh for Meshtastic");
         lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : mcBuild() ? "MeshCore, keyboard first" : "Meshtastic, keyboard first");
         lines.push_back(c_homePage);
         lines.push_back("Firmware " + (firmwareVersion.empty() ? std::string("unknown") : firmwareVersion));
