@@ -77,7 +77,7 @@ class PositionModule : public ProtobufModule<meshtastic_Position>, private concu
     virtual int32_t runOnce() override;
 
   private:
-    meshtastic_MeshPacket *allocPositionPacket(uint32_t atPrecision);
+    meshtastic_MeshPacket *allocPositionPacket(uint32_t atPrecision, bool jinxPli = false);
     // Streams our own position to the connected phone/UI at full precision without touching the
     // mesh. Keeps the local view alive now that mesh position sharing is opt-in. Returns true
     // only when a packet was handed to the phone queue.
@@ -95,7 +95,7 @@ class PositionModule : public ProtobufModule<meshtastic_Position>, private concu
     // gauges movement at our own configured (unclamped) precision rather than the on-wire
     // (public-clamped) precision - trackers report finer movement.
     bool positionUnchangedSinceLastSend(const meshtastic_PositionLite &selfPos, bool useConfiguredPrecision);
-    meshtastic_MeshPacket *allocAtakPli();
+    meshtastic_MeshPacket *allocAtakPli(uint32_t atPrecision = 32);
     void trySetRtc(meshtastic_Position p, bool isLocal, bool forceUpdate = false);
     uint32_t precision;
     void sendLostAndFoundText();

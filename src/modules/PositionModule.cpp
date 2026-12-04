@@ -19,7 +19,8 @@
 #include "meshUtils.h"
 #include "meshtastic/atak.pb.h"
 
-bool jinxTakMode(void); // JinxMesh: src/jinx/JinxTak.cpp
+bool jinxTakMode(void);                           // JinxMesh: src/jinx/JinxTak.cpp
+bool jinxPositionChannel(uint8_t &channelIndex); // JinxMesh: the team's channel while TAK mode is on
 #include "sleep.h"
 #include "target_specific.h"
 #include <Throttle.h>
@@ -185,7 +186,7 @@ bool PositionModule::hasGPS()
 }
 
 // Allocate a packet with our position data if we have one
-meshtastic_MeshPacket *PositionModule::allocPositionPacket(uint32_t atPrecision)
+meshtastic_MeshPacket *PositionModule::allocPositionPacket(uint32_t atPrecision, bool jinxPli)
 {
     if (atPrecision == 0) {
         LOG_DEBUG("Skip location send: precision 0");
@@ -283,9 +284,11 @@ meshtastic_MeshPacket *PositionModule::allocPositionPacket(uint32_t atPrecision)
 
 #ifndef MESHTASTIC_EXCLUDE_ATAK
     // TAK Tracker devices should send their position in a TAK packet over the ATAK port
-    // JinxMesh: or when the keyboard view has TAK mode on (src/jinx/JinxTak.cpp)
-    if (config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER || jinxTakMode())
-        return allocAtakPli();
+    // JinxMesh: or the broadcast of a device whose keyboard view has TAK mode on (src/jinx/JinxTak.cpp). Answers to
+    // position requests and the copy for the phone stay ordinary positions, which is what stock apps expect.
+    // Either way the coordinates are only as exact as the channel allows.
+    if (config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER || jinxPli)
+        return allocAtakPli(atPrecision);
 #endif
 
     return allocDataProtobuf(p);
@@ -328,7 +331,7 @@ void PositionModule::replyOnPositionChannel(const meshtastic_MeshPacket &req)
     service->sendToMesh(reply);
 }
 
-meshtastic_MeshPacket *PositionModule::allocAtakPli()
+meshtastic_MeshPacket *PositionModule::allocAtakPli(uint32_t atPrecision)
 {
     LOG_INFO("Send TAK V2 PLI packet");
     meshtastic_MeshPacket *mp = allocDataPacket();
@@ -351,8 +354,10 @@ meshtastic_MeshPacket *PositionModule::allocAtakPli()
     } else {
         takPacket.role = meshtastic_MemberRole_TeamMember;
     }
-    takPacket.latitude_i = localPosition.latitude_i;
-    takPacket.longitude_i = localPosition.longitude_i;
+    // JinxMesh: a TAK packet has no field for the precision, so the channel's precision is applied to the
+    // coordinates themselves, exactly as it is to an ordinary position.
+    takPacket.latitude_i = truncateCoordinate(localPosition.latitude_i, atPrecision);
+    takPacket.longitude_i = truncateCoordinate(localPosition.longitude_i, atPrecision);
     takPacket.altitude = localPosition.altitude_hae;
     takPacket.speed = localPosition.ground_speed;
     // ground_track is stored as degrees * 1e5, course field expects degrees * 100
@@ -413,7 +418,7 @@ bool PositionModule::sendOurPosition()
 
     // If we changed channels, ask everyone else for their latest info
     uint8_t positionChannel;
-    if (findPositionChannel(positionChannel)) {
+    if (jinxPositionChannel(positionChannel)) { // JinxMesh: findPositionChannel(), or the team's channel in TAK mode
         LOG_INFO("Send pos@%x:6 to mesh (wantReplies=%d)", localPosition.timestamp, requestReplies);
         if (!sendOurPosition(NODENUM_BROADCAST, requestReplies, positionChannel))
             return false;
@@ -458,7 +463,9 @@ bool PositionModule::sendOurPosition(NodeNum dest, bool wantReplies, uint8_t cha
     // Set the class precision value for this particular packet.
     precision = getPositionPrecisionForChannel(channel);
 
-    meshtastic_MeshPacket *p = allocPositionPacket(precision);
+    // JinxMesh: in TAK mode the broadcast is a TAK packet; a ping without hops (src/jinx/JinxPing.cpp) is not,
+    // because only an ordinary position request is answered.
+    meshtastic_MeshPacket *p = allocPositionPacket(precision, jinxTakMode() && isBroadcast(dest) && !direct);
     if (p == nullptr) {
         LOG_DEBUG("allocPositionPacket returned a nullptr");
         return false;
@@ -518,7 +525,7 @@ bool PositionModule::positionUnchangedSinceLastSend(const meshtastic_PositionLit
     // trackers use their own configured (unclamped) precision so finer moves still count.
     uint32_t precisionBits = 0;
     uint8_t ch;
-    if (findPositionChannel(ch)) {
+    if (jinxPositionChannel(ch)) { // JinxMesh: findPositionChannel(), or the team's channel in TAK mode
         precisionBits =
             useConfiguredPrecision ? getPositionPrecisionForChannel(channels.getByIndex(ch)) : getPositionPrecisionForChannel(ch);
     }
