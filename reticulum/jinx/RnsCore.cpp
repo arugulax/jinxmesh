@@ -383,6 +383,26 @@ class TcpInterface : public RNS::InterfaceImpl
         const int enabled = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
         setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled));
+        /* A server that goes away without closing (power cut, a network that dropped the connection, an address
+         * that changed) would otherwise leave this end waiting for hours. The probes are those of the reference
+         * TCP client: after 5 s of silence, every 2 s, and the connection counts as lost after 12 unanswered,
+         * about half a minute. recv() then fails, and the loop connects again. */
+#ifdef TCP_KEEPIDLE
+        const int probeAfter = 5;
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &probeAfter, sizeof(probeAfter));
+#endif
+#ifdef TCP_KEEPINTVL
+        const int probeEvery = 2;
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &probeEvery, sizeof(probeEvery));
+#endif
+#ifdef TCP_KEEPCNT
+        const int probes = 12;
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes));
+#endif
+#ifdef TCP_USER_TIMEOUT
+        const unsigned int unackedMs = 24000; // data sent and not acknowledged for this long: lost as well
+        setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &unackedMs, sizeof(unackedMs));
+#endif
         const int rc = ::connect(fd, result->ai_addr, result->ai_addrlen);
         freeaddrinfo(result);
         if (rc != 0 && errno != EINPROGRESS) {
