@@ -134,6 +134,7 @@ bool announceRequested = false;
 bool wasOnline = false;
 uint64_t lastAnnounceMs = 0;
 uint64_t reconnectAnnounceAtMs = 0;
+uint64_t reconnectFreeAtMs = 0;
 uint64_t lastProcessMs = 0;
 Status counters = {};
 
@@ -1175,7 +1176,7 @@ void announceNow()
     lastAnnounceMs = jinx_rns_uptime_ms();
     if (lastAnnounceMs == 0)
         lastAnnounceMs = 1;
-    reconnectAnnounceAtMs = 0;
+    reconnectAnnounceAtMs = 0; // whatever was waiting to be announced has been
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -2969,14 +2970,22 @@ void loop()
         const bool online = anyInterfaceOnline();
         const uint64_t nowMs = jinx_rns_uptime_ms();
         if (online && !wasOnline) {
-            /* The first time, and after a long enough while, at once; otherwise when the gap is over. */
-            if (lastAnnounceMs == 0 || nowMs - lastAnnounceMs >= kReconnectAnnounceGapMs)
+            /* An interface that comes back announces at once: the first time, when the last announce is a
+             * while ago, and once in any such while even when it is not (a server that was restarted has
+             * to learn the way here again). A connection that keeps dropping gets no more than that: its
+             * further announces wait until the while is over, and then one goes out. */
+            if (lastAnnounceMs == 0 || nowMs - lastAnnounceMs >= kReconnectAnnounceGapMs) {
                 announceRequested = true;
-            else
-                reconnectAnnounceAtMs = lastAnnounceMs + kReconnectAnnounceGapMs;
+            } else if (reconnectFreeAtMs == 0 || nowMs >= reconnectFreeAtMs) {
+                announceRequested = true;
+                reconnectFreeAtMs = nowMs + kReconnectAnnounceGapMs;
+            } else {
+                reconnectAnnounceAtMs = reconnectFreeAtMs;
+            }
         }
         if (reconnectAnnounceAtMs != 0 && nowMs >= reconnectAnnounceAtMs) {
             reconnectAnnounceAtMs = 0;
+            reconnectFreeAtMs = nowMs + kReconnectAnnounceGapMs;
             announceRequested = true;
         }
         wasOnline = online;
