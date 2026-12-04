@@ -1059,6 +1059,8 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
         if (waypoints.size() >= c_maxWaypoints)
             waypoints.erase(waypoints.begin());
         waypoints.push_back(Waypoint{id, ownNode, dropLatitude, dropLongitude, 0, dropName});
+        if (value < c_max_channels)
+            waypointShared[id] = (uint8_t)value; // where to take it back, should it be deleted
         savePrefs();
         placeWaypoints();
         if (value < c_max_channels) {
@@ -1084,9 +1086,20 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             const Waypoint &point = waypoints[value];
             char note[40];
             snprintf(note, sizeof(note), "%.5f, %.5f", point.latitude * 1e-7, point.longitude * 1e-7);
-            openPicker(Setting::WaypointMenu, point.name.c_str(),
-                       {"Show on the map", "Navigate: by road, driving", "Navigate: on foot, roads and trails", "Delete"}, {1, 3, 4, 2}, -1,
-                       note, value);
+            std::vector<std::string> items = {"Show on the map", "Navigate: by road, driving", "Navigate: on foot, roads and trails"};
+            std::vector<uint32_t> values = {1, 3, 4};
+            // one that this device shared is on other devices too: it can be taken back there as well
+            const auto shared = waypointShared.find(point.id);
+            if (point.from == ownNode && shared != waypointShared.end() && shared->second < c_max_channels &&
+                channelInfo[shared->second].enabled) {
+                items.push_back("Delete for everyone"); // on the channel it was shared on
+                values.push_back(5);
+                items.push_back("Delete on this device only");
+            } else {
+                items.push_back("Delete");
+            }
+            values.push_back(2);
+            openPicker(Setting::WaypointMenu, point.name.c_str(), std::move(items), std::move(values), -1, note, value);
         }
         return true;
     case Setting::WaypointMenu:
@@ -1105,11 +1118,34 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
         } else if (value == 3 || value == 4) {
             const Waypoint point = waypoints[target];
             navigateTo(point.latitude, point.longitude, point.name, value == 4 ? 1 : 0, 0);
-        } else if (value == 2) {
+        } else if (value == 2 || value == 5) {
+            bool sent = false;
+            const auto shared = waypointShared.find(waypoints[target].id);
+            if (value == 5 && shared != waypointShared.end() && shared->second < c_max_channels) {
+                // The apps take a waypoint back by sending it once more with an expiry long past ("Delete for
+                // everyone" of the Android app sends 1), and every app and this view drop it on that.
+                const Waypoint &point = waypoints[target];
+                meshtastic_Waypoint waypoint = meshtastic_Waypoint_init_default;
+                waypoint.id = point.id;
+                waypoint.has_latitude_i = true;
+                waypoint.latitude_i = point.latitude;
+                waypoint.has_longitude_i = true;
+                waypoint.longitude_i = point.longitude;
+                waypoint.expire = 1;
+                snprintf(waypoint.name, sizeof(waypoint.name), "%s", point.name.c_str());
+                const uint32_t requestId = requests.addRequest(shared->second, ResponseHandler::noRequest);
+                sent = controller->sendWaypoint(UINT32_MAX, shared->second, lora.hop_limit ? lora.hop_limit : 3, requestId, waypoint);
+                if (!sent) {
+                    toast("It could not be sent: the waypoint is kept");
+                    return true;
+                }
+            }
+            const std::string where = sent ? chatName(shared->second) : "";
+            waypointShared.erase(waypoints[target].id);
             waypoints.erase(waypoints.begin() + target);
             savePrefs();
             placeWaypoints();
-            toast("Waypoint deleted");
+            toast(sent ? ("Waypoint deleted, also for everyone on # " + where).c_str() : "Waypoint deleted", sent ? 4000 : 2000);
         }
         return true;
     default:
@@ -1129,6 +1165,9 @@ bool KeyboardView_320x240::mapEdit(Setting what, const std::string &text, uint32
     std::vector<uint32_t> values{c_keepLocal};
     for (uint32_t i = 0; i < c_max_channels; i++) {
         if (channels[i].role == meshtastic_Channel_Role_DISABLED)
+            continue;
+        // MeshCore: Public and hashtag channels are other people's air and carry text only
+        if (mcBuild() && channels[i].settings.psk.size != 16 && channels[i].settings.psk.size != 32)
             continue;
         items.push_back("Share on " + chatName(i));
         values.push_back(i);

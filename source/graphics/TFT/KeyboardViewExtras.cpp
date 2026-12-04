@@ -234,6 +234,7 @@ void KeyboardView_320x240::loadPrefs(void)
     file.close();
 
     waypoints.clear();
+    waypointShared.clear();
     pins.clear();
     wifiKnown.clear();
     nodeColors.clear();
@@ -420,6 +421,13 @@ void KeyboardView_320x240::loadPrefs(void)
                 waypoints.push_back(point);
             }
         }
+        else if (key == "wpch") {
+            // the channel a waypoint of this device was shared on; a line of its own, so that the waypoints
+            // themselves read the same for a build that knows nothing of it
+            unsigned id = 0, channel = 0xFF;
+            if (sscanf(value.c_str(), "%u,%u", &id, &channel) == 2 && channel < c_max_channels)
+                waypointShared[id] = (uint8_t)channel;
+        }
     }
     resolveMapView();
     c_backdropDark = prefs.backdropDark;
@@ -526,6 +534,14 @@ void KeyboardView_320x240::savePrefs(void)
         snprintf(buf, sizeof(buf), "wp=%u,%u,%d,%d,%u,", (unsigned)point.id, (unsigned)point.from, (int)point.latitude,
                  (int)point.longitude, (unsigned)point.expire);
         out += buf + oneLine(point.name) + "\n";
+    }
+    for (const Waypoint &point : waypoints) {
+        // only of waypoints that are still there: one that made room for a newer one takes its line along
+        const auto shared = waypointShared.find(point.id);
+        if (shared != waypointShared.end()) {
+            snprintf(buf, sizeof(buf), "wpch=%u,%u\n", (unsigned)point.id, (unsigned)shared->second);
+            out += buf;
+        }
     }
     // Written beside the old file and put in its place only when all of it is there: a full file system or a
     // write that fails must not cost the settings that were stored.
@@ -1332,8 +1348,7 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
             return true;
         uint32_t to = UINT32_MAX;
         uint8_t ch = 0;
-        const uint8_t maxHops = lora.hop_limit ? lora.hop_limit : 3;
-        uint8_t hopLimit = maxHops;
+        const uint8_t hopLimit = lora.hop_limit ? lora.hop_limit : 3; // as for a text: see sendText()
         bool usePkc = false;
         if (convKey < c_max_channels) {
             ch = (uint8_t)convKey;
@@ -1342,8 +1357,6 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
             to = convKey;
             ch = node ? node->channel : 0;
             usePkc = node && node->hasKey;
-            if (node && node->hopsAway >= 0)
-                hopLimit = node->hopsAway < maxHops ? node->hopsAway + 1 : node->hopsAway;
         }
         const uint32_t requestId = requests.addRequest(convKey < c_max_channels ? ch : to, ResponseHandler::TextMessageRequest,
                                                        (void *)(uintptr_t)convKey);
