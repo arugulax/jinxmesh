@@ -180,9 +180,9 @@ const DOWNGRADE = "An update to an older build keeps stored data that the older 
 
 // The build label the line's builds.json gives for an installed image (by its ELF hash); null when that list does not
 // know the image, undefined when the line keeps no such list.
-async function knownBuild(elf) {
+async function knownBuild(elf, of = line) {
   try {
-    const response = await fetch(line.dir + "builds.json", { cache: "no-cache" });
+    const response = await fetch(of.dir + "builds.json", { cache: "no-cache" });
     if (!response.ok) return undefined;
     const hit = ((await response.json()).builds || []).find((b) => b.elf === elf);
     return hit ? hit.build : null;
@@ -233,6 +233,14 @@ async function flash(full) {
     const before = await installed(loader);
     const was = before ? await knownBuild(before.elf) : undefined;
     if (before) log(`The M9 was running ${was ? "build " + was : before.version || "an unnamed build"}.`, "dim");
+    // an update only keeps what the same JinxMesh left: a build that another line's list knows needs the first install
+    if (!full && before && !was) {
+      for (const other of config.lines) {
+        if (other === line) continue;
+        const theirs = await knownBuild(before.elf, other);
+        if (theirs) throw new Error(`the M9 runs ${other.title || other.id} (build ${theirs}), and an update to ${line.title || line.id} would not keep anything useful. Use the first install. Nothing was written.`);
+      }
+    }
     if (!full && before && firmware.project && before.project && before.project !== firmware.project)
       throw new Error(`the M9 runs other firmware (${before.project}), so an update would not keep anything useful. Use the first install. Nothing was written.`);
     // an image is a 24-byte header, an 8-byte segment header, then the app description; a factory image holds the app at 0x10000
@@ -1754,7 +1762,7 @@ async function start() {
       label.append(radio, title);
       if (l.experimental) {
         const tag = document.createElement("span");
-        tag.className = "tag", tag.textContent = "experimental";
+        tag.className = "tag", tag.textContent = "experimental / functional";
         label.append(tag);
       }
       if (l.summary) {
