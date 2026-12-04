@@ -40,6 +40,11 @@ struct Config {
     uint32_t advertSeconds;
     /// Put the own position into the adverts.
     bool sharePosition;
+    /// Bytes per hop in the path of what is flooded: 1, 2 or 3, as the mesh around has agreed on.
+    uint8_t pathHashSize;
+    /// The region everything flooded is marked for, without the "#"; empty: not marked. Repeaters that are
+    /// set to pass only their region's traffic drop what is not marked.
+    char scope[NAME_LIMIT + 1];
 };
 
 /// A contact as it is kept across restarts.
@@ -68,8 +73,9 @@ struct Events {
     void (*contact)(const Contact &contact, bool isNew, uint8_t hops);
     /// A contact gave way to a newer one: the list was full.
     void (*forgotten)(const uint8_t key[KEY_LEN]);
-    /// A message to this device. The text is terminated.
-    void (*message)(const uint8_t from[KEY_LEN], const char *text, uint32_t senderTime, uint8_t hops);
+    /// A message to this device. The text is terminated. author: null, or for what a room server passes on
+    /// the first four bytes of the key of who wrote it.
+    void (*message)(const uint8_t from[KEY_LEN], const char *text, uint32_t senderTime, uint8_t hops, const uint8_t *author);
     /// A channel message: "name: text", as MeshCore sends them. Who sent it is not proven.
     void (*channelMessage)(uint8_t channel, const char *text, uint32_t senderTime, uint8_t hops);
     /// A datagram of this firmware's kind on a channel, and one sent to this device alone.
@@ -111,6 +117,8 @@ bool addContact(const Contact &contact);
 size_t contacts(Contact *out, size_t capacity);
 bool contact(const uint8_t key[KEY_LEN], Contact &out);
 bool removeContact(const uint8_t key[KEY_LEN]);
+/// A contact that is kept is not the one to give way when the list is full and a new one is heard.
+bool keepContact(const uint8_t key[KEY_LEN], bool keep);
 /// Forgets the path: the next message is flooded and a new path learned.
 bool resetPath(const uint8_t key[KEY_LEN]);
 /// True when the contacts changed since the last call: time to store them.
@@ -121,8 +129,9 @@ void setChannel(uint8_t index, const Channel &channel);
 
 /// Queues a text for a contact; it is tried up to three times. False: the queue is full or nothing is running.
 bool sendText(const uint8_t to[KEY_LEN], const char *text, uint32_t id);
-/// A datagram to one contact, encrypted to it like a message and acknowledged like one.
-bool sendData(const uint8_t to[KEY_LEN], const uint8_t *data, size_t length, uint32_t id);
+/// A datagram to one contact, encrypted to it like a message and acknowledged like one. once: tried a single
+/// time, for a contact that is not known to understand it.
+bool sendData(const uint8_t to[KEY_LEN], const uint8_t *data, size_t length, uint32_t id, bool once);
 /// "name: text" to everyone who has the channel. Not acknowledged.
 bool sendChannelText(uint8_t channel, const char *text);
 bool sendChannelData(uint8_t channel, const uint8_t *data, size_t length);
@@ -131,6 +140,8 @@ bool sendChannelData(uint8_t channel, const uint8_t *data, size_t length);
 void advert(bool flood);
 void setName(const char *name);
 void setSharePosition(bool share);
+void setPathHashSize(uint8_t bytes);
+void setScope(const char *name);
 /// While held the radio neither listens nor sends: no region was chosen yet. May be called before start().
 void holdRadio(bool hold);
 /// New radio settings, in use within seconds.

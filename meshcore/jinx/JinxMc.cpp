@@ -21,6 +21,7 @@
 #include "mesh/NodeDB.h"
 #include "mesh/Router.h"
 #include "mesh/mesh-pb-constants.h"
+#include "sleep.h"
 
 #include <SHA256.h>
 #include <string>
@@ -33,7 +34,8 @@ constexpr const char *kConfigFile = "/prefs/mc.cfg";
 constexpr const char *kIdentityFile = "/prefs/mc-identity";
 constexpr const char *kContactsFile = "/prefs/mc-contacts";
 constexpr const char *kClockFile = "/prefs/mc-clock";
-constexpr uint32_t kContactsMagic = 0x31434d4a; // "JMC1"
+constexpr uint32_t kContactsMagicOld = 0x31434d4a; // "JMC1": the node number and the contact
+constexpr uint32_t kContactsMagic = 0x32434d4a;    // "JMC2": the node number, the marks and the contact
 constexpr size_t kContactsMax = 200;
 /* A known contact is told to the view again this often at most: adverts repeat. */
 constexpr uint32_t kRetellSeconds = 10 * 60;
@@ -42,6 +44,23 @@ constexpr uint32_t kContactsSaveMs = 60 * 1000;
 constexpr uint32_t kNewContactSaveMs = 5 * 1000;
 constexpr uint32_t kClockSaveMs = 30 * 60 * 1000;
 constexpr uint32_t kChannelCheckMs = 3 * 1000;
+/* Written into settings that this version stored: older ones had a flooded advert every 12 hours as the
+ * default, which nobody had chosen. */
+constexpr int kSettingsVersion = 2;
+constexpr uint32_t kOldDefaultAdvertSeconds = 12 * 3600;
+
+/* What is remembered about a contact besides what MeshCore keeps. */
+constexpr uint8_t kMarkJinx = 0x01;   // it runs this firmware: it sent a datagram of its kind, or answered one
+constexpr uint8_t kMarkTalked = 0x02; // there is a conversation with it: it is kept when the list is full
+
+/* Those known by a name alone (channel senders, and members of a private channel whose advert was not heard)
+ * are many on a busy channel and anyone can make more: so many are remembered, the longest silent gives way,
+ * and so many new ones a minute get a node of their own. */
+constexpr size_t kNameOnlyMax = 40;
+constexpr uint32_t kNewNamesBurst = 20;
+constexpr uint32_t kNewNameEveryMs = 10 * 1000;
+constexpr const char *kOthersName = "Others on the channel";
+constexpr const char *kMemberPrefix = "Member ";
 
 /* The key of MeshCore's public channel, which every MeshCore device has. */
 constexpr uint8_t kPublicKey[16] = {0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a, 0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72};
@@ -56,6 +75,8 @@ struct Peer {
     uint32_t num;
     char name[jinxmc::NAME_LIMIT + 1];
     uint8_t type;
+    uint8_t marks;                   // kMark...
+    uint32_t used;                   // uptime seconds when it last sent something; not stored
     uint32_t told;                   // uptime seconds when the view last got it; not stored
     int32_t latitudeE6, longitudeE6; // the position the view last got; not stored
 };
@@ -65,6 +86,7 @@ struct InFlight {
     uint32_t id;
     uint32_t to;
     uint8_t parts;   // not confirmed yet
+    bool datagram;   // of this firmware's kind: an answer says that the other side runs it
     bool sentTold;   // the view knows that it went out
     bool failedTold; // the view knows that a part found no answer
 };
@@ -95,7 +117,12 @@ uint32_t channelCheckedMs = 0;
 uint32_t channelDigest = 0;
 bool channelPrivate[jinxmc::CHANNELS] = {};
 bool channelUsed[jinxmc::CHANNELS] = {};
+/* The whole name of a channel whose name is longer than the firmware's channel record holds (11 bytes). */
+std::string channelNames[jinxmc::CHANNELS];
 bool started = false;
+uint32_t newNameTokens = kNewNamesBurst;
+uint32_t newNameRefillMs = 0;
+uint32_t advertsSeen = 0;
 
 // ---------------------------------------------------------------------------------------------------------
 // Small files
@@ -154,8 +181,29 @@ void defaults()
     mcConfig.radio.spreadingFactor = 7;
     mcConfig.radio.codingRate = 5;
     mcConfig.radio.powerDbm = 22;
-    mcConfig.advertSeconds = 12 * 3600;
+    /* As MeshCore's companions: an advert through the mesh when the user asks for one. */
+    mcConfig.advertSeconds = 0;
     mcConfig.sharePosition = false;
+    mcConfig.pathHashSize = 1;
+    mcConfig.scope[0] = '\0';
+    for (std::string &name : channelNames)
+        name.clear();
+}
+
+/* A region's name as MeshCore's repeaters take it: letters, digits, "-" and what lies above "A"; the "#" in
+ * front is not part of it. */
+bool scopeName(const std::string &value, std::string &out)
+{
+    out = value;
+    while (!out.empty() && (out[0] == '#' || out[0] == ' '))
+        out.erase(0, 1);
+    if (out.size() > 30)
+        return false;
+    for (unsigned char c : out) {
+        if (!(c == '-' || (c >= '0' && c <= '9') || c >= 'A'))
+            return false;
+    }
+    return true;
 }
 
 bool applySetting(const std::string &key, const std::string &value)
@@ -191,6 +239,22 @@ bool applySetting(const std::string &key, const std::string &value)
         mcConfig.advertSeconds = (uint32_t)number;
     } else if (key == "share_position") {
         mcConfig.sharePosition = number != 0;
+    } else if (key == "path_hash_size") {
+        if (number < 1 || number > 3)
+            return false;
+        mcConfig.pathHashSize = (uint8_t)number;
+    } else if (key == "scope") {
+        std::string name;
+        if (!scopeName(value, name))
+            return false;
+        strncpy(mcConfig.scope, name.c_str(), jinxmc::NAME_LIMIT);
+        mcConfig.scope[jinxmc::NAME_LIMIT] = '\0';
+    } else if (key.compare(0, 13, "channel_name_") == 0 && key.size() == 14 && key[13] >= '0' && key[13] < '0' + (int)jinxmc::CHANNELS) {
+        if (value.size() > jinxmc::NAME_LIMIT)
+            return false;
+        channelNames[key[13] - '0'] = value;
+    } else if (key == "settings_version") {
+        // read by loadSettings()
     } else if (key == "region_chosen") {
         regionChosen = number != 0;
     } else {
@@ -203,8 +267,8 @@ void loadSettings()
 {
     defaults();
     regionChosen = false;
-    bool sawFrequency = false, sawChoice = false;
-    static uint8_t text[768];
+    bool sawFrequency = false, sawChoice = false, sawVersion = false;
+    static uint8_t text[1536];
     const size_t length = readFile(kConfigFile, text, sizeof(text) - 1);
     text[length] = '\0';
     char *line = (char *)text;
@@ -222,12 +286,16 @@ void loadSettings()
                 LOG_WARN("MeshCore: setting not taken: %s", line);
             sawFrequency = sawFrequency || key == "frequency_hz";
             sawChoice = sawChoice || key == "region_chosen";
+            sawVersion = sawVersion || key == "settings_version";
         }
         line = end ? end + 1 : nullptr;
     }
     // settings stored before the choice was asked for were a choice
     if (sawFrequency && !sawChoice)
         regionChosen = true;
+    // the old default was stored like a choice; it is not kept as one
+    if (!sawVersion && mcConfig.advertSeconds == kOldDefaultAdvertSeconds)
+        mcConfig.advertSeconds = 0;
 }
 
 bool saveSettings()
@@ -235,12 +303,20 @@ bool saveSettings()
     char text[512];
     const int length =
         snprintf(text, sizeof(text),
-                 "name=%s\nfrequency_hz=%u\nbandwidth_hz=%u\nspreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nadvert_s=%u\n"
-                 "share_position=%d\nregion_chosen=%d\n",
-                 ownName ? "" : mcConfig.name, (unsigned)mcConfig.radio.frequencyHz, (unsigned)mcConfig.radio.bandwidthHz,
-                 (unsigned)mcConfig.radio.spreadingFactor, (unsigned)mcConfig.radio.codingRate, (int)mcConfig.radio.powerDbm,
-                 (unsigned)mcConfig.advertSeconds, mcConfig.sharePosition ? 1 : 0, regionChosen ? 1 : 0);
-    return length > 0 && (size_t)length < sizeof(text) && writeFile(kConfigFile, (const uint8_t *)text, (size_t)length);
+                 "settings_version=%d\nname=%s\nfrequency_hz=%u\nbandwidth_hz=%u\nspreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\n"
+                 "advert_s=%u\nshare_position=%d\nregion_chosen=%d\npath_hash_size=%u\nscope=%s\n",
+                 kSettingsVersion, ownName ? "" : mcConfig.name, (unsigned)mcConfig.radio.frequencyHz,
+                 (unsigned)mcConfig.radio.bandwidthHz, (unsigned)mcConfig.radio.spreadingFactor, (unsigned)mcConfig.radio.codingRate,
+                 (int)mcConfig.radio.powerDbm, (unsigned)mcConfig.advertSeconds, mcConfig.sharePosition ? 1 : 0, regionChosen ? 1 : 0,
+                 (unsigned)mcConfig.pathHashSize, mcConfig.scope);
+    if (length <= 0 || (size_t)length >= sizeof(text))
+        return false;
+    std::string all(text, (size_t)length);
+    for (size_t i = 0; i < jinxmc::CHANNELS; i++) {
+        if (!channelNames[i].empty())
+            all += "channel_name_" + std::to_string(i) + "=" + channelNames[i] + "\n";
+    }
+    return writeFile(kConfigFile, (const uint8_t *)all.data(), all.size());
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -356,8 +432,42 @@ uint32_t numberForName(const char *name)
     return hash;
 }
 
+/* Makes room among those known by name only: the one that was silent longest goes, from the node list too. */
+void thinNameOnly()
+{
+    size_t count = 0, oldest = peers.size();
+    for (size_t i = 0; i < peers.size(); i++) {
+        if (hasKey(peers[i]))
+            continue;
+        count++;
+        if (oldest == peers.size() || peers[i].used < peers[oldest].used)
+            oldest = i;
+    }
+    if (count < kNameOnlyMax || oldest == peers.size())
+        return;
+    nodeDB->removeNodeByNum(peers[oldest].num);
+    peers.erase(peers.begin() + oldest);
+}
+
+/* True when one more name may get a node of its own now. */
+bool newNameAllowed()
+{
+    const uint32_t now = millis();
+    const uint32_t earned = (now - newNameRefillMs) / kNewNameEveryMs;
+    if (earned) {
+        newNameTokens = std::min(kNewNamesBurst, newNameTokens + earned);
+        newNameRefillMs += earned * kNewNameEveryMs;
+    }
+    if (!newNameTokens)
+        return false;
+    newNameTokens--;
+    return true;
+}
+
 Peer *addPeer(const uint8_t *key, const char *name, uint8_t type)
 {
+    if (!key)
+        thinNameOnly();
     Peer peer = {};
     if (key) {
         memcpy(peer.key, key, sizeof(peer.key));
@@ -367,8 +477,26 @@ Peer *addPeer(const uint8_t *key, const char *name, uint8_t type)
     }
     strncpy(peer.name, name ? name : "", jinxmc::NAME_LIMIT);
     peer.type = type;
+    peer.used = millis() / 1000 + 1;
     peers.push_back(peer);
     return &peers.back();
+}
+
+/* Whoever is known by that name on a channel; a new name gets a node of its own unless too many came up
+ * lately, and then null: the caller shows the message under the one node that stands for all others. */
+Peer *nameOnlyPeer(const char *name, uint32_t wantedNum = 0)
+{
+    for (Peer &peer : peers) {
+        if (!hasKey(peer) && strcmp(peer.name, name) == 0)
+            return &peer;
+    }
+    if (strcmp(name, kOthersName) != 0 && !newNameAllowed())
+        return nullptr;
+    Peer *peer = addPeer(nullptr, name, jinxmc::CHAT);
+    /* The number the contact would have, when it is known and free: it stays the same once the advert is heard. */
+    if (wantedNum && numberFree(wantedNum))
+        peer->num = wantedNum;
+    return peer;
 }
 
 void loadContacts()
@@ -380,12 +508,15 @@ void loadContacts()
     if (!file)
         return;
     uint32_t header[3] = {};
-    if (file.read((uint8_t *)header, sizeof(header)) == sizeof(header) && header[0] == kContactsMagic && header[1] <= kContactsMax &&
-        header[2] == sizeof(jinxmc::Contact)) {
+    if (file.read((uint8_t *)header, sizeof(header)) == sizeof(header) && (header[0] == kContactsMagic || header[0] == kContactsMagicOld) &&
+        header[1] <= kContactsMax && header[2] == sizeof(jinxmc::Contact)) {
+        const bool withMarks = header[0] == kContactsMagic;
         for (uint32_t i = 0; i < header[1]; i++) {
             uint32_t num = 0;
+            uint8_t marks = 0;
             jinxmc::Contact contact = {};
-            if (file.read((uint8_t *)&num, 4) != 4 || file.read((uint8_t *)&contact, sizeof(contact)) != sizeof(contact))
+            if (file.read((uint8_t *)&num, 4) != 4 || (withMarks && file.read(&marks, 1) != 1) ||
+                file.read((uint8_t *)&contact, sizeof(contact)) != sizeof(contact))
                 break;
             contact.name[jinxmc::NAME_LIMIT] = '\0';
             if (!jinxmc::addContact(contact))
@@ -395,6 +526,7 @@ void loadContacts()
             peer.num = num;
             strncpy(peer.name, contact.name, jinxmc::NAME_LIMIT);
             peer.type = contact.type;
+            peer.marks = marks;
             peers.push_back(peer);
         }
     }
@@ -407,7 +539,7 @@ void saveContacts()
     std::vector<jinxmc::Contact> all(kContactsMax);
     const size_t count = std::min(jinxmc::contacts(all.data(), kContactsMax), kContactsMax);
     std::vector<uint8_t> data;
-    data.reserve(12 + count * (4 + sizeof(jinxmc::Contact)));
+    data.reserve(12 + count * (5 + sizeof(jinxmc::Contact)));
     auto put = [&data](const void *bytes, size_t length) {
         data.insert(data.end(), (const uint8_t *)bytes, (const uint8_t *)bytes + length);
     };
@@ -419,6 +551,7 @@ void saveContacts()
         if (!peer)
             continue;
         put(&peer->num, 4);
+        put(&peer->marks, 1);
         put(&all[i], sizeof(jinxmc::Contact));
         stored++;
     }
@@ -522,9 +655,42 @@ void tellPosition(Peer &peer, int32_t latitudeE6, int32_t longitudeE6)
     service->sendToPhone(p); // takes it
 }
 
+/* The contacts that do not give way when the list is full and someone new is heard: the view's favorites and
+ * everyone there is a conversation with. MeshCore keeps what has its "favourite" mark. */
+void syncKept()
+{
+    for (const Peer &peer : peers) {
+        if (!hasKey(peer))
+            continue;
+        const meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(peer.num);
+        jinxmc::keepContact(peer.key, (peer.marks & kMarkTalked) || (node && nodeInfoLiteIsFavorite(node)));
+    }
+}
+
+void mark(Peer &peer, uint8_t what)
+{
+    if ((peer.marks & what) == what)
+        return;
+    peer.marks |= what;
+    contactsDirty = true;
+    if (what & kMarkTalked)
+        jinxmc::keepContact(peer.key, true);
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Channels: the firmware's eight slots, each with MeshCore's key made from the slot's
 // ---------------------------------------------------------------------------------------------------------
+
+/* The name of a channel: the whole one when the firmware's record holds only its start (the view cuts a long
+ * name at a character, at 11 bytes or a few less, and gives the whole of it to channel_name_<slot>). */
+std::string channelName(uint8_t index, const char *recorded)
+{
+    const std::string start = recorded;
+    const std::string &whole = channelNames[index];
+    if (start.size() >= 8 && whole.size() > start.size() && whole.compare(0, start.size(), start) == 0)
+        return whole;
+    return start;
+}
 
 /*
  * A slot with a key of its own (16 or 32 bytes) is a MeshCore channel with that key: private. The first slot
@@ -541,13 +707,15 @@ void channelOf(uint8_t index, jinxmc::Channel &out, bool &isPrivate)
     out.used = true;
     const meshtastic_ChannelSettings &settings = channel.settings;
     if (settings.psk.size == 16 || settings.psk.size == 32) {
+        /* MeshCore's own programs share keys of 16 bytes and take no others: one of 32 works between devices
+         * with this firmware only. */
         memcpy(out.secret, settings.psk.bytes, settings.psk.size);
         out.secretLen = (uint8_t)settings.psk.size;
         isPrivate = true;
         return;
     }
     out.secretLen = 16;
-    std::string name = settings.name;
+    std::string name = channelName(index, settings.name);
     if (channel.role == meshtastic_Channel_Role_PRIMARY && (name.empty() || name[0] != '#')) {
         memcpy(out.secret, kPublicKey, 16);
         return;
@@ -615,7 +783,20 @@ void onContact(const jinxmc::Contact &contact, bool isNew, uint8_t hops)
     if (!peer) {
         /* Someone who was known by name only is the same node from now on. */
         Peer *named = contact.type == jinxmc::CHAT ? peerByName(contact.name) : nullptr;
+        if (!named || hasKey(*named)) {
+            /* Or known as a member of a private channel, by the start of this key. */
+            char member[jinxmc::NAME_LIMIT + 1];
+            char hex[9];
+            hexOf(contact.key, 4, hex);
+            snprintf(member, sizeof(member), "%s%s", kMemberPrefix, hex);
+            for (Peer &one : peers) {
+                if (!hasKey(one) && strcmp(one.name, member) == 0)
+                    named = &one;
+            }
+        }
         if (named && !hasKey(*named)) {
+            strncpy(named->name, contact.name, jinxmc::NAME_LIMIT);
+            named->name[jinxmc::NAME_LIMIT] = '\0';
             memcpy(named->key, contact.key, sizeof(named->key));
             named->type = contact.type;
             peer = named;
@@ -704,7 +885,7 @@ bool shownBefore(uint32_t from, uint32_t senderTime, const char *text)
     return false;
 }
 
-void onMessage(const uint8_t from[jinxmc::KEY_LEN], const char *text, uint32_t senderTime, uint8_t hops)
+void onMessage(const uint8_t from[jinxmc::KEY_LEN], const char *text, uint32_t senderTime, uint8_t hops, const uint8_t *author)
 {
     if (!anyByte(from, jinxmc::KEY_LEN))
         return;
@@ -721,7 +902,22 @@ void onMessage(const uint8_t from[jinxmc::KEY_LEN], const char *text, uint32_t s
     }
     if (peer->told == 0 || !nodeDB->getMeshNode(peer->num))
         tellPeer(*peer, hops);
-    deliver(peer->num, nodeDB->getNodeNum(), 0, meshtastic_PortNum_TEXT_MESSAGE_APP, (const uint8_t *)text, strlen(text), hops, true, 0);
+    mark(*peer, kMarkTalked);
+    std::string shownText = text;
+    if (author) {
+        /* A room server passed it on: who wrote it goes in front, by name when the key's start is a contact's. */
+        char hex[9];
+        hexOf(author, 4, hex);
+        std::string who = std::string("<") + hex + ">";
+        for (const Peer &one : peers) {
+            if (hasKey(one) && memcmp(one.key, author, 4) == 0 && one.name[0])
+                who = one.name;
+        }
+        shownText = who + ": " + shownText;
+    }
+    const uint32_t num = peer->num; // the list of peers may have moved
+    deliver(num, nodeDB->getNodeNum(), 0, meshtastic_PortNum_TEXT_MESSAGE_APP, (const uint8_t *)shownText.data(), shownText.size(), hops,
+            true, 0);
 }
 
 /* "name: text": the name is all there is to say who wrote it. */
@@ -735,27 +931,56 @@ void onChannelMessage(uint8_t channel, const char *text, uint32_t, uint8_t hops)
     /* Someone else may use the name this device has: its own messages do not come back here, MeshCore
      * drops what it sent itself. */
     Peer *peer = peerByName(name.c_str());
+    std::string shownText = body;
     if (!peer)
-        peer = addPeer(nullptr, name.c_str(), jinxmc::CHAT);
+        peer = nameOnlyPeer(name.c_str());
+    if (!peer) {
+        /* Too many new names at once: nothing is lost, but the name is in the text and not a node. */
+        peer = nameOnlyPeer(kOthersName);
+        shownText = name + ": " + shownText;
+    }
+    if (!peer)
+        return;
+    peer->used = millis() / 1000 + 1;
     if (peer->told == 0 || !nodeDB->getMeshNode(peer->num))
         tellPeer(*peer, hops);
-    deliver(peer->num, NODENUM_BROADCAST, channel, meshtastic_PortNum_TEXT_MESSAGE_APP, (const uint8_t *)body, strlen(body), hops, false, 0);
+    deliver(peer->num, NODENUM_BROADCAST, channel, meshtastic_PortNum_TEXT_MESSAGE_APP, (const uint8_t *)shownText.data(), shownText.size(),
+            hops, false, 0);
 }
 
 void onChannelData(uint8_t channel, const uint8_t *data, size_t length, uint8_t hops)
 {
     if (length <= kChannelHeader || !channelPrivate[channel])
         return;
-    /* Who: the contact whose key starts with these four bytes; failing that the number they make. */
-    uint32_t from = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3];
-    for (const Peer &peer : peers) {
+    jinxmc::Status status = {};
+    jinxmc::status(status);
+    if (memcmp(status.key, data, 4) == 0)
+        return; // claims to be this device
+    /* Who: the contact whose key starts with these four bytes. Anyone with the channel's key can claim any
+     * four bytes, so someone who is not a contact is a "Member" known by them alone, kept like those known by
+     * name only, until an advert with a key that starts so is heard. */
+    Peer *sender = nullptr;
+    for (Peer &peer : peers) {
         if (hasKey(peer) && memcmp(peer.key, data, 4) == 0) {
-            from = peer.num;
+            sender = &peer;
             break;
         }
     }
-    if (from == nodeDB->getNodeNum() || from < 4)
-        return;
+    if (sender) {
+        mark(*sender, kMarkJinx);
+    } else {
+        char member[jinxmc::NAME_LIMIT + 1];
+        char hex[9];
+        hexOf(data, 4, hex);
+        snprintf(member, sizeof(member), "%s%s", kMemberPrefix, hex);
+        sender = nameOnlyPeer(member, ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3]);
+        if (!sender)
+            return; // too many new ones at once
+        sender->used = millis() / 1000 + 1;
+        if (sender->told == 0 || !nodeDB->getMeshNode(sender->num))
+            tellPeer(*sender, hops);
+    }
+    const uint32_t from = sender->num;
     uint32_t id;
     memcpy(&id, data + 6, 4);
     deliver(from, NODENUM_BROADCAST, channel, (meshtastic_PortNum)(data[4] | (data[5] << 8)), data + kChannelHeader,
@@ -767,6 +992,7 @@ void onData(const uint8_t from[jinxmc::KEY_LEN], const uint8_t *data, size_t len
     Peer *peer = peerByKey(from);
     if (!peer || length <= kDirectHeader)
         return;
+    mark(*peer, kMarkJinx);
     deliver(peer->num, nodeDB->getNodeNum(), 0, (meshtastic_PortNum)(data[0] | (data[1] << 8)), data + kDirectHeader,
             length - kDirectHeader, hops, true, 0);
 }
@@ -815,6 +1041,10 @@ void onDelivery(uint32_t id, jinxmc::Delivery state, const char *reason)
         if (flight->parts)
             flight->parts--;
         if (flight->parts == 0) {
+            if (flight->datagram) {
+                if (Peer *peer = peerByNum(flight->to))
+                    mark(*peer, kMarkJinx);
+            }
             LOG_INFO("MeshCore: message 0x%08x delivered%s", (unsigned)id, flight->failedTold ? ", late" : "");
             routingToView(flight->to, id, meshtastic_Routing_Error_NONE);
         }
@@ -832,11 +1062,15 @@ void onDelivery(uint32_t id, jinxmc::Delivery state, const char *reason)
 // The thread
 // ---------------------------------------------------------------------------------------------------------
 
+/* The time MeshCore goes by is kept: after a restart without the time of day the clock goes on from here, so
+ * that an advert never carries an older time than the last one did (others would take it for a replay). */
 void saveClock()
 {
-    const uint32_t now = nowSeconds();
-    if (now)
+    const uint32_t now = jinx_mc_time();
+    if (now > storedClock) {
+        storedClock = now;
         writeFile(kClockFile, (const uint8_t *)&now, sizeof(now));
+    }
     clockSavedMs = millis();
 }
 
@@ -852,6 +1086,11 @@ bool startMeshCore()
     const bool have = readFile(kIdentityFile, key, sizeof(key)) == sizeof(key);
     uint8_t inUse[jinxmc::IDENTITY_LEN];
     bool created = false;
+#ifdef BUILD_EPOCH
+    /* Without anything kept (a first start without GPS): not before this firmware was built. */
+    if (storedClock < (uint32_t)BUILD_EPOCH)
+        storedClock = (uint32_t)BUILD_EPOCH;
+#endif
     jinxmc::Events events = {onContact, onForgotten, onMessage, onChannelMessage, onChannelData, onData, onDelivery, onLog};
     jinxmc::holdRadio(!regionChosen);
     if (!regionChosen)
@@ -868,6 +1107,7 @@ bool startMeshCore()
         return false;
     }
     syncChannels(true);
+    syncKept();
     /* The contacts that were kept are nodes again. */
     for (Peer &peer : peers) {
         if (!nodeDB->getMeshNode(peer.num))
@@ -886,9 +1126,26 @@ bool startMeshCore()
 class McThread : public concurrency::OSThread
 {
   public:
-    McThread() : concurrency::OSThread("MeshCore") {}
+    McThread() : concurrency::OSThread("MeshCore")
+    {
+        rebootObserver.observe(&notifyReboot);
+        sleepObserver.observe(&notifyDeepSleep);
+    }
 
   protected:
+    /* Before the power goes: the clock and the contacts as they are now. */
+    int beforeStop(void *)
+    {
+        if (started && jinxmc::running()) {
+            saveClock();
+            if (contactsDirty || jinxmc::contactsChanged())
+                saveContacts();
+        }
+        return 0;
+    }
+    CallbackObserver<McThread, void *> rebootObserver = CallbackObserver<McThread, void *>(this, &McThread::beforeStop);
+    CallbackObserver<McThread, void *> sleepObserver = CallbackObserver<McThread, void *>(this, &McThread::beforeStop);
+
     int32_t runOnce() override
     {
         if (!started) {
@@ -908,8 +1165,16 @@ class McThread : public concurrency::OSThread
                 mcConfig.name[jinxmc::NAME_LIMIT] = '\0';
                 jinxmc::setName(mcConfig.name);
             }
+            syncKept();
             if (jinxmc::contactsChanged())
                 contactsDirty = true;
+            /* An advert went out: its time is the one no later advert may be older than. */
+            jinxmc::Status status = {};
+            jinxmc::status(status);
+            if (status.advertsSent != advertsSeen) {
+                advertsSeen = status.advertsSent;
+                saveClock();
+            }
         }
         if (contactsDirty && now - contactsSavedMs > (contactsNew ? kNewContactSaveMs : kContactsSaveMs))
             saveContacts();
@@ -1023,6 +1288,13 @@ bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
         /* Someone known by name only, from a channel: there is no key to write to. */
         return !(fromUser && (text || p->want_ack));
     }
+    if (peer->type != jinxmc::CHAT) {
+        /* A repeater, a room server and a sensor read only what comes from someone who logged in, which this
+         * firmware cannot do yet: nothing goes on the air, and the view is told why. */
+        if (fromUser && (text || p->want_ack))
+            routingToView(nodeDB->getNodeNum(), p->id, meshtastic_Routing_Error_NOT_AUTHORIZED);
+        return true;
+    }
     uint8_t parts = 1;
     if (text) {
         /* All parts or none: a text of which only the start can be queued is not started. */
@@ -1047,12 +1319,16 @@ bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
         data[0] = (uint8_t)port;
         data[1] = (uint8_t)((uint32_t)port >> 8);
         memcpy(data + kDirectHeader, payload, length);
-        if (!jinxmc::sendData(peer->key, data, length + kDirectHeader, p->id))
+        /* Only this firmware understands a datagram. To a contact that is not known to run it, it is tried
+         * once: an answer says that it does, silence costs one packet and not three with a flood at the end. */
+        if (!jinxmc::sendData(peer->key, data, length + kDirectHeader, p->id, !(peer->marks & kMarkJinx)))
             return false;
     }
+    if (text)
+        mark(*peer, kMarkTalked);
     if (inFlight.size() >= 16)
         inFlight.erase(inFlight.begin());
-    inFlight.push_back({p->id, p->to, parts, false, false});
+    inFlight.push_back({p->id, p->to, parts, !text, false, false});
     return true;
 }
 
@@ -1063,21 +1339,21 @@ bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
 extern "C" uint32_t jinx_mc_time(void)
 {
     static int64_t offset = 0;
-    static bool synced = false;
     static bool estimated = false;
     const int64_t up = (int64_t)(millis() / 1000);
+    /* Until the time of day is known: on from the last time that was kept (or from when the firmware was built). */
+    if (!estimated && storedClock) {
+        if ((int64_t)storedClock - up > offset)
+            offset = (int64_t)storedClock - up;
+        estimated = true;
+    }
     const uint32_t valid = getValidTime(RTCQualityDevice);
     if (valid) {
         const int64_t wanted = (int64_t)valid - up;
-        /* Forward only, and not for the second's worth of jitter the firmware's clock has. */
-        if (!synced || wanted - offset > 2) {
-            if (wanted > offset || !synced)
-                offset = wanted;
-            synced = true;
-        }
-    } else if (!synced && !estimated && storedClock) {
-        offset = (int64_t)storedClock;
-        estimated = true;
+        /* Forward only, as MeshCore's own clocks are set, and not for the second's worth of jitter the
+         * firmware's clock has. */
+        if (wanted - offset > 2)
+            offset = wanted;
     }
     return (uint32_t)(up + offset);
 }
@@ -1135,7 +1411,103 @@ extern "C" int jinxmesh_mc_status(jinxmesh_mc_status_t *out)
     out->share_position = mcConfig.sharePosition;
     out->airtime_ms = status.airtimeMs;
     out->region_chosen = regionChosen;
+    out->path_hash_size = mcConfig.pathHashSize;
+    strncpy(out->scope, mcConfig.scope, sizeof(out->scope) - 1);
     return 1;
+}
+
+extern "C" int jinxmesh_mc_channel_name(uint8_t index, char name[33])
+{
+    if (index >= jinxmc::CHANNELS || !name)
+        return 0;
+    const meshtastic_Channel &channel = channels.getByIndex(index);
+    if (channel.role == meshtastic_Channel_Role_DISABLED)
+        return 0;
+    const std::string whole = channelName(index, channel.settings.name);
+    strncpy(name, whole.c_str(), 32);
+    name[32] = '\0';
+    return whole.size() > strlen(channel.settings.name) ? 1 : 0;
+}
+
+namespace
+{
+/* For a link: everything but letters, digits and "-_.~" as %XX. */
+std::string urlEncoded(const std::string &text)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : text) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += (char)c;
+        } else {
+            out += '%';
+            out += digits[c >> 4];
+            out += digits[c & 0x0f];
+        }
+    }
+    return out;
+}
+
+int copyOut(const std::string &text, char *out, size_t capacity)
+{
+    if (!out || text.size() + 1 > capacity)
+        return 0;
+    memcpy(out, text.c_str(), text.size() + 1);
+    return 1;
+}
+} // namespace
+
+extern "C" int jinxmesh_mc_channel_url(uint8_t index, char *url, size_t capacity)
+{
+    if (index >= jinxmc::CHANNELS)
+        return 0;
+    jinxmc::Channel made;
+    bool isPrivate = false;
+    channelOf(index, made, isPrivate);
+    /* MeshCore's apps take keys of 16 bytes only. */
+    if (!made.used || made.secretLen != 16)
+        return 0;
+    const meshtastic_Channel &channel = channels.getByIndex(index);
+    std::string name = channelName(index, channel.settings.name);
+    if (!isPrivate) {
+        if (channel.role == meshtastic_Channel_Role_PRIMARY && (name.empty() || name[0] != '#'))
+            name = "Public";
+        else if (name.empty())
+            name = "#channel" + std::to_string(index);
+        else if (name[0] != '#')
+            name = "#" + name;
+    } else if (name.empty()) {
+        name = "Channel " + std::to_string(index);
+    }
+    char secret[33];
+    hexOf(made.secret, 16, secret);
+    std::string link = "meshcore://channel/add?name=" + urlEncoded(name) + "&secret=" + secret;
+    if (mcConfig.scope[0])
+        link += "&region_scope=" + urlEncoded(mcConfig.scope);
+    return copyOut(link, url, capacity);
+}
+
+extern "C" int jinxmesh_mc_contact_url(uint32_t node, char *url, size_t capacity)
+{
+    char key[65];
+    std::string name;
+    unsigned type = jinxmc::CHAT;
+    if (node == 0 || node == nodeDB->getNodeNum()) {
+        jinxmc::Status status = {};
+        jinxmc::status(status);
+        if (!status.running)
+            return 0;
+        hexOf(status.key, jinxmc::KEY_LEN, key);
+        name = mcConfig.name;
+    } else {
+        const Peer *peer = peerByNum(node);
+        if (!peer || !hasKey(*peer))
+            return 0;
+        hexOf(peer->key, jinxmc::KEY_LEN, key);
+        name = peer->name;
+        type = peer->type;
+    }
+    return copyOut("meshcore://contact/add?name=" + urlEncoded(name) + "&public_key=" + key + "&type=" + std::to_string(type), url, capacity);
 }
 
 extern "C" int jinxmesh_mc_advert(int flood)
@@ -1191,6 +1563,12 @@ extern "C" int jinxmesh_mc_set(const char *key, const char *value)
         jinxmc::setName(mcConfig.name);
     if (strcmp(key, "share_position") == 0)
         jinxmc::setSharePosition(mcConfig.sharePosition);
+    if (strcmp(key, "path_hash_size") == 0)
+        jinxmc::setPathHashSize(mcConfig.pathHashSize);
+    if (strcmp(key, "scope") == 0)
+        jinxmc::setScope(mcConfig.scope);
+    if (strncmp(key, "channel_name_", 13) == 0)
+        syncChannels(false);
     if (!wasChosen && regionChosen) {
         // the place was picked: the radio starts with the settings that came with it, without a restart
         jinxmc::setRadio(mcConfig.radio);

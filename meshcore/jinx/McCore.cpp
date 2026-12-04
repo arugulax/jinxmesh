@@ -14,6 +14,7 @@
 #include "McCore.h"
 #include "McPort.h"
 
+#include <SHA256.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,7 +25,8 @@ namespace
 using namespace jinxmc;
 
 /* A message type of this firmware among MeshCore's text types (plain 0, CLI 1, signed 2, CLI command 3):
- * a datagram to one contact. Other MeshCore programs drop a type they do not know. */
+ * a datagram to one contact. Other MeshCore programs decrypt it, find no text they know, and do not answer:
+ * so it is sent to contacts known to run this firmware, and tried once with anyone else (JinxMc.cpp). */
 constexpr uint8_t kTxtTypeJinxData = 0x35;
 /* What a channel datagram of this firmware starts with, in MeshCore's namespace for experiments. */
 constexpr uint8_t kDataMark[2] = {'J', 'X'};
@@ -35,6 +37,10 @@ constexpr size_t kInFlightMax = 8;
  * to a try may come after the last one timed out. */
 constexpr size_t kLateMax = 12;
 constexpr uint32_t kLateMs = 2 * 60 * 1000;
+/* The last try is given this much longer before the message is called failed. */
+constexpr uint32_t kLastWaitMs = 8 * 1000;
+/* MeshCore's mark on a contact that is not to give way to a new one (its apps' "favourite"). */
+constexpr uint8_t kContactKept = 0x01;
 constexpr uint32_t kFirstAdvertMs = 15 * 1000;
 
 Config cfg = {};
@@ -199,6 +205,7 @@ struct InFlight {
     uint8_t body[TEXT_MAX + 1]; // the text, terminated, or the datagram
     uint8_t length;
     uint8_t attempt;
+    uint8_t tries;
     uint32_t timestamp;
     uint32_t expectedAck;   // the answer to the try that is being made
     uint32_t acks[kTries];  // the answers to all tries so far: each try has its own, and any of them confirms
@@ -256,7 +263,7 @@ class JinxMesh : public BaseChatMesh
             finish(flight, FAILED, "the contact is gone");
             return;
         }
-        if (flight.attempt == kTries - 1 && to->out_path_len != OUT_PATH_UNKNOWN) {
+        if (flight.tries > 1 && flight.attempt == flight.tries - 1 && to->out_path_len != OUT_PATH_UNKNOWN) {
             /* The last try floods: the path that was known may be the reason for the silence. */
             resetPathTo(*to);
             contactsDirty = true;
@@ -293,7 +300,7 @@ class JinxMesh : public BaseChatMesh
         }
         flight.acks[flight.attempt] = flight.expectedAck;
         flight.waiting = true;
-        flight.deadline = millis() + timeout + 1500;
+        flight.deadline = millis() + timeout + 1500 + (flight.attempt + 1 >= flight.tries ? kLastWaitMs : 0);
         if (flight.attempt == 0) {
             stats.sent++;
             if (ev.delivery)
@@ -321,12 +328,12 @@ class JinxMesh : public BaseChatMesh
             if (!flight.waiting) {
                 transmit(flight);
             } else if ((long)(millis() - flight.deadline) >= 0) {
-                if (flight.attempt + 1 < kTries) {
+                if (flight.attempt + 1 < flight.tries) {
                     flight.attempt++;
                     transmit(flight);
                 } else {
                     /* Given up, but an answer that is still on its way is taken when it comes. */
-                    for (int i = 0; i < kTries; i++) {
+                    for (int i = 0; i < kTries && i < flight.tries; i++) {
                         if (!flight.acks[i])
                             continue;
                         LateAck &slot = late[lateNext];
@@ -342,7 +349,7 @@ class JinxMesh : public BaseChatMesh
         }
     }
 
-    bool queue(const uint8_t to[KEY_LEN], const uint8_t *body, size_t length, bool data, uint32_t id)
+    bool queue(const uint8_t to[KEY_LEN], const uint8_t *body, size_t length, bool data, uint32_t id, int tries)
     {
         if (!find(to))
             return false;
@@ -357,6 +364,7 @@ class JinxMesh : public BaseChatMesh
             memcpy(flight.body, body, length);
             flight.body[length] = 0;
             flight.length = (uint8_t)length;
+            flight.tries = (uint8_t)tries;
             flight.timestamp = getRTCClock()->getCurrentTimeUnique();
             return true;
         }
@@ -382,14 +390,52 @@ class JinxMesh : public BaseChatMesh
         if (!packet)
             return;
         if (flood)
-            sendFlood(packet);
+            flood_(packet, 0);
         else
             sendZeroHop(packet);
         stats.advertsSent++;
         logf(2, "MeshCore: advert sent, %s", flood ? "flooded" : "to the neighbors");
     }
 
+    /* Everything that is flooded goes out as the mesh around expects it: with the agreed number of bytes per
+     * hop in its path, and marked for the region when one is set, as MeshCore's companion firmware does with
+     * its default scope. */
+    void flood_(mesh::Packet *packet, uint32_t delayMillis)
+    {
+        const uint8_t size = cfg.pathHashSize >= 1 && cfg.pathHashSize <= 3 ? cfg.pathHashSize : 1;
+        if (!cfg.scope[0]) {
+            sendFlood(packet, delayMillis, size);
+            return;
+        }
+        /* The key of a region anyone can name: the hash of "#name". The code: a keyed hash over the kind of
+         * packet and what it carries, which a repeater that has the region checks. */
+        char name[NAME_LIMIT + 2];
+        snprintf(name, sizeof(name), "#%s", cfg.scope);
+        uint8_t key[16];
+        SHA256 sha;
+        sha.update(name, strlen(name));
+        sha.finalize(key, sizeof(key));
+        uint16_t codes[2] = {0, 0};
+        const uint8_t type = packet->getPayloadType();
+        sha.resetHMAC(key, sizeof(key));
+        sha.update(&type, 1);
+        sha.update(packet->payload, packet->payload_len);
+        sha.finalizeHMAC(key, sizeof(key), &codes[0], 2);
+        if (codes[0] == 0) // 0000 and FFFF mean something else
+            codes[0]++;
+        else if (codes[0] == 0xFFFF)
+            codes[0]--;
+        sendFlood(packet, codes, delayMillis, size);
+    }
+
   protected:
+    void sendFloodScoped(const ContactInfo &, mesh::Packet *packet, uint32_t delayMillis = 0) override { flood_(packet, delayMillis); }
+    void sendFloodScoped(const mesh::GroupChannel &, mesh::Packet *packet, uint32_t delayMillis = 0) override
+    {
+        flood_(packet, delayMillis);
+    }
+
+    /* A full list gives up its oldest contact for a new one, but never one that is kept (keepContact()). */
     bool shouldOverwriteWhenFull() const override { return true; }
 
     void onContactOverwrite(const uint8_t *pub_key) override
@@ -467,16 +513,16 @@ class JinxMesh : public BaseChatMesh
         stats.received++;
         contactsDirty = true; // when it was last heard
         if (ev.message)
-            ev.message(contact.id.pub_key, text, sender_timestamp, hopsOf(pkt));
+            ev.message(contact.id.pub_key, text, sender_timestamp, hopsOf(pkt), nullptr);
     }
 
-    void onSignedMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp, const uint8_t *,
+    void onSignedMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix,
                              const char *text) override
     {
-        /* What a room server passes on: shown as a message of the room. */
+        /* What a room server passes on: a message of the room, with who wrote it. */
         stats.received++;
         if (ev.message)
-            ev.message(contact.id.pub_key, text, sender_timestamp, hopsOf(pkt));
+            ev.message(contact.id.pub_key, text, sender_timestamp, hopsOf(pkt), sender_prefix);
     }
 
     void onCommandDataRecv(const ContactInfo &, mesh::Packet *, uint32_t, const char *) override {}
@@ -698,6 +744,19 @@ bool removeContact(const uint8_t key[KEY_LEN])
     return m.removeContact(*info);
 }
 
+bool keepContact(const uint8_t key[KEY_LEN], bool keep)
+{
+    ContactInfo *info = meshObject().find(key);
+    if (!info)
+        return false;
+    const uint8_t flags = keep ? (info->flags | kContactKept) : (info->flags & ~kContactKept);
+    if (flags != info->flags) {
+        info->flags = flags;
+        contactsDirty = true;
+    }
+    return true;
+}
+
 bool resetPath(const uint8_t key[KEY_LEN])
 {
     JinxMesh &m = meshObject();
@@ -738,14 +797,14 @@ bool sendText(const uint8_t to[KEY_LEN], const char *text, uint32_t id)
     const size_t length = strlen(text);
     if (!started || length == 0 || length > TEXT_MAX)
         return false;
-    return meshObject().queue(to, (const uint8_t *)text, length, false, id);
+    return meshObject().queue(to, (const uint8_t *)text, length, false, id, kTries);
 }
 
-bool sendData(const uint8_t to[KEY_LEN], const uint8_t *data, size_t length, uint32_t id)
+bool sendData(const uint8_t to[KEY_LEN], const uint8_t *data, size_t length, uint32_t id, bool once)
 {
     if (!started || length == 0 || length > DATA_MAX)
         return false;
-    return meshObject().queue(to, data, length, true, id);
+    return meshObject().queue(to, data, length, true, id, once ? 1 : kTries);
 }
 
 bool sendChannelText(uint8_t channel, const char *text)
@@ -787,6 +846,17 @@ void setName(const char *name)
 void setSharePosition(bool share)
 {
     cfg.sharePosition = share;
+}
+
+void setPathHashSize(uint8_t bytes)
+{
+    cfg.pathHashSize = bytes >= 1 && bytes <= 3 ? bytes : 1;
+}
+
+void setScope(const char *name)
+{
+    strncpy(cfg.scope, name ? name : "", NAME_LIMIT);
+    cfg.scope[NAME_LIMIT] = '\0';
 }
 
 void holdRadio(bool hold)
