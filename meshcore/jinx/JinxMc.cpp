@@ -445,6 +445,7 @@ void thinNameOnly()
     }
     if (count < kNameOnlyMax || oldest == peers.size())
         return;
+    LOG_INFO("MeshCore: \"%s\", known by name only, was silent longest and gives way", peers[oldest].name);
     nodeDB->removeNodeByNum(peers[oldest].num);
     peers.erase(peers.begin() + oldest);
 }
