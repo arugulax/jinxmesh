@@ -317,29 +317,61 @@ Recall last heard app_data for a destination hash.
 	return {Bytes::NONE};
 }
 
-// JinxMesh: link request costs heard in announces. Kept beside the known destinations rather than in them,
-// so the stored record format stays as it is; whoever wants them across a restart saves them itself.
-static std::map<Bytes, uint16_t> _link_costs;
-static const size_t _link_costs_max = 256;
+// JinxMesh: what announces say that the known destinations store has no place for: the link request cost and
+// the ratchet key. Kept beside the store, so its record format stays as it is; whoever wants them across a
+// restart saves them itself (visit_extras).
+struct KnownExtra {
+	int32_t link_cost = -1;
+	Bytes ratchet;
+};
+static std::map<Bytes, KnownExtra> _known_extras;
+static const size_t _known_extras_max = 256;
+static bool _known_extras_changed = false;
+
+static KnownExtra& known_extra(const Bytes& destination_hash) {
+	auto iter = _known_extras.find(destination_hash);
+	if (iter != _known_extras.end()) return iter->second;
+	if (_known_extras.size() >= _known_extras_max) _known_extras.erase(_known_extras.begin());
+	return _known_extras[destination_hash];
+}
 
 /*static*/ int32_t Identity::recall_link_cost(const Bytes& destination_hash) {
-	auto iter = _link_costs.find(destination_hash);
-	return iter == _link_costs.end() ? -1 : (int32_t)iter->second;
+	auto iter = _known_extras.find(destination_hash);
+	return iter == _known_extras.end() ? -1 : iter->second.link_cost;
 }
 
 /*static*/ void Identity::remember_link_cost(const Bytes& destination_hash, int32_t cost) {
-	if (cost < 0) {
-		_link_costs.erase(destination_hash);
-		return;
-	}
 	if (cost > jinxrns::stamps::COST_CAP) cost = jinxrns::stamps::COST_CAP;
-	auto iter = _link_costs.find(destination_hash);
-	if (iter != _link_costs.end()) {
-		iter->second = (uint16_t)cost;
-		return;
+	if (cost < 0) cost = -1;
+	if (recall_link_cost(destination_hash) == cost) return;
+	known_extra(destination_hash).link_cost = cost;
+	_known_extras_changed = true;
+}
+
+/*static*/ Bytes Identity::recall_ratchet(const Bytes& destination_hash) {
+	auto iter = _known_extras.find(destination_hash);
+	if (iter == _known_extras.end() || iter->second.ratchet.size() != RATCHETSIZE/8) return {Bytes::NONE};
+	return iter->second.ratchet;
+}
+
+/*static*/ void Identity::remember_ratchet(const Bytes& destination_hash, const Bytes& ratchet) {
+	if (ratchet.size() != RATCHETSIZE/8) return;
+	KnownExtra& extra = known_extra(destination_hash);
+	if (extra.ratchet == ratchet) return;
+	extra.ratchet = ratchet;
+	_known_extras_changed = true;
+}
+
+/*static*/ void Identity::visit_extras(void (*visit)(const Bytes& destination_hash, int32_t link_cost, const Bytes& ratchet, void* context), void* context) {
+	for (auto& [destination_hash, extra] : _known_extras) {
+		visit(destination_hash, extra.link_cost, extra.ratchet, context);
 	}
-	if (_link_costs.size() >= _link_costs_max) _link_costs.erase(_link_costs.begin());
-	_link_costs.insert({destination_hash, (uint16_t)cost});
+}
+
+/*static*/ bool Identity::extras_changed() {
+	const bool changed = _known_extras_changed;
+	_known_extras_changed = false;
+	return changed;
 }
 
 /*static*/ bool Identity::validate_announce(const Packet& packet, bool only_validate_signature /*= false*/) {
@@ -465,6 +497,15 @@ static const size_t _link_costs_max = 256;
 						remember(packet.get_hash(), destination_hash, public_key, app_data);
 					}
 					remember_link_cost(destination_hash, link_cost);
+					// JinxMesh: the last five bytes of the random hash are the time the announce was made at.
+					// A device with no clock of its own takes its time of day from that.
+					if (random_hash.size() == 10) {
+						uint64_t emitted = 0;
+						for (size_t i = 5; i < 10; i++) emitted = (emitted << 8) | random_hash[i];
+						jinx_rns_time_hint(emitted);
+					}
+					// JinxMesh: as Identity._remember_ratchet in the reference.
+					if (ratchet) remember_ratchet(destination_hash, ratchet);
 
 					std::string signal_str;
 					if (!Type::isNan(packet.rssi()) or !Type::isNan(packet.snr())) {
@@ -517,6 +558,12 @@ Encrypts information for the identity.
 :raises: *KeyError* if the instance does not hold a public key.
 */
 const Bytes Identity::encrypt(const Bytes& plaintext) const {
+	return encrypt(plaintext, {Bytes::NONE});
+}
+
+// JinxMesh: with a ratchet, the key exchange is made with the ratchet key in place of the identity's
+// long-term key (Identity.encrypt in the reference); salt and context stay the identity's.
+const Bytes Identity::encrypt(const Bytes& plaintext, const Bytes& ratchet) const {
 	assert(_object);
 	TRACE("Identity::encrypt: encrypting data...");
 	if (!_object->_pub) {
@@ -528,7 +575,7 @@ const Bytes Identity::encrypt(const Bytes& plaintext) const {
 
 	// CRYPTO: create shared key for key exchange using own public key
 	//shared_key = ephemeral_key.exchange(self.pub)
-	Bytes shared_key = ephemeral_key->exchange(_object->_pub_bytes);
+	Bytes shared_key = ephemeral_key->exchange(ratchet.size() == RATCHETSIZE/8 ? ratchet : _object->_pub_bytes);
 	TRACEF("Identity::encrypt: shared key:           %s", shared_key.toHex().c_str());
 
 	Bytes derived_key = Cryptography::hkdf(

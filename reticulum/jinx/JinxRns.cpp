@@ -16,6 +16,7 @@
 #include "memGet.h"
 #include "mesh/HardwareRNG.h"
 #include "mesh/MeshModule.h"
+#include "mesh/MeshRadio.h"
 #include "mesh/MeshService.h"
 #include "mesh/NodeDB.h"
 #include "mesh/Router.h"
@@ -46,6 +47,11 @@ constexpr uint32_t kPeersSaveMs = 5 * 60 * 1000;
 /* A new peer is stored sooner: until it is, a restart forgets whom its node number stands for. */
 constexpr uint32_t kNewPeerSaveMs = 5 * 1000;
 constexpr uint32_t kClockSaveMs = 30 * 60 * 1000;
+/* Paths and what else Reticulum keeps in memory are written this often, not only at an orderly stop: the
+ * device is switched off, not shut down. */
+constexpr uint32_t kPersistMs = 10 * 60 * 1000;
+/* 2025-01-01: a clock before that is not a time of day. */
+constexpr uint64_t kClockPlausibleMs = 1735689600000ULL;
 /* What of a long message goes into one of the view's messages. */
 constexpr size_t kChunk = 200;
 
@@ -55,6 +61,7 @@ struct Peer {
     char name[jinxrns::NAME_LIMIT + 1];
     uint32_t heard; // seconds since 1970, 0 when the time was not known
     uint32_t told;  // uptime seconds when the view last got it; not stored
+    uint8_t toldHops; // the hops the view was last told; not stored
 };
 
 struct InFlight {
@@ -70,7 +77,32 @@ bool peersDirty = false;
 bool peersNew = false;
 uint32_t peersSavedMs = 0;
 uint32_t clockSavedMs = 0;
+uint32_t persistedMs = 0;
+/* The view learns how far a peer is with the peer's announce. Paths are also there right after a start (they
+ * are kept) and change without an announce, so the peers are gone through, one every two seconds, and the
+ * view is told where the hops differ from what it has. */
+uint32_t hopsCheckedMs = 0;
+size_t hopsCursor = 0;
+uint32_t announcesSeen = 0;
 uint64_t storedClockMs = 0;
+/* The clock Reticulum runs on (jinx_rns_time_ms): the time of day as an offset to the time since start. */
+int64_t clockOffset = 0;
+bool clockSynced = false;    // from the firmware's own clock (GPS, network time, a phone)
+bool clockEstimated = false; // from the last time stored, or from what an announce said
+
+/* Ends a text at a whole UTF-8 character within `limit` bytes. A name cut inside a character does not decode,
+ * and LXMF programs then show no name at all. */
+void copyName(char *out, const char *in, size_t limit)
+{
+    size_t length = strlen(in);
+    if (length > limit) {
+        length = limit;
+        while (length > 0 && ((unsigned char)in[length] & 0xC0) == 0x80)
+            length--;
+    }
+    memcpy(out, in, length);
+    out[length] = '\0';
+}
 bool started = false;
 
 // ---------------------------------------------------------------------------------------------------------
@@ -119,19 +151,61 @@ bool writeFile(const char *path, const uint8_t *data, size_t length)
 // Settings: /prefs/rns.cfg, lines of key=value
 // ---------------------------------------------------------------------------------------------------------
 
+/* The airtime limit as set: a percentage, or this for "what the region allows". */
+constexpr uint8_t kAirtimeAuto = 255;
+uint8_t airtimeSetting = kAirtimeAuto;
+
+/* The entry of Meshtastic's region table for the region the device is set to; null for none. Reticulum has no
+ * regions of its own, and this table already says where each one's band is and how much of the time it may
+ * be used. */
+const RegionInfo *regionInfo()
+{
+    if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
+        return nullptr;
+    const RegionInfo *r = regions;
+    for (; r->code != meshtastic_Config_LoRaConfig_RegionCode_UNSET && r->code != config.lora.region; r++)
+        ;
+    return r->code == config.lora.region ? r : nullptr;
+}
+
+/* The share of an hour the radio may send for: what was set, or the region's duty cycle where it has one. */
+uint8_t airtimeLimit()
+{
+    if (airtimeSetting != kAirtimeAuto)
+        return airtimeSetting;
+    const RegionInfo *region = regionInfo();
+    if (region && region->dutyCycle > 0.0f && region->dutyCycle < 100.0f)
+        return region->dutyCycle < 1.0f ? 1 : (uint8_t)region->dutyCycle;
+    return 0;
+}
+
 void defaults()
 {
     rnsConfig = {};
-    strncpy(rnsConfig.name, owner.long_name, jinxrns::NAME_LIMIT);
+    airtimeSetting = kAirtimeAuto;
+    copyName(rnsConfig.name, owner.long_name, jinxrns::NAME_LIMIT);
     rnsConfig.tcpPort = 4242;
     rnsConfig.lora = true;
-    /* The profile SolarOS calls reticulum-us915, which the first M9 was proven on. */
+    /* The profile SolarOS calls reticulum-us915, which the first M9 was proven on. Elsewhere the frequency
+     * is the middle of the region's band (869.525 MHz for EU_868) and the power no more than the region
+     * allows: a default that is legal where the device says it is. Every device of a network still has to
+     * be set to the same five values by hand; Reticulum has no presets. */
     rnsConfig.profile.frequencyHz = 915000000;
     rnsConfig.profile.bandwidthHz = 125000;
     rnsConfig.profile.spreadingFactor = 8;
     rnsConfig.profile.codingRate = 5;
     rnsConfig.profile.powerDbm = 14;
     rnsConfig.profile.preamble = 18;
+    if (const RegionInfo *region = regionInfo()) {
+        if (region->code != meshtastic_Config_LoRaConfig_RegionCode_US && region->freqEnd > region->freqStart &&
+            !region->wideLora) {
+            /* To the nearest 25 kHz. */
+            const double middle = ((double)region->freqStart + (double)region->freqEnd) / 2.0;
+            rnsConfig.profile.frequencyHz = (uint32_t)(middle * 40.0 + 0.5) * 25000U;
+        }
+        if (region->powerLimit && region->powerLimit < rnsConfig.profile.powerDbm)
+            rnsConfig.profile.powerDbm = (int8_t)region->powerLimit;
+    }
     rnsConfig.announceSeconds = 30 * 60;
     /* The nearest propagation node heard holds messages for whoever is away; what it holds for this device is
      * collected only when asked, until a node is set by hand. */
@@ -143,11 +217,7 @@ bool applySetting(const std::string &key, const std::string &value)
 {
     const long number = strtol(value.c_str(), nullptr, 10);
     if (key == "name") {
-        if (value.empty())
-            strncpy(rnsConfig.name, owner.long_name, jinxrns::NAME_LIMIT);
-        else
-            strncpy(rnsConfig.name, value.c_str(), jinxrns::NAME_LIMIT);
-        rnsConfig.name[jinxrns::NAME_LIMIT] = '\0';
+        copyName(rnsConfig.name, value.empty() ? owner.long_name : value.c_str(), jinxrns::NAME_LIMIT);
     } else if (key == "tcp_host") {
         if (value.size() >= sizeof(rnsConfig.tcpHost))
             return false;
@@ -178,6 +248,13 @@ bool applySetting(const std::string &key, const std::string &value)
         if (number < -9 || number > 22)
             return false;
         rnsConfig.profile.powerDbm = (int8_t)number;
+    } else if (key == "airtime_percent") {
+        if (value == "auto" || value.empty())
+            airtimeSetting = kAirtimeAuto;
+        else if (number < 0 || number > 100)
+            return false;
+        else
+            airtimeSetting = (uint8_t)number;
     } else if (key == "pnode") {
         /* "auto": the nearest heard; "none" or empty with auto off: none; otherwise an address */
         std::string hex;
@@ -250,11 +327,16 @@ void loadSettings()
 bool saveSettings()
 {
     char text[1024];
-    const bool ownName = strcmp(rnsConfig.name, owner.long_name) == 0;
+    char deviceName[jinxrns::NAME_LIMIT + 1];
+    copyName(deviceName, owner.long_name, jinxrns::NAME_LIMIT);
+    const bool ownName = strcmp(rnsConfig.name, deviceName) == 0;
+    char airtime[8] = "auto";
+    if (airtimeSetting != kAirtimeAuto)
+        snprintf(airtime, sizeof(airtime), "%u", (unsigned)airtimeSetting);
     const int length = snprintf(text, sizeof(text),
-                                "name=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
+                                "airtime_percent=%s\nname=%s\ntcp_host=%s\ntcp_port=%u\nlora=%d\nfrequency_hz=%u\nbandwidth_hz=%u\n"
                                 "spreading_factor=%u\ncoding_rate=%u\npower_dbm=%d\nannounce_s=%u\ntransport=%d\npnode=%s\nsync_s=%u\nshare_position=%d\nlora_network=%s\nlora_passphrase=%s\ntcp_network=%s\ntcp_passphrase=%s\n",
-                                ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
+                                airtime, ownName ? "" : rnsConfig.name, rnsConfig.tcpHost, (unsigned)rnsConfig.tcpPort,
                                 rnsConfig.lora ? 1 : 0, (unsigned)rnsConfig.profile.frequencyHz,
                                 (unsigned)rnsConfig.profile.bandwidthHz, (unsigned)rnsConfig.profile.spreadingFactor,
                                 (unsigned)rnsConfig.profile.codingRate, (int)rnsConfig.profile.powerDbm,
@@ -441,8 +523,10 @@ void tellPeer(Peer &peer, uint8_t hops)
     p->from = peer.num;
     p->to = NODENUM_BROADCAST;
     p->id = generatePacketId();
+    /* Reticulum's own count, as its tools show it: 1 for a peer with no one in between. 0: not known. */
     p->hop_start = hops;
     p->hop_limit = 0;
+    peer.toldHops = hops;
     p->rx_time = nowSeconds();
     p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
     p->decoded.portnum = meshtastic_PortNum_NODEINFO_APP;
@@ -486,8 +570,7 @@ void onAnnounce(const uint8_t hash[jinxrns::HASH_LEN], const char *name, uint8_t
         hexOf(hash, jinxrns::HASH_LEN, hex);
         LOG_INFO("Reticulum: new peer <%s> \"%s\" is node 0x%08x, %u hops", hex, name, (unsigned)peer->num, (unsigned)hops);
     } else if (name[0] && strcmp(peer->name, name) != 0) {
-        strncpy(peer->name, name, jinxrns::NAME_LIMIT);
-        peer->name[jinxrns::NAME_LIMIT] = '\0';
+        copyName(peer->name, name, jinxrns::NAME_LIMIT);
         changed = true;
         peersDirty = true;
     }
@@ -513,7 +596,7 @@ size_t cutAt(const char *text, size_t length, size_t limit)
     return cut ? cut : limit;
 }
 
-void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool truncated, uint64_t timestampMs)
+void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool truncated, uint64_t timestampMs, bool verified)
 {
     Peer *peer = peerByHash(from);
     if (!peer)
@@ -524,7 +607,10 @@ void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool tru
         tellPeer(*peer, hops);
     peer->heard = nowSeconds();
 
-    std::string whole(text);
+    /* From a sender whose announce has not been heard: nothing vouches for who wrote it. LXMF programs show
+     * such a message as unverified; here the text says so. */
+    std::string whole(verified ? "" : "[Unverified sender] ");
+    whole += text;
     if (truncated)
         whole += " [...]";
     size_t offset = 0;
@@ -677,13 +763,13 @@ void onDelivery(uint32_t id, jinxrns::Delivery state, const char *reason)
 // The thread
 // ---------------------------------------------------------------------------------------------------------
 
+/* The clock as Reticulum has it, whether it is a time of day or not: a device without one still has to go
+ * on from where it was, or the announces after a restart would carry an earlier time than those before it,
+ * and transport nodes keep the path of the newer-looking announce. */
 void saveClock()
 {
-    const uint32_t now = nowSeconds();
-    if (now) {
-        const uint64_t ms = (uint64_t)now * 1000ULL;
-        writeFile(kClockFile, (const uint8_t *)&ms, sizeof(ms));
-    }
+    const uint64_t ms = jinx_rns_time_ms();
+    writeFile(kClockFile, (const uint8_t *)&ms, sizeof(ms));
     clockSavedMs = millis();
 }
 
@@ -701,6 +787,7 @@ bool startReticulum()
     storagePath = "/littlefs/rns";
 #endif
     rnsConfig.storage = storagePath.c_str();
+    rnsConfig.profile.airtimePercent = airtimeLimit();
 
     uint8_t key[jinxrns::IDENTITY_LEN];
     const bool have = readFile(kIdentityFile, key, sizeof(key)) == sizeof(key);
@@ -740,14 +827,30 @@ class RnsThread : public concurrency::OSThread
             started = true;
             if (!startReticulum())
                 return disable();
-            peersSavedMs = clockSavedMs = millis();
+            peersSavedMs = clockSavedMs = persistedMs = millis();
         }
         jinxrns::loop();
         const uint32_t now = millis();
         if (peersDirty && now - peersSavedMs > (peersNew ? kNewPeerSaveMs : kPeersSaveMs))
             savePeers();
-        if (now - clockSavedMs > kClockSaveMs)
+        /* After every announce, so that the next start's announce is later than this one whatever happens. */
+        const uint32_t announces = jinxrns::announcesSent();
+        if (now - clockSavedMs > kClockSaveMs || announces != announcesSeen) {
+            announcesSeen = announces;
             saveClock();
+        }
+        if (now - hopsCheckedMs > 2000 && !peers.empty()) {
+            hopsCheckedMs = now;
+            hopsCursor = (hopsCursor + 1) % peers.size();
+            Peer &peer = peers[hopsCursor];
+            uint8_t hops = 0;
+            if (jinxrns::pathTo(peer.hash, &hops) && hops != 0 && hops != peer.toldHops && nodeDB->getMeshNode(peer.num))
+                tellPeer(peer, hops);
+        }
+        if (now - persistedMs > kPersistMs) {
+            persistedMs = now;
+            jinxrns::persist();
+        }
         return 20;
     }
 };
@@ -813,24 +916,36 @@ extern "C" uint64_t jinx_rns_uptime_ms(void)
 
 extern "C" uint64_t jinx_rns_time_ms(void)
 {
-    static int64_t offset = 0;
-    static bool synced = false;
-    static bool estimated = false;
     const uint64_t up = jinx_rns_uptime_ms();
     const uint32_t valid = getValidTime(RTCQualityDevice);
     if (valid) {
         const int64_t wanted = (int64_t)valid * 1000 - (int64_t)up;
-        /* Forward only, and not for the second's worth of jitter the firmware's clock has. */
-        if (!synced || wanted - offset > 2000) {
-            if (wanted > offset || !synced)
-                offset = wanted;
-            synced = true;
+        /* Forward only, and not for the second's worth of jitter the firmware's clock has. The first time
+         * of day replaces an estimate whichever way it differs. */
+        if (!clockSynced || wanted - clockOffset > 2000) {
+            if (wanted > clockOffset || !clockSynced)
+                clockOffset = wanted;
+            clockSynced = true;
         }
-    } else if (!synced && !estimated && storedClockMs) {
-        offset = (int64_t)storedClockMs;
-        estimated = true;
+    } else if (!clockSynced && !clockEstimated && storedClockMs) {
+        clockOffset = (int64_t)storedClockMs;
+        clockEstimated = true;
     }
-    return up + (uint64_t)offset;
+    return up + (uint64_t)clockOffset;
+}
+
+extern "C" void jinx_rns_time_hint(uint64_t seconds)
+{
+    /* Someone's announce says what time it is. Good enough for a device that has no clock at all (its
+     * messages would be dated 1970); never against the device's own time of day, and never backwards. */
+    const uint64_t hintMs = seconds * 1000ULL;
+    if (clockSynced || hintMs < kClockPlausibleMs || seconds > 4102444800ULL)
+        return;
+    const uint64_t now = jinx_rns_time_ms();
+    if (hintMs > now) {
+        clockOffset += (int64_t)(hintMs - now);
+        clockEstimated = true;
+    }
 }
 
 extern "C" bool jinx_rns_own_position(int32_t *latitude_e7, int32_t *longitude_e7, int32_t *altitude_m, uint32_t *fixed)
@@ -920,6 +1035,11 @@ extern "C" int jinxmesh_rns_status(jinxmesh_rns_status_t *out)
     out->stamp_value = status.stampValue;
     out->stamp_working = status.stampWorking;
     out->stamp_tries_k = (uint32_t)(status.stampTries / 1000ULL);
+    out->pnode_proven = status.propagationProven;
+    out->airtime_limit = rnsConfig.profile.airtimePercent;
+    out->airtime_used = status.loraAirtimeUsed;
+    out->airtime_held = status.loraAirtimeHeld;
+    out->link_requests_dropped = status.linkRequestsDropped;
     return 1;
 }
 

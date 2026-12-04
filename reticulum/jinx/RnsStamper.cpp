@@ -39,6 +39,15 @@ struct PathJob {
     uint8_t stamp[NET_STAMP_LEN];
 };
 
+struct MessageJob {
+    Slot state = Slot::free;
+    uint32_t id = 0;
+    uint32_t serial = 0; // changes with every new search in this slot
+    Stamp prepared;
+    uint8_t target[stamps::DIGEST_LEN];
+    uint8_t candidate[STAMP_SIZE];
+};
+
 struct KeyJob {
     Slot state = Slot::free;
     uint8_t destination[HASH_LEN];
@@ -53,6 +62,7 @@ struct KeyJob {
 std::mutex lock;
 PathJob pathJobs[kPathSlots];
 KeyJob keyJobs[kKeySlots];
+MessageJob messageJobs[MESSAGE_STAMP_KINDS];
 struct {
     bool active = false;
     uint32_t generation = 0; // a new announceBegin: the worker starts over
@@ -110,6 +120,16 @@ bool shorterWorkWaiting()
             return true;
     }
     for (const PathJob &job : pathJobs) {
+        if (job.state == Slot::queued)
+            return true;
+    }
+    return false;
+}
+
+bool messageWaiting()
+{
+    std::lock_guard<std::mutex> guard(lock);
+    for (const MessageJob &job : messageJobs) {
         if (job.state == Slot::queued)
             return true;
     }
@@ -198,6 +218,62 @@ void workPath(size_t index)
     pathJobs[index].state = Slot::done;
 }
 
+/* The stamp of a message, which someone is waiting to send: before the announce stamp, after the short jobs. */
+void workMessage(size_t index)
+{
+    Stamp prepared;
+    uint8_t target[stamps::DIGEST_LEN], candidate[STAMP_SIZE], digest[stamps::DIGEST_LEN];
+    uint32_t serial = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        messageJobs[index].state = Slot::working;
+        prepared = messageJobs[index].prepared;
+        memcpy(target, messageJobs[index].target, sizeof(target));
+        memcpy(candidate, messageJobs[index].candidate, sizeof(candidate));
+        serial = messageJobs[index].serial;
+    }
+    uint64_t tried = 0;
+    bool found = false;
+    while (!found && !quit) {
+        for (uint32_t i = 0; i < kHashSlice && !found; i++) {
+            prepared.digest(candidate, digest);
+            tried++;
+            found = stamps::meets(digest, target);
+            if (!found) {
+                for (size_t k = STAMP_SIZE; k-- > 0;) {
+                    if (++candidate[k] != 0)
+                        break;
+                }
+            }
+        }
+        if (found)
+            break;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (messageJobs[index].state != Slot::working || messageJobs[index].serial != serial) {
+                totalHashes += tried;
+                return; // dropped or replaced
+            }
+            /* Where it got to, so that a search interrupted for a shorter job goes on from there. */
+            memcpy(messageJobs[index].candidate, candidate, sizeof(candidate));
+        }
+        if (shorterWorkWaiting()) {
+            std::lock_guard<std::mutex> guard(lock);
+            totalHashes += tried;
+            if (messageJobs[index].state == Slot::working && messageJobs[index].serial == serial)
+                messageJobs[index].state = Slot::queued;
+            return;
+        }
+        breathe();
+    }
+    std::lock_guard<std::mutex> guard(lock);
+    totalHashes += tried;
+    if (!found || messageJobs[index].state != Slot::working || messageJobs[index].serial != serial)
+        return;
+    memcpy(messageJobs[index].candidate, candidate, sizeof(candidate));
+    messageJobs[index].state = Slot::done;
+}
+
 /* One slice of the announce stamp. False: nothing to do there. */
 bool workAnnounce(stamps::StampSearch &search, uint32_t &generation)
 {
@@ -238,9 +314,13 @@ void run()
     stamps::StampSearch announceSearch;
     uint32_t announceGeneration = 0;
     while (!quit) {
-        int key = -1, path = -1;
+        int key = -1, path = -1, message = -1;
         {
             std::lock_guard<std::mutex> guard(lock);
+            for (size_t i = 0; i < MESSAGE_STAMP_KINDS && message < 0; i++) {
+                if (messageJobs[i].state == Slot::queued)
+                    message = (int)i;
+            }
             for (size_t i = 0; i < kKeySlots && key < 0; i++) {
                 if (keyJobs[i].state == Slot::queued)
                     key = (int)i;
@@ -254,13 +334,15 @@ void run()
             workKey((size_t)key, keySearch);
         } else if (path >= 0) {
             workPath((size_t)path);
+        } else if (message >= 0) {
+            workMessage((size_t)message);
         } else {
             /* The long job, for as long as nothing shorter comes in. */
             bool worked = false;
             while (!quit && workAnnounce(announceSearch, announceGeneration)) {
                 worked = true;
                 breathe();
-                if (shorterWorkWaiting())
+                if (shorterWorkWaiting() || messageWaiting())
                     break;
             }
             if (!worked)
@@ -441,6 +523,38 @@ void linkKeyDrop(const uint8_t destination[HASH_LEN])
         if (job.state != Slot::free && memcmp(job.destination, destination, HASH_LEN) == 0)
             job.state = Slot::free;
     }
+}
+
+Answer messageStamp(unsigned kind, uint32_t id, const Stamp &prepared, const uint8_t target[stamps::DIGEST_LEN],
+                    const uint8_t seed[STAMP_SIZE], uint8_t out[STAMP_SIZE])
+{
+    if (kind >= MESSAGE_STAMP_KINDS)
+        return BUSY;
+    std::lock_guard<std::mutex> guard(lock);
+    MessageJob &job = messageJobs[kind];
+    if (job.state != Slot::free && job.id == id) {
+        if (job.state != Slot::done)
+            return WORKING;
+        memcpy(out, job.candidate, STAMP_SIZE);
+        job.state = Slot::free;
+        return READY;
+    }
+    job.id = id;
+    job.serial++;
+    job.prepared = prepared;
+    memcpy(job.target, target, sizeof(job.target));
+    memcpy(job.candidate, seed, STAMP_SIZE);
+    job.state = Slot::queued;
+    return WORKING;
+}
+
+void messageStampDrop(unsigned kind)
+{
+    if (kind >= MESSAGE_STAMP_KINDS)
+        return;
+    std::lock_guard<std::mutex> guard(lock);
+    messageJobs[kind].state = Slot::free;
+    messageJobs[kind].serial++;
 }
 
 void totals(uint64_t &hashes, uint64_t &keys)

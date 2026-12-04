@@ -463,7 +463,9 @@ Encrypts information for ``RNS.Destination.SINGLE`` or ``RNS.Destination.GROUP``
 	}
 
 	if (_object->_type == SINGLE && _object->_identity) {
-		return _object->_identity.encrypt(data);
+		// JinxMesh: to the ratchet the destination last announced, when there is one (Destination.encrypt
+		// in the reference). A peer that enforces ratchets reads nothing else.
+		return _object->_identity.encrypt(data, Identity::recall_ratchet(_object->_hash));
 	}
 
 // TODO

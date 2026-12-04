@@ -87,14 +87,30 @@ constexpr size_t kQueueMax = 8;
 /* IDs of messages already delivered, kept across restarts: a message sent again, by its sender or by a
  * propagation node, is taken once. */
 constexpr size_t kDeliveredMax = 256;
-/* Stamp candidates tried per pass of the loop, some tens of milliseconds, so a stamp that takes seconds does
- * not hold up the radio; and the workblock first, in slices of about the same time. */
-constexpr uint32_t kStampSliceAttempts = 1024;
+/* The workblock of a stamp in the older format is built on the loop, this many rounds a pass (some tens of
+ * milliseconds); the search itself is the background worker's. */
 constexpr uint32_t kStampSliceRounds = 25;
-/* Each bit doubles the work. A node that was set by hand may ask more than one picked from announces, which
- * anyone can send. */
-constexpr uint32_t kStampCostMax = 22;
-constexpr uint32_t kStampCostAutoMax = 16;
+/* Each bit doubles the work, and a propagation node on LXMF 1.3.2 asks 22.5 by default: about six million
+ * hashes, minutes on the device. A node that was set by hand may ask more than one picked from announces,
+ * which anyone can send. */
+constexpr uint32_t kStampCostMax = 24 * stamps::COST_ONE;
+constexpr uint32_t kStampCostAutoMax = 23 * stamps::COST_ONE;
+/* The stamp a peer asks of every message to it, announced with its name. As for a node set by hand: the peer
+ * was chosen by whoever writes to it. */
+constexpr uint16_t kPeerStampCostMax = 22 * stamps::COST_ONE;
+/* Before LXMF 1.3.2 a message stamp is searched over a workblock of this many rounds. */
+constexpr uint32_t kStampRoundsLegacy = 3000;
+/* Messages from senders whose announce has not been heard are shown at once, marked unverified, and a few
+ * are kept to check their signature when the announce comes. */
+constexpr size_t kUnverifiedMax = 4;
+constexpr size_t kUnverifiedBytesMax = 4096;
+/* A ticket is 16 bytes a peer hands out in a message: whoever holds it stamps messages to that peer with a
+ * hash instead of work. */
+constexpr size_t kTicketLen = 16;
+constexpr size_t kTicketsMax = 16;
+/* An interface that comes back announces, since whoever is on the other side lost the way here with the
+ * connection; one that keeps dropping does so no more often than this. */
+constexpr uint64_t kReconnectAnnounceGapMs = 3ULL * 60ULL * 1000ULL;
 constexpr const char *kPropagationAspect = "propagation";
 constexpr uint64_t kNodeRequestIntervalMs = 5ULL * 60ULL * 1000ULL;
 constexpr uint64_t kSyncDeadlineMs = 15ULL * 60ULL * 1000ULL;
@@ -117,6 +133,7 @@ bool instanceCreated = false;
 bool announceRequested = false;
 bool wasOnline = false;
 uint64_t lastAnnounceMs = 0;
+uint64_t reconnectAnnounceAtMs = 0;
 uint64_t lastProcessMs = 0;
 Status counters = {};
 
@@ -462,7 +479,16 @@ class LoraInterface : public RNS::InterfaceImpl
         radio_.spreading_factor = profile.spreadingFactor;
         radio_.coding_rate = profile.codingRate;
         radio_.power_dbm = profile.powerDbm;
+        /* As an RNode sets it (RNode_Firmware updateBitrate): at least 18 symbols, and as many as 24 ms take
+         * (6 ms above 30 kbit/s), so that fast settings get the longer preamble an RNode listens for. */
         radio_.preamble = profile.preamble;
+        if (profile.spreadingFactor >= 5U && profile.bandwidthHz > 0U && profile.codingRate > 4U) {
+            const double symbolMs = ldexp(1000.0, profile.spreadingFactor) / (double)profile.bandwidthHz;
+            const double bitrate = (double)profile.spreadingFactor * (4.0 / (double)profile.codingRate) / symbolMs * 1000.0;
+            const double symbols = ceil((bitrate > 30000.0 ? 6.0 : 24.0) / symbolMs);
+            radio_.preamble = (uint16_t)std::max(18.0, std::min(symbols, 1000.0));
+        }
+        airtimePercent_ = profile.airtimePercent > 100U ? 100U : profile.airtimePercent;
         /* Low-data-rate optimize as an RNode sets it, not as the driver would by default. */
         radio_.low_data_rate = jinx_rnode_low_data_rate(profile.spreadingFactor, profile.bandwidthHz);
         _IN = true;
@@ -479,6 +505,16 @@ class LoraInterface : public RNS::InterfaceImpl
 
     uint32_t sendErrors() const { return sendErrors_; }
     uint32_t crcErrors() const { return crcErrors_; }
+    uint32_t airtimeHeld() const { return airtimeHeld_; }
+    /* Milliseconds spent sending in the last hour. */
+    uint32_t airtimeUsedMs()
+    {
+        rollAirtime();
+        uint32_t used = 0;
+        for (uint32_t bin : airtimeBins_)
+            used += bin;
+        return used;
+    }
     AccessCode access;
     bool heard() const { return heard_; }
     int16_t rssi() const { return lastRssi_; }
@@ -552,6 +588,16 @@ class LoraInterface : public RNS::InterfaceImpl
             sendErrors_++;
             return false;
         }
+        /* The airtime limit, as an RNode's long-term airtime lock: when sending this would take the last
+         * hour over the share allowed, it is not sent. Reticulum tries again what matters. */
+        uint32_t needed = 0;
+        for (size_t index = 0U; index < count; index++)
+            needed += airtimeMs(frames[index].len);
+        if (airtimePercent_ != 0U && airtimeUsedMs() + needed > (uint32_t)airtimePercent_ * 36000U) {
+            airtimeHeld_++;
+            return false;
+        }
+        airtimeBins_[airtimeBin_] += needed;
         for (size_t index = 0U; index < count; index++) {
             const uint32_t timeout = std::max<uint32_t>(1500U, airtimeMs(frames[index].len) * 2U + 500U);
             if (!jinx_radio_send(frames[index].data, frames[index].len, timeout)) {
@@ -565,6 +611,21 @@ class LoraInterface : public RNS::InterfaceImpl
 
   private:
     static constexpr uint64_t kRecoverIntervalMs = 5000;
+    static constexpr size_t kAirtimeBins = 60; // one a minute
+
+    /* Moves on to the bin of the current minute, emptying those of minutes gone by. */
+    void rollAirtime()
+    {
+        const uint64_t minute = jinx_rns_uptime_ms() / 60000ULL;
+        if (minute == airtimeMinute_)
+            return;
+        const uint64_t gone = minute - airtimeMinute_;
+        for (uint64_t i = 0; i < gone && i < kAirtimeBins; i++) {
+            airtimeBin_ = (airtimeBin_ + 1U) % kAirtimeBins;
+            airtimeBins_[airtimeBin_] = 0;
+        }
+        airtimeMinute_ = minute;
+    }
 
     uint32_t airtimeMs(size_t length) const
     {
@@ -588,6 +649,11 @@ class LoraInterface : public RNS::InterfaceImpl
     uint8_t packet_[JINX_RNODE_MTU];
     uint32_t sendErrors_ = 0;
     uint32_t crcErrors_ = 0;
+    uint32_t airtimeBins_[kAirtimeBins] = {};
+    size_t airtimeBin_ = 0;
+    uint64_t airtimeMinute_ = 0;
+    uint8_t airtimePercent_ = 0;
+    uint32_t airtimeHeld_ = 0;
     bool running_ = false;
     uint64_t retryAtMs_ = 0;
     bool heard_ = false;
@@ -642,6 +708,11 @@ struct Pending {
     /* The recipient hash and the encrypted rest, then the stamp once it is found. */
     RNS::Bytes propagationMessage;
     bool stamped = false;
+    /* The stamp the recipient asks of the message itself: settled (found, or none is asked), or still being
+     * searched for. Empty when none goes with the message. */
+    bool stampSettled = false;
+    bool stampSearching = false;
+    RNS::Bytes messageStamp;
 };
 
 std::deque<Outgoing> queue;
@@ -662,9 +733,6 @@ struct SenderPathAsk {
 };
 SenderPathAsk senderPathAsks[kSenderPathMemory] = {};
 uint64_t senderPathLastMs = 0;
-/* Set by receiveMessage for the packet being handled, read by provePacket right after: Reticulum hands a
- * packet to the receive callback and then asks whether to prove it. */
-bool withholdProof = false;
 char inboundText[TEXT_MAX + 1];
 
 /* The propagation node messages go to: the one set, or the nearest active one heard. */
@@ -674,6 +742,11 @@ struct PropagationNode {
     uint8_t hops = 0;
 };
 PropagationNode propagationNode;
+/* The node that last took a message or answered a collection. With the node picked from announces, anyone
+ * can announce a nearer one and so be handed every message that waits for its recipient; one that has worked
+ * is not given up for one that only says it is nearer. */
+RNS::Bytes provenNode;
+std::string provenNodePath;
 RNS::Bytes setNode;
 uint64_t setNodeRequestedMs = 0;
 uint32_t setNodeRequests = 0;
@@ -686,7 +759,29 @@ Stamp stamp;
 bool stampOpen = false;
 bool stampBuilt = false;
 uint8_t stampCandidate[STAMP_SIZE];
-uint32_t stampCost = 0;
+uint8_t stampTarget[stamps::DIGEST_LEN];
+uint64_t stampBeganMs = 0;
+/* The same for the stamp the recipient asks: its own search, since a message that goes to a propagation
+ * node carries both. */
+Stamp peerStamp;
+bool peerStampBuilt = false;
+uint8_t peerStampCandidate[STAMP_SIZE];
+uint8_t peerStampTarget[stamps::DIGEST_LEN];
+uint64_t peerStampBeganMs = 0;
+/* Which of the worker's two message stamp searches is which. */
+constexpr unsigned kStampJobPeer = 0, kStampJobNode = 1;
+
+struct Ticket {
+    RNS::Bytes peer;
+    uint8_t ticket[kTicketLen];
+    double expires = 0; // seconds since 1970
+};
+Ticket tickets[kTicketsMax];
+
+struct Unverified {
+    RNS::Bytes source, signature, signedPart;
+};
+std::deque<Unverified> unverified;
 
 enum class SyncStep : uint8_t { idle, linking, listing, getting };
 /* Collecting what the propagation node holds: ask what it holds, ask for those, then say which arrived so it
@@ -704,11 +799,6 @@ struct Sync {
 };
 Sync syncState;
 bool syncRequested = false;
-/* A collection that left a message on the node (its sender was not known yet) is repeated a few times. */
-constexpr uint8_t kSyncRetriesMax = 3;
-constexpr uint64_t kSyncRetryWaitMs = 30000;
-uint8_t syncRetries = 0;
-uint64_t syncRetryAtMs = 0;
 const char *syncResult = "";
 
 // ---------------------------------------------------------------------------------------------------------
@@ -905,6 +995,72 @@ KeyState prepareLinkKey(const RNS::Bytes &destination)
     return KeyState::ready;
 }
 
+/*
+ * What announces said that Reticulum's own store of known destinations does not hold: the link request cost
+ * and the ratchet key of each peer. Without them a restart would search link keys at the default cost for
+ * peers that ask for less (or for none), and encrypt to peers' long-term keys until they announce again.
+ */
+std::string extrasPath;
+constexpr uint32_t kExtrasMagic = 0x3158524a; // "JRX1"
+
+bool extrasDirty = false;
+uint64_t extrasSavedMs = 0;
+/* A ratchet changes with every announce of its peer: written at most this often, the first change at once. */
+constexpr uint64_t kExtrasSaveGapMs = 10ULL * 60ULL * 1000ULL;
+
+void saveExtras()
+{
+    extrasDirty = false;
+    extrasSavedMs = jinx_rns_uptime_ms() + 1U;
+    std::vector<uint8_t> data;
+    const uint32_t head[2] = {kExtrasMagic, 0};
+    data.insert(data.end(), (const uint8_t *)head, (const uint8_t *)head + sizeof(head));
+    RNS::Identity::visit_extras(
+        [](const RNS::Bytes &destination, int32_t linkCost, const RNS::Bytes &ratchet, void *context) {
+            auto &out = *static_cast<std::vector<uint8_t> *>(context);
+            if (destination.size() != HASH_LEN)
+                return;
+            uint8_t record[HASH_LEN + 3 + 32] = {};
+            memcpy(record, destination.data(), HASH_LEN);
+            const uint16_t cost = linkCost < 0 ? 0xFFFF : (uint16_t)linkCost;
+            record[HASH_LEN] = (uint8_t)(cost & 0xFF);
+            record[HASH_LEN + 1] = (uint8_t)(cost >> 8);
+            if (ratchet.size() == 32) {
+                record[HASH_LEN + 2] = 1;
+                memcpy(record + HASH_LEN + 3, ratchet.data(), 32);
+            }
+            out.insert(out.end(), record, record + sizeof(record));
+        },
+        &data);
+    const uint32_t count = (uint32_t)((data.size() - sizeof(head)) / (HASH_LEN + 3 + 32));
+    memcpy(data.data() + 4, &count, sizeof(count));
+    FILE *file = fopen(extrasPath.c_str(), "wb");
+    if (file != nullptr) {
+        fwrite(data.data(), 1, data.size(), file);
+        fclose(file);
+    }
+}
+
+void loadExtras()
+{
+    FILE *file = fopen(extrasPath.c_str(), "rb");
+    if (file == nullptr)
+        return;
+    uint32_t head[2] = {};
+    if (fread(head, sizeof(head), 1, file) == 1 && head[0] == kExtrasMagic && head[1] <= 256) {
+        uint8_t record[HASH_LEN + 3 + 32];
+        for (uint32_t i = 0; i < head[1] && fread(record, sizeof(record), 1, file) == 1; i++) {
+            const RNS::Bytes destination(record, HASH_LEN);
+            const uint16_t cost = (uint16_t)(record[HASH_LEN] | (record[HASH_LEN + 1] << 8));
+            RNS::Identity::remember_link_cost(destination, cost == 0xFFFF ? -1 : (int32_t)cost);
+            if (record[HASH_LEN + 2] == 1)
+                RNS::Identity::remember_ratchet(destination, RNS::Bytes(record + HASH_LEN + 3, 32));
+        }
+    }
+    fclose(file);
+    (void)RNS::Identity::extras_changed(); // what was just read is not news
+}
+
 bool anyInterfaceOnline()
 {
     return (tcpInterface && tcpInterface.online()) || (loraInterface && loraInterface.online());
@@ -933,6 +1089,49 @@ void requestSenderPath(const RNS::Bytes &sender)
 // Announces
 // ---------------------------------------------------------------------------------------------------------
 
+/* Ends a name at a whole character: a name cut inside a UTF-8 sequence does not decode, and LXMF then shows
+ * no name at all. */
+void cutName(char *name)
+{
+    size_t length = strlen(name);
+    /* Drop continuation bytes at the end, then the lead byte they belong to, when the sequence is short. */
+    size_t tail = 0;
+    while (tail < length && ((unsigned char)name[length - 1 - tail] & 0xC0) == 0x80)
+        tail++;
+    if (tail == length) {
+        name[0] = '\0';
+        return;
+    }
+    const unsigned char lead = (unsigned char)name[length - 1 - tail];
+    const size_t wanted = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+    if (tail != wanted)
+        name[length - 1 - tail + (lead >= 0xC0 ? 0 : 1)] = '\0';
+}
+
+/* The sender of messages shown as unverified has announced: check them now. One that fails was not written
+ * by this sender, and the chat is told. */
+void checkUnverified(const RNS::Bytes &source)
+{
+    for (auto held = unverified.begin(); held != unverified.end();) {
+        if (held->source != source) {
+            ++held;
+            continue;
+        }
+        const RNS::Identity sender = RNS::Identity::recall(source);
+        if (sender) {
+            if (sender.validate(held->signature, held->signedPart)) {
+                logf(2, "LXMF: a message shown as unverified is from <%s> as it said", source.toHex().c_str());
+            } else {
+                logf(1, "LXMF: a message shown as unverified was not signed by <%s>", source.toHex().c_str());
+                counters.rejected++;
+                if (events.message)
+                    events.message(source.data(), "[The unverified message above was NOT signed by this sender.]", false, 0, true);
+            }
+        }
+        held = unverified.erase(held);
+    }
+}
+
 class DeliveryAnnounces final : public RNS::AnnounceHandler
 {
   public:
@@ -944,9 +1143,11 @@ class DeliveryAnnounces final : public RNS::AnnounceHandler
         char name[NAME_LIMIT + 1] = {};
         if (!jinx_lxmf_parse_announce(appData.data(), appData.size(), name, sizeof(name)))
             name[0] = '\0';
+        cutName(name);
         counters.announcesReceived++;
         if (events.announce)
             events.announce(destinationHash.data(), name, RNS::Transport::hops_to(destinationHash));
+        checkUnverified(destinationHash);
     }
 };
 
@@ -972,6 +1173,9 @@ void announceNow()
     }
     counters.announcesSent++;
     lastAnnounceMs = jinx_rns_uptime_ms();
+    if (lastAnnounceMs == 0)
+        lastAnnounceMs = 1;
+    reconnectAnnounceAtMs = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -991,6 +1195,7 @@ uint64_t senderTimestampMs(double seconds)
 // Fields: what a message carries besides its text. Read straight from msgpack, borrowing from the message.
 // ---------------------------------------------------------------------------------------------------------
 
+constexpr uint64_t kFieldTicket = 0x0C;
 constexpr uint64_t kFieldTelemetry = 0x02;
 constexpr uint64_t kFieldFiles = 0x05;
 constexpr uint64_t kFieldImage = 0x06;
@@ -1138,6 +1343,100 @@ bool packMap(Pack &p, size_t &pairs)
     return false;
 }
 
+/* A number of any kind, as a double. */
+bool packNumber(Pack &p, double &value)
+{
+    if (!p.need(1))
+        return false;
+    const uint8_t type = *p.at;
+    if (type == 0xca && p.need(5)) {
+        p.at++;
+        const uint32_t bits = (uint32_t)p.be(4);
+        float single;
+        memcpy(&single, &bits, sizeof(single));
+        value = single;
+        return true;
+    }
+    if (type == 0xcb && p.need(9)) {
+        p.at++;
+        const uint64_t bits = p.be(8);
+        memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+    uint64_t whole = 0;
+    if (!packUint(p, whole))
+        return false;
+    value = (double)whole;
+    return true;
+}
+
+/*
+ * What a peer's lxmf.delivery announce says about stamps: [name, stamp cost, functionality, cost] where the
+ * second is a whole number or nil and the fourth, from LXMF 1.3.2, the same cost with a fraction. The fourth
+ * wins when it is a number (LXMF.stamp_cost_from_app_data). modern: the announce has the fourth element, so
+ * the peer checks a stamp against the message ID itself; an older one checks against a workblock expanded
+ * from it. False: no stamp is asked.
+ */
+bool peerStampCost(const RNS::Bytes &appData, uint16_t &cost, bool &modern)
+{
+    Pack p = {appData.data(), appData.data() + appData.size()};
+    size_t items = 0;
+    cost = 0;
+    modern = false;
+    if (appData.size() == 0 || !packArray(p, items) || items < 2 || !packSkip(p))
+        return false;
+    double asked = 0;
+    bool have = false;
+    if (p.need(1) && *p.at != 0xc0)
+        have = packNumber(p, asked);
+    else if (!packSkip(p))
+        return false;
+    if (items > 3) {
+        modern = true;
+        double fine = 0;
+        if (!packSkip(p))
+            return false;
+        if (p.need(1) && *p.at != 0xc0 && packNumber(p, fine)) {
+            asked = fine;
+            have = true;
+        }
+    }
+    if (!have || !(asked > 0.0))
+        return false;
+    cost = stamps::costToFp(asked);
+    return cost > 0;
+}
+
+void keepTicket(const uint8_t *from, const uint8_t *ticket, double expires)
+{
+    Ticket *slot = &tickets[0];
+    for (Ticket &held : tickets) {
+        if (held.peer && memcmp(held.peer.data(), from, HASH_LEN) == 0) {
+            slot = &held;
+            break;
+        }
+        if (held.expires < slot->expires)
+            slot = &held;
+    }
+    slot->peer = RNS::Bytes(from, HASH_LEN);
+    memcpy(slot->ticket, ticket, kTicketLen);
+    slot->expires = expires;
+}
+
+/* The ticket a peer handed out, if it is still good. Without a clock nothing says whether it is, so then
+ * there is none. */
+const uint8_t *ticketFor(const RNS::Bytes &peer)
+{
+    const double now = (double)jinx_rns_time_ms() / 1000.0;
+    if (now < 1700000000.0)
+        return nullptr;
+    for (const Ticket &held : tickets) {
+        if (held.peer && held.peer == peer && held.expires > now)
+            return held.ticket;
+    }
+    return nullptr;
+}
+
 /* Sideband's telemetry: a map of sensor to reading. The location is seven values, the first three being
  * latitude and longitude in millionths of a degree and the altitude in centimeters, each as four bytes. */
 void readTelemetry(const uint8_t *from, const uint8_t *data, size_t length)
@@ -1211,14 +1510,15 @@ std::string safeName(const uint8_t *text, size_t length, const char *fallback)
 }
 
 /* Walks a message's fields: the sender's position, and files, a picture or a voice recording to keep.
- * True when the message carried telemetry. */
-bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint64_t id, std::string &note)
+ * True when the message carried any field at all. verified: the sender's signature was checked, so a ticket
+ * in it is the sender's to hand out. */
+bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint64_t id, std::string &note, bool verified)
 {
     Pack p = {fields, fields + length};
     size_t pairs = 0;
-    bool telemetry = false;
-    if (fields == nullptr || !packMap(p, pairs))
+    if (fields == nullptr || !packMap(p, pairs) || pairs == 0)
         return false;
+    const bool telemetry = true; // what is returned wherever the walk ends
     char tag[12];
     snprintf(tag, sizeof(tag), "%08x", (unsigned)(id & 0xffffffffU));
     for (size_t i = 0; i < pairs; i++) {
@@ -1234,8 +1534,14 @@ bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint6
         if (field == kFieldTelemetry) {
             if (!packBlob(p, data, size))
                 return telemetry;
-            telemetry = true;
             readTelemetry(from, data, size);
+        } else if (field == kFieldTicket) {
+            /* [expires, ticket] */
+            double expires = 0;
+            if (!packArray(p, items) || items != 2 || !packNumber(p, expires) || !packBlob(p, data, size))
+                return telemetry;
+            if (verified && size == kTicketLen)
+                keepTicket(from, data, expires);
         } else if (field == kFieldFiles) {
             /* a list of [name, bytes] */
             if (!packArray(p, items))
@@ -1321,13 +1627,20 @@ void deliveredAdd(uint64_t id)
     }
 }
 
-/* A message from its sender hash on: the recipient hash is implied. collected: from a propagation node,
- * which has no sender to try again. False: not taken, and worth offering again (the sender is not known yet). */
-bool receiveMessage(const RNS::Bytes &data, bool collected = false)
+/*
+ * A message from its sender hash on: the recipient hash is implied.
+ *
+ * A message whose sender has not announced yet cannot have its signature checked. As LXMF does, it is taken
+ * all the same and shown marked unverified (LXMessage: signature_validated False, SOURCE_UNKNOWN), and the
+ * packet or transfer that brought it is proven: holding it back made senders report failure, or report
+ * delivery of what was then thrown away. The sender's announce is asked for, and the signature is checked
+ * when it comes.
+ */
+void receiveMessage(const RNS::Bytes &data)
 {
     if (data.size() <= kOverhead || data.size() > kMessageMax) {
         counters.rejected++;
-        return true;
+        return;
     }
     const RNS::Bytes sourceHash = data.mid(0U, JINX_LXMF_HASH_LEN);
     const RNS::Bytes signature = data.mid(JINX_LXMF_HASH_LEN, JINX_LXMF_SIGNATURE_LEN);
@@ -1337,24 +1650,7 @@ bool receiveMessage(const RNS::Bytes &data, bool collected = false)
     if (!jinx_lxmf_unpack_payload(payloadBytes, payloadLen, &payload)) {
         counters.rejected++;
         logf(1, "LXMF: dropped a malformed message");
-        return true;
-    }
-    RNS::Identity source = RNS::Identity::recall(sourceHash);
-    if (!source && collected) {
-        /* Its signature cannot be checked yet. The sender's announce is asked for and the message is left
-         * on the node: the next collection, a little later, can check it. */
-        requestSenderPath(sourceHash);
-        logf(1, "LXMF: a collected message is from a sender not heard yet; it stays on the node for now");
-        return false;
-    }
-    if (!source) {
-        /* Its signature can't be checked yet. Leave it unproven so the sender tries again, and ask for the
-         * path that brings back the sender's announce, so the next try can be verified. */
-        withholdProof = true;
-        requestSenderPath(sourceHash);
-        counters.rejected++;
-        logf(1, "LXMF: held back a message from an unannounced sender; asked for its path");
-        return false;
+        return;
     }
     /* The signature covers the payload without any stamp, which differs from the payload as sent only in
      * its first byte. */
@@ -1363,7 +1659,7 @@ bool receiveMessage(const RNS::Bytes &data, bool collected = false)
     if (signedBytes == nullptr ||
         jinx_lxmf_signed_payload(payloadBytes, &payload, signedBytes, payload.signed_len) == 0U) {
         counters.rejected++;
-        return true;
+        return;
     }
     RNS::Bytes hashedPart(inbound.hash());
     hashedPart.append(sourceHash);
@@ -1371,49 +1667,61 @@ bool receiveMessage(const RNS::Bytes &data, bool collected = false)
     RNS::Bytes signedPart(hashedPart);
     const RNS::Bytes messageHash = RNS::Identity::full_hash(hashedPart);
     signedPart.append(messageHash);
-    if (!source.validate(signature, signedPart)) {
+    RNS::Identity source = RNS::Identity::recall(sourceHash);
+    if (source && !source.validate(signature, signedPart)) {
         counters.rejected++;
         logf(1, "LXMF: dropped a message with an invalid signature");
-        return true;
+        return;
     }
+    const bool verified = (bool)source;
     const uint64_t id = messageId(messageHash);
     if (deliveredHas(id))
-        return true; // delivered before: proven again, shown once
+        return; // delivered before: proven again, shown once
     deliveredAdd(id);
+    if (!verified) {
+        requestSenderPath(sourceHash);
+        if (signedPart.size() <= kUnverifiedBytesMax) {
+            if (unverified.size() >= kUnverifiedMax)
+                unverified.pop_front();
+            unverified.push_back({sourceHash, signature, signedPart});
+        }
+        logf(1, "LXMF: a message from <%s>, not heard yet: shown as unverified; asked for its announce", sourceHash.toHex().c_str());
+    }
     size_t used = 0U;
     if (payload.title[0] != '\0')
         used = (size_t)snprintf(inboundText, sizeof(inboundText), "%s\n", payload.title);
     bool truncated = payload.truncated;
     jinx_lxmf_copy_text(payload.content, payload.content_len, &inboundText[used], sizeof(inboundText) - used, &truncated);
     std::string note;
-    const bool telemetry = readFields(sourceHash.data(), payload.fields, payload.fields_len, id, note);
-    if (inboundText[0] == '\0' && note.empty() && telemetry)
-        return true; // a position and nothing to read: it has gone to the map
+    const bool fields = readFields(sourceHash.data(), payload.fields, payload.fields_len, id, note, verified);
+    if (inboundText[0] == '\0' && note.empty() && fields) {
+        /* Fields and nothing to read: a position (it has gone to the map), a telemetry request, an icon, a
+         * ticket. What programs say to each other is not a message to show. */
+        return;
+    }
     if (!note.empty()) {
         const size_t have = strlen(inboundText);
         snprintf(inboundText + have, sizeof(inboundText) - have, "%s", have ? note.c_str() : note.c_str() + 1);
     }
     if (inboundText[0] == '\0')
-        strcpy(inboundText, "(no text)"); // fields this does not know
+        strcpy(inboundText, "(no text)");
     counters.received++;
     if (events.message)
-        events.message(sourceHash.data(), inboundText, truncated, senderTimestampMs(payload.timestamp_s));
-    return true;
+        events.message(sourceHash.data(), inboundText, truncated, senderTimestampMs(payload.timestamp_s), verified);
 }
 
-/* Proves every message except one held back by receiveMessage. */
+/* Every packet that reaches the delivery destination is proven, as LXMF does (PROVE_ALL): the proof says the
+ * packet arrived, not that its sender is known. */
 bool provePacket(const RNS::Packet &)
 {
-    const bool prove = !withholdProof;
-    withholdProof = false;
-    return prove;
+    return true;
 }
 
 /* An opportunistic packet leaves the recipient hash out, since it is the destination the packet was
  * addressed to. */
 void receivePacket(const RNS::Bytes &data, const RNS::Packet &)
 {
-    (void)receiveMessage(data);
+    receiveMessage(data);
 }
 
 /* Over a link the whole message arrives, recipient hash first. This is how an LXMF client sends by default. */
@@ -1421,7 +1729,7 @@ void receiveWhole(const RNS::Bytes &data)
 {
     if (data.size() <= JINX_LXMF_HASH_LEN || !inbound || data.mid(0U, JINX_LXMF_HASH_LEN) != inbound.hash())
         return;
-    (void)receiveMessage(data.mid(JINX_LXMF_HASH_LEN));
+    receiveMessage(data.mid(JINX_LXMF_HASH_LEN));
 }
 
 void receiveOverLink(const RNS::Bytes &data, const RNS::Packet &)
@@ -1477,8 +1785,6 @@ void resourceConcluded(const RNS::Resource &resource)
     if (resource.status() != RNS::Type::Resource::COMPLETE)
         return;
     receiveWhole(resource.data());
-    /* A resource is proven by the transfer itself: a held-back one must not carry over to the next packet. */
-    withholdProof = false;
 }
 
 void linkEstablished(RNS::Link &link)
@@ -1507,15 +1813,25 @@ void linkEstablished(RNS::Link &link)
 // Sending
 // ---------------------------------------------------------------------------------------------------------
 
+void nodeProven();
+
 void conclude(uint32_t id, Delivery state, const char *reason)
 {
     if (!pending.active || pending.id != id)
         return;
     pending.active = false;
+    /* Whatever was still being searched for this message is no longer wanted. */
+    if (pending.stampSearching)
+        stamper::messageStampDrop(kStampJobPeer);
+    if (stampOpen)
+        stamper::messageStampDrop(kStampJobNode);
+    stampOpen = false;
     if (state == DELIVERED)
         counters.delivered++;
-    else if (state == HELD)
+    else if (state == HELD) {
         counters.held++;
+        nodeProven();
+    }
     else
         counters.failed++;
     if (events.delivery)
@@ -1537,7 +1853,7 @@ void reportSent()
  * exactly this, and a link carries it with the recipient hash in front. Built from the time the message was
  * queued, so that every attempt is the same message to whoever receives two of them.
  */
-bool buildMessage(RNS::Bytes &message)
+bool buildMessage(RNS::Bytes &message, RNS::Bytes *messageHash = nullptr)
 {
     const size_t room = pending.text.size() + 32U;
     RNS::Bytes payload;
@@ -1559,11 +1875,94 @@ bool buildMessage(RNS::Bytes &message)
     hashedPart.append(inbound.hash());
     hashedPart.append(payload);
     RNS::Bytes signedPart(hashedPart);
-    signedPart.append(RNS::Identity::full_hash(hashedPart));
+    const RNS::Bytes hash = RNS::Identity::full_hash(hashedPart);
+    signedPart.append(hash);
+    if (messageHash != nullptr)
+        *messageHash = hash;
     message = inbound.hash();
     message.append(inbound.identity().sign(signedPart));
-    message.append(payload);
+    if (pending.messageStamp && payload.size() > 0 && payload.data()[0] == 0x94) {
+        /* The stamp is a fifth element of the payload, which the signature and the message ID do not
+         * cover (LXMessage.pack). */
+        const uint8_t head[3] = {0x95, 0xc4, (uint8_t)pending.messageStamp.size()};
+        message.append(head, 1);
+        message.append(payload.data() + 1, payload.size() - 1);
+        message.append(head + 1, 2);
+        message.append(pending.messageStamp);
+    } else {
+        message.append(payload);
+    }
     return true;
+}
+
+/*
+ * The stamp the recipient asks of every message, announced with its name (LXMF: stamp cost). A message
+ * without it is thrown away by the recipient after the packet was proven, so it would show as delivered and
+ * never be read. True when the message can go: the stamp is found, or a ticket of the recipient stands in
+ * for it, or none is asked. False while the search runs (peerStampStep), or when the message was given up.
+ */
+bool messageStampSettled()
+{
+    if (pending.stampSettled)
+        return true;
+    if (pending.stampSearching)
+        return false;
+    /* What the recipient asks is in its announce; until that is heard nothing can be sent anyway. */
+    if (!RNS::Identity::recall(pending.destination))
+        return true;
+    uint16_t cost = 0;
+    bool modern = false;
+    if (!peerStampCost(RNS::Identity::recall_app_data(pending.destination), cost, modern)) {
+        pending.stampSettled = true;
+        return true;
+    }
+    RNS::Bytes message, messageHash;
+    if (!buildMessage(message, &messageHash)) {
+        conclude(pending.id, FAILED, "could not be packed");
+        return false;
+    }
+    if (const uint8_t *ticket = ticketFor(pending.destination)) {
+        RNS::Bytes material(ticket, kTicketLen);
+        material.append(messageHash);
+        pending.messageStamp = RNS::Identity::truncated_hash(material);
+        pending.stampSettled = true;
+        logf(2, "LXMF: message 0x%08x: stamped with the recipient's ticket", (unsigned)pending.id);
+        return true;
+    }
+    if (cost > kPeerStampCostMax) {
+        conclude(pending.id, FAILED, "the recipient asks for too costly a stamp");
+        return false;
+    }
+    peerStampBuilt = false;
+    if (!peerStamp.start(messageHash.data(), messageHash.size(), modern ? 0U : kStampRoundsLegacy) ||
+        !jinx_rns_random(peerStampCandidate, sizeof(peerStampCandidate))) {
+        conclude(pending.id, FAILED, "stamp could not be made");
+        return false;
+    }
+    stamps::target(cost, peerStampTarget);
+    peerStampBeganMs = jinx_rns_uptime_ms();
+    pending.stampSearching = true;
+    logf(2, "LXMF: message 0x%08x: the recipient asks for a stamp worth %u.%u; searching", (unsigned)pending.id,
+         (unsigned)(cost >> 8), (unsigned)((cost & 0xFFU) * 10U / 256U));
+    return false;
+}
+
+/* Follows the search for the recipient's stamp, which the background worker does. Runs on every pass. */
+void peerStampStep()
+{
+    if (!peerStampBuilt) {
+        peerStampBuilt = peerStamp.build(kStampSliceRounds);
+        return;
+    }
+    uint8_t found[STAMP_SIZE];
+    if (stamper::messageStamp(kStampJobPeer, pending.id, peerStamp, peerStampTarget, peerStampCandidate, found) != stamper::READY)
+        return;
+    logf(2, "LXMF: message 0x%08x: stamp for the recipient found in %u s", (unsigned)pending.id,
+         (unsigned)((jinx_rns_uptime_ms() - peerStampBeganMs) / 1000ULL));
+    pending.messageStamp = RNS::Bytes(found, sizeof(found));
+    pending.stampSearching = false;
+    pending.stampSettled = true;
+    lastProcessMs = 0;
 }
 
 RNS::Destination deliveryDestination(const RNS::Identity &peer)
@@ -1740,6 +2139,8 @@ void processPropagated();
 
 void processOutbound()
 {
+    if (!messageStampSettled())
+        return;
     if (pending.propagated) {
         processPropagated();
         return;
@@ -1780,7 +2181,7 @@ void processOutbound()
             processPropagated();
             return;
         }
-        if (pending.text.size() + pending.fields.size() + kOverhead + 16U <= JINX_LXMF_PACKET_MAX) {
+        if (pending.text.size() + pending.fields.size() + pending.messageStamp.size() + kOverhead + 18U <= JINX_LXMF_PACKET_MAX) {
             logf(2, "LXMF: message 0x%08x: no link; sending it as single packets", (unsigned)pending.id);
             pending.opportunistic = true;
             pending.attempts = 0U;
@@ -1845,12 +2246,37 @@ RNS::Destination propagationDestination(const RNS::Identity &node)
     return RNS::Destination(node, RNS::Type::Destination::OUT, RNS::Type::Destination::SINGLE, kAppName, kPropagationAspect);
 }
 
+void loadProvenNode()
+{
+    provenNode = RNS::Bytes();
+    uint8_t hash[HASH_LEN];
+    FILE *file = fopen(provenNodePath.c_str(), "rb");
+    if (file != nullptr) {
+        if (fread(hash, sizeof(hash), 1, file) == 1)
+            provenNode = RNS::Bytes(hash, sizeof(hash));
+        fclose(file);
+    }
+}
+
+/* The node in use did what a propagation node does. */
+void nodeProven()
+{
+    if (!propagationNode.destination || propagationNode.destination == provenNode)
+        return;
+    provenNode = propagationNode.destination;
+    FILE *file = fopen(provenNodePath.c_str(), "wb");
+    if (file != nullptr) {
+        fwrite(provenNode.data(), 1, provenNode.size(), file);
+        fclose(file);
+    }
+}
+
 void usePropagationNode(const PropagationNode &node)
 {
     if (node.destination != propagationNode.destination) {
         if (node.destination)
-            logf(2, "LXMF: propagation node <%s>, %u hops, stamp cost %u", node.destination.toHex().c_str(), (unsigned)node.hops,
-                 (unsigned)node.info.stamp_cost);
+            logf(2, "LXMF: propagation node <%s>, %u hops, stamp cost %u.%u", node.destination.toHex().c_str(), (unsigned)node.hops,
+                 (unsigned)(node.info.stamp_cost_fp >> 8), (unsigned)((node.info.stamp_cost_fp & 0xFFU) * 10U / 256U));
         else
             logf(2, "LXMF: no propagation node now");
     }
@@ -1869,10 +2295,18 @@ class PropagationAnnounces final : public RNS::AnnounceHandler
             return;
         const uint8_t hops = RNS::Transport::hops_to(destinationHash);
         const bool current = propagationNode.destination == destinationHash;
-        if (!info.active) {
+        /* Among nodes picked from announces: the one that has worked before all others, and otherwise the
+         * nearest whose stamp this device would make. A nearer node does not replace the proven one. */
+        const bool proven = provenNode && destinationHash == provenNode;
+        const bool currentProven = provenNode && propagationNode.destination == provenNode;
+        const bool usable = setNode || info.stamp_cost_fp <= kStampCostAutoMax;
+        if (!info.active || (current && !usable)) {
             if (current)
                 usePropagationNode(PropagationNode());
-        } else if (current || !propagationNode.destination || hops < propagationNode.hops) {
+        } else if (!usable) {
+            return;
+        } else if (current || !propagationNode.destination || (proven && !currentProven) ||
+                   (!currentProven && hops < propagationNode.hops)) {
             PropagationNode node;
             node.destination = destinationHash;
             node.info = info;
@@ -1928,7 +2362,7 @@ bool preparePropagation()
         conclude(pending.id, FAILED, "could not be packed");
         return false;
     }
-    if (propagationNode.info.stamp_cost > (setNode ? kStampCostMax : kStampCostAutoMax)) {
+    if (propagationNode.info.stamp_cost_fp > (setNode ? kStampCostMax : kStampCostAutoMax)) {
         conclude(pending.id, FAILED, "the propagation node asks for too costly a stamp");
         return false;
     }
@@ -1936,13 +2370,18 @@ bool preparePropagation()
     lxmfData.append(deliveryDestination(peer).encrypt(message));
     const RNS::Bytes transientId = RNS::Identity::full_hash(lxmfData);
     stampBuilt = false;
-    if (!stamp.start(transientId.data(), transientId.size(), STAMP_ROUNDS_PROPAGATION) ||
+    /* A node on LXMF 1.3.2 checks against the transient ID itself; an older one against a workblock of a
+     * thousand rounds expanded from it. */
+    if (!stamp.start(transientId.data(), transientId.size(), propagationNode.info.modern ? 0U : STAMP_ROUNDS_PROPAGATION) ||
         !jinx_rns_random(stampCandidate, sizeof(stampCandidate))) {
         conclude(pending.id, FAILED, "stamp could not be made");
         return false;
     }
     stampOpen = true;
-    stampCost = propagationNode.info.stamp_cost;
+    stampBeganMs = jinx_rns_uptime_ms();
+    stamps::target((uint16_t)propagationNode.info.stamp_cost_fp, stampTarget);
+    logf(2, "LXMF: message 0x%08x: the propagation node asks for a stamp worth %u.%u; searching", (unsigned)pending.id,
+         (unsigned)(propagationNode.info.stamp_cost_fp >> 8), (unsigned)((propagationNode.info.stamp_cost_fp & 0xFFU) * 10U / 256U));
     pending.propagationMessage = lxmfData;
     pending.attempts = 0U;
     return true;
@@ -1955,8 +2394,12 @@ void stampStep()
         stampBuilt = stamp.build(kStampSliceRounds);
         return;
     }
-    if (!stamp.search(stampCost, stampCandidate, kStampSliceAttempts))
+    uint8_t found[STAMP_SIZE];
+    if (stamper::messageStamp(kStampJobNode, pending.id, stamp, stampTarget, stampCandidate, found) != stamper::READY)
         return;
+    memcpy(stampCandidate, found, sizeof(found));
+    logf(2, "LXMF: message 0x%08x: stamp for the propagation node found in %u s", (unsigned)pending.id,
+         (unsigned)((jinx_rns_uptime_ms() - stampBeganMs) / 1000ULL));
     stampOpen = false;
     pending.propagationMessage.append(stampCandidate, sizeof(stampCandidate));
     pending.stamped = true;
@@ -2142,21 +2585,10 @@ void syncReceived(const jinx_lxmf_blob_t *items, size_t count)
         const RNS::Bytes lxmfData(items[i].data, items[i].len);
         if (lxmfData.size() > JINX_LXMF_HASH_LEN && lxmfData.mid(0U, JINX_LXMF_HASH_LEN) == inbound.hash()) {
             const RNS::Bytes plain = inbound.decrypt(lxmfData.mid(JINX_LXMF_HASH_LEN));
-            bool taken = true;
             if (plain) {
                 const uint32_t before = counters.received;
-                taken = receiveMessage(plain, true);
+                receiveMessage(plain);
                 counters.collected += counters.received - before;
-            }
-            /* Nothing is proven here: a held-back message must not carry over to the next packet. */
-            withholdProof = false;
-            if (!taken) {
-                /* Left on the node, and asked for again a few times while its sender is looked up. */
-                if (syncRetries < kSyncRetriesMax) {
-                    syncRetries++;
-                    syncRetryAtMs = jinx_rns_uptime_ms() + kSyncRetryWaitMs;
-                }
-                continue;
             }
         }
         memcpy(&haves[haveCount * JINX_LXMF_TRANSIENT_ID_LEN], RNS::Identity::full_hash(lxmfData).data(),
@@ -2192,8 +2624,10 @@ void syncAnswered(const RNS::RequestReceipt &receipt)
         finishSync("the node refused this identity");
     else if (error != 0U)
         finishSync("the node refused the request");
-    else if (syncState.step == SyncStep::listing)
+    else if (syncState.step == SyncStep::listing) {
+        nodeProven();
         syncListed(items, count);
+    }
     else
         syncReceived(items, count);
 }
@@ -2227,12 +2661,8 @@ void processSync()
         /* Unasked, only from a node that was set by hand. */
         const bool due = config.syncSeconds != 0 && setNode &&
                          (syncState.lastMs == 0 || now - syncState.lastMs >= (uint64_t)config.syncSeconds * 1000ULL);
-        const bool again = syncRetryAtMs != 0 && now >= syncRetryAtMs;
-        if (!asked && !due && !again)
+        if (!asked && !due)
             return;
-        syncRetryAtMs = 0;
-        if (asked || due)
-            syncRetries = 0;
         const uint8_t rounds = syncState.rounds;
         syncState = Sync();
         syncState.rounds = rounds;
@@ -2316,6 +2746,8 @@ void tickMessages()
     const uint64_t now = jinx_rns_uptime_ms();
     if (pending.active && pending.propagated && stampOpen)
         stampStep();
+    if (pending.active && pending.stampSearching)
+        peerStampStep();
     /* A link waiting for its key is looked at again shortly: the key takes about a second to find. */
     const uint64_t interval = linkKeyWanted ? kKeyPollMs : kProcessingIntervalMs;
     if (lastProcessMs != 0 && now - lastProcessMs < interval && !(queue.size() && !pending.active))
@@ -2400,6 +2832,8 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
         return false;
     events = handlers;
     config = wanted;
+    config.name[NAME_LIMIT] = '\0';
+    cutName(config.name);
     if (created)
         *created = false;
     try {
@@ -2444,6 +2878,10 @@ bool start(const Config &wanted, const Events &handlers, const uint8_t *key, uin
         }
         deliveredPath = std::string(config.storage) + "/lxmf_delivered.bin";
         deliveredLoad();
+        extrasPath = std::string(config.storage) + "/peer_extras.bin";
+        loadExtras();
+        provenNodePath = std::string(config.storage) + "/pnode_proven.bin";
+        loadProvenNode();
         setNode = RNS::Bytes();
         if (strlen(config.propagationNode) == 2 * HASH_LEN)
             setNode.assignHex(config.propagationNode);
@@ -2523,10 +2961,24 @@ void loop()
         reticulum.loop();
         followAnnounceStamp();
         sendStampedPathRequests();
+        if (RNS::Identity::extras_changed())
+            extrasDirty = true;
+        if (extrasDirty && (extrasSavedMs == 0 || jinx_rns_uptime_ms() - extrasSavedMs > kExtrasSaveGapMs))
+            saveExtras();
         /* An announce before an interface is up has nowhere to go. */
         const bool online = anyInterfaceOnline();
-        if (online && !wasOnline)
+        const uint64_t nowMs = jinx_rns_uptime_ms();
+        if (online && !wasOnline) {
+            /* The first time, and after a long enough while, at once; otherwise when the gap is over. */
+            if (lastAnnounceMs == 0 || nowMs - lastAnnounceMs >= kReconnectAnnounceGapMs)
+                announceRequested = true;
+            else
+                reconnectAnnounceAtMs = lastAnnounceMs + kReconnectAnnounceGapMs;
+        }
+        if (reconnectAnnounceAtMs != 0 && nowMs >= reconnectAnnounceAtMs) {
+            reconnectAnnounceAtMs = 0;
             announceRequested = true;
+        }
         wasOnline = online;
         if (online && config.announceSeconds != 0 &&
             jinx_rns_uptime_ms() - lastAnnounceMs > (uint64_t)config.announceSeconds * 1000ULL)
@@ -2595,6 +3047,7 @@ void setName(const char *name)
 {
     strncpy(config.name, name ? name : "", NAME_LIMIT);
     config.name[NAME_LIMIT] = '\0';
+    cutName(config.name);
     if (isRunning)
         announceRequested = true;
 }
@@ -2615,7 +3068,8 @@ void status(Status &out)
         strncpy(out.propagationNode, propagationNode.destination.toHex().c_str(), sizeof(out.propagationNode) - 1);
         out.propagationNode[sizeof(out.propagationNode) - 1] = '\0';
         out.propagationHops = propagationNode.hops;
-        out.propagationCost = propagationNode.info.stamp_cost;
+        out.propagationProven = provenNode && propagationNode.destination == provenNode;
+        out.propagationCost = (propagationNode.info.stamp_cost_fp + 255U) / 256U;
     }
     strncpy(out.tcpHost, config.tcpHost, sizeof(out.tcpHost) - 1);
     out.tcpPort = config.tcpPort;
@@ -2634,8 +3088,11 @@ void status(Status &out)
             out.loraSnr = loraImpl->snr();
             out.loraCrcErrors = loraImpl->crcErrors();
             out.loraSendErrors = loraImpl->sendErrors();
+            out.loraAirtimeHeld = loraImpl->airtimeHeld();
+            out.loraAirtimeUsed = (uint8_t)((loraImpl->airtimeUsedMs() + 35999U) / 36000U);
         }
         out.paths = (uint32_t)RNS::Transport::new_path_table().size();
+        out.linkRequestsDropped = RNS::Link::requests_dropped();
         stamper::AnnounceState stampState;
         stamper::announceState(stampState);
         out.stampValue = stampState.have ? stampState.value : 0;
@@ -2736,11 +3193,18 @@ void collect()
     }
 }
 
+uint32_t announcesSent()
+{
+    return counters.announcesSent;
+}
+
 void persist()
 {
     if (!instanceCreated)
         return;
     try {
+        if (RNS::Identity::extras_changed() || extrasDirty)
+            saveExtras();
         RNS::Transport::persist_data();
     } catch (const std::exception &failure) {
         logf(0, "Reticulum: not saved: %s", failure.what());

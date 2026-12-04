@@ -943,29 +943,20 @@ private:
 
 	/* -------- POLICY HELPERS -------- */
 
-	// Clean out any records with timestamp in the future.
+	// JinxMesh: a record with a timestamp in the future is kept and counted as written now. It used to be
+	// dropped, and on a device without a clock that is every record after a restart: the clock starts
+	// again from the last time saved, which is earlier than the time the newest records were written at.
+	// What the device knew of its peers was gone with each restart.
 	size_t sweep()
 	{
-		size_t evicted = 0;
 		uint32_t current_time = microStore::time();
-		using KTSAlloc = rebind_alloc<KeyType>;
-		KTSAlloc kts_alloc(_alloc);
-		std::vector<KeyType, KTSAlloc> evict(kts_alloc);
-		evict.reserve(_index.size());
 		for (auto& kv : _index) {
 			if (kv.second.timestamp > current_time) {
-				USTORE_LOG("[ustore] sweep: removing record with timestamp %u seconds in the future\n", kv.second.timestamp - current_time);
-				evict.push_back(kv.first);
+				USTORE_LOG("[ustore] sweep: record with timestamp %u seconds in the future counts as written now\n", kv.second.timestamp - current_time);
+				kv.second.timestamp = current_time;
 			}
 		}
-		for (auto& key : evict) {
-			_index.erase(key);
-			++evicted;
-		}
-		// Record(s) evicted so increment _dead_since_compact
-		_dead_since_compact += evicted;
-		if (evicted > 0) USTORE_LOG("[ustore] sweep: evicted %lu records\n", evicted);
-		return evicted;
+		return 0;
 	}
 
 	bool is_ttl_expired(uint32_t ts, uint32_t record_ttl) const

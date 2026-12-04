@@ -120,6 +120,16 @@ namespace RNS {
 		// asks for none).
 		static int32_t recall_link_cost(const Bytes& destination_hash);
 		static void remember_link_cost(const Bytes& destination_hash, int32_t cost);
+		// JinxMesh: the ratchet key a destination last announced (32 bytes), or none. What is sent to the
+		// destination outside a link is encrypted to it, as Destination.encrypt does in the reference.
+		static Bytes recall_ratchet(const Bytes& destination_hash);
+		static void remember_ratchet(const Bytes& destination_hash, const Bytes& ratchet);
+		// What is remembered beside the known destinations, for whoever stores it across a restart: calls
+		// visit(destination hash, link cost or -1, ratchet or empty) for each. extras_changed() says
+		// whether anything changed since it was last asked.
+		static void visit_extras(void (*visit)(const Bytes& destination_hash, int32_t link_cost, const Bytes& ratchet, void* context), void* context);
+		static bool extras_changed();
+		const Bytes encrypt(const Bytes& plaintext, const Bytes& ratchet) const;
 
 		/*
 		Get a SHA-256 hash of passed data.

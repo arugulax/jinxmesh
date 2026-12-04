@@ -58,6 +58,11 @@ typedef struct {
     uint16_t stamp_value;   // what it is worth, in 1/256 of a bit; 0 while there is none yet
     uint8_t stamp_working;  // the search still runs: for the first stamp, or for a better one
     uint32_t stamp_tries_k; // candidates tried so far, in thousands
+    uint8_t pnode_proven;   // the propagation node in use has taken a message or answered a collection before
+    uint8_t airtime_limit;  // percent of any hour the LoRa radio may send; 0: no limit
+    uint8_t airtime_used;   // percent of the last hour it did send
+    uint32_t airtime_held;  // packets not sent because the limit was reached
+    uint32_t link_requests_dropped; // inbound link requests left unanswered because too many came in
 } jinxmesh_rns_status_t;
 
 /// 1 when filled, 0 when this build has no Reticulum.
@@ -79,7 +84,7 @@ int jinxmesh_rns_find_path(uint32_t node);
 /// number. 1 when added or already there.
 int jinxmesh_rns_add_peer(const char *address, const char *name, uint32_t *node);
 /// Sets one of: name, tcp_host, tcp_port, lora, frequency_hz, bandwidth_hz, spreading_factor, coding_rate,
-/// power_dbm, announce_s, transport, pnode (an address, "auto" or "none"), sync_s, share_position, lora_network, lora_passphrase, tcp_network, tcp_passphrase. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
+/// power_dbm, airtime_percent (0 to 100, or "auto": the region's duty cycle), announce_s, transport, pnode (an address, "auto" or "none"), sync_s, share_position, lora_network, lora_passphrase, tcp_network, tcp_passphrase. Kept in /prefs/rns.cfg; all but the name take effect at the next start. 1 when taken.
 int jinxmesh_rns_set(const char *key, const char *value);
 
 #ifdef __cplusplus

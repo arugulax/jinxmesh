@@ -186,6 +186,8 @@ namespace RNS {
 		// stamp, so it is searched for beforehand. Keys set here (32 bytes each, the X25519 private key and
 		// the Ed25519 seed) are used by the next link opened from this side, once.
 		static void set_next_initiator_keys(const Bytes& prv_bytes, const Bytes& sig_prv_bytes);
+		// JinxMesh: link requests left unanswered because too many came in (see validate_request).
+		static uint32_t requests_dropped();
 
 	public:
 		void load_peer(const Bytes& peer_pub_bytes, const Bytes& peer_sig_pub_bytes);

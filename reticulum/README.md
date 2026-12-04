@@ -38,14 +38,15 @@ types) and `RnsPort.h` (plain C: clock, random bytes, radio).
 
 | | |
 |---|---|
-| Messages | LXMF over a link, as single packets, and as resources for long ones; each taken once |
-| Propagation node | leaves a message for whoever is away (with the stamp the node asks for) and collects what is held for this device |
+| Messages | LXMF over a link, as single packets, and as resources for long ones; each taken once. A message carries the stamp its recipient asks for (or the recipient's ticket). One from a sender not heard yet is shown marked unverified and checked when the sender announces |
+| Network stamps | what Reticulum 1.6.2 and later ask of every announce, path request and link request, made by a background worker (`jinx/RnsStamps.*`, `jinx/RnsStamper.*`). The announce stamp takes minutes on the device, once per identity; until it is found only older releases hear the device. Peers on older releases, which send no stamps, are served as before |
+| Propagation node | leaves a message for whoever is away (with the stamp the node asks for) and collects what is held for this device. With no node set, the nearest one heard is used, and one that has worked before is kept |
 | Positions | the sender's position from Sideband's telemetry goes on the map; the own one can go with every message |
 | Attachments | files, pictures and voice recordings that come with a message are stored in `/attachments/<sender>/` on the card |
 | Paper messages | a message as an `lxm://` address, shown as a QR code |
 | Access codes | network name and passphrase per interface (Reticulum's IFAC) |
-| Relaying | off by default (a leaf); can be switched on (a transport node) |
-| Radio | LR1110, RNode on-air framing, so RNode devices are peers; default 915.000 MHz, 125 kHz, SF8, 4/5, 14 dBm |
+| Relaying | off by default (a leaf); can be switched on (a transport node). A relay passes stamps on and does not check them |
+| Radio | LR1110, RNode on-air framing, so RNode devices are peers; default 125 kHz, SF8, 4/5, 14 dBm on 915.000 MHz, or on the middle of the band of the Meshtastic region the device is set to (869.525 MHz for EU_868). `airtime_percent` limits the share of an hour spent sending (default: the region's duty cycle) |
 
 Not there: NomadNet pages, voice calls, group chats, acting as a propagation node, an RNode interface for a
 phone.
@@ -60,7 +61,7 @@ On the internal file system:
 | `/prefs/rns-identity` | the device's private key, 64 bytes. It is the device's address; it never leaves the device |
 | `/prefs/rns-peers` | which node number stands for which LXMF address |
 | `/prefs/rns-clock` | the last time of day known, for starts without a clock |
-| `/rns/` | Reticulum's own state: paths, known destinations, delivered message IDs |
+| `/rns/` | Reticulum's own state: paths, known destinations, delivered message IDs; and `announce_stamp.bin` (the announce stamp), `peer_extras.bin` (peers' link costs and ratchet keys), `pnode_proven.bin` (the propagation node that last worked) |
 
 The identity file and the passphrases in `rns.cfg` are stored as they are, not encrypted.
 
@@ -92,6 +93,12 @@ Changes to the vendored library, each marked `JinxMesh:` in the source:
 - `Cryptography/*`: SHA-256, SHA-512, HMAC, AES-CBC, Ed25519 and X25519 on the Crypto library the firmware
   already carries; random bytes from the firmware's hardware generator.
 - `Utilities/OS.h`: one clock for both platforms, kept by the firmware (`jinx_rns_time_ms`).
+- `Identity.*`, `Destination.*`, `Transport.*`, `Link.*`: network stamps of RNS 1.6 (announce extension, path
+  request stamps and their relaying, preset link request keys, the link cost and ratchet a peer announced,
+  encryption to that ratchet), stored app data that follows a peer's announces, and an allowance on answered
+  link requests.
+- `microStore/Utility.h`, `FileStore.h`: record times from the firmware's clock, and records "from the
+  future" kept: time since start made every stored record look so after a restart.
 - `Utilities/Memory.cpp`: heap figures from the firmware, no pool allocators.
 - `Reticulum.cpp`: no software random generator to seed, no time-offset file.
 - `microStore/Adapters/PosixFileSystem.h`: the file system is the firmware's; it is neither mounted nor

@@ -23,8 +23,11 @@ constexpr uint32_t STAMP_ROUNDS_PROPAGATION = 1000;
 class Stamp
 {
   public:
-    /// Material is at most 32 bytes.
+    /// Material is at most 32 bytes. rounds 0: the workblock is the material itself, as LXMF 1.3.2 and
+    /// later make and check stamps.
     bool start(const uint8_t *material, size_t length, uint32_t rounds);
+    /// SHA-256(workblock || candidate), for a search against a fractional cost (RnsStamps.h).
+    void digest(const uint8_t candidate[STAMP_SIZE], uint8_t out[32]) const;
     /// Building the workblock takes a while (well under a millisecond a round), so it is done in slices.
     /// True when it is whole.
     bool build(uint32_t maxRounds);

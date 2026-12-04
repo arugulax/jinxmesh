@@ -14,6 +14,7 @@
  * worker is a FreeRTOS task at idle priority; in the simulator it is a thread.
  */
 
+#include "LxmfStamp.h"
 #include "RnsStamps.h"
 
 namespace jinxrns
@@ -25,6 +26,7 @@ constexpr size_t HASH_LEN = 16;
 constexpr size_t ANNOUNCE_MATERIAL_MAX = 128;
 
 enum Answer { READY, WORKING, BUSY };
+constexpr unsigned MESSAGE_STAMP_KINDS = 2;
 
 void start();
 void stop();
@@ -65,6 +67,16 @@ Answer linkKey(const uint8_t destination[HASH_LEN], const uint8_t signingPublic[
                uint8_t privateKey[32], uint8_t publicKey[32]);
 /// Gives up a key that is no longer wanted.
 void linkKeyDrop(const uint8_t destination[HASH_LEN]);
+
+/*
+ * A 32-byte LXMF stamp: the one a recipient asks of a message, or the one a propagation node asks. `prepared`
+ * holds the workblock (built by the caller, which for the older format takes a while); `target` is the largest
+ * digest that will do. One search per kind (0 or 1) at a time, known by an id of the caller's; another id
+ * replaces it. READY hands the stamp over and forgets it.
+ */
+Answer messageStamp(unsigned kind, uint32_t id, const Stamp &prepared, const uint8_t target[stamps::DIGEST_LEN],
+                    const uint8_t seed[STAMP_SIZE], uint8_t out[STAMP_SIZE]);
+void messageStampDrop(unsigned kind);
 
 /// Totals since start, for the log: hashes and keys tried.
 void totals(uint64_t &hashes, uint64_t &keys);

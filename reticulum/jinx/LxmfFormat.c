@@ -580,10 +580,32 @@ bool jinx_lxmf_parse_propagation_announce(
         }
     }
     /* Metadata, which must be a map. */
-    if (!reader_byte(&reader, &type) ||
-        !((type & 0xF0U) == 0x80U || type == 0xDEU || type == 0xDFU)) {
+    if (reader.position >= reader.len) {
         memset(node, 0, sizeof(*node));
         return false;
+    }
+    type = reader.data[reader.position];
+    if (!((type & 0xF0U) == 0x80U || type == 0xDEU || type == 0xDFU)) {
+        memset(node, 0, sizeof(*node));
+        return false;
+    }
+    node->stamp_cost_fp = node->stamp_cost > 100U ? 25600U : node->stamp_cost * 256U;
+    /* From LXMF 1.3.2: [target cost, flexibility, peering cost] again, as numbers with fractions. */
+    if (elements > 7U && skip_value(&reader, 0U) && read_array(&reader, &costs) && costs >= 1U &&
+        reader.position < reader.len) {
+        double fine = 0.0;
+        const uint8_t kind = reader.data[reader.position];
+        bool have = false;
+        if (kind == MSGPACK_FLOAT64 || kind == MSGPACK_FLOAT32) {
+            have = read_timestamp(&reader, &fine);
+        } else if (read_uint(&reader, &number)) {
+            fine = (double)number;
+            have = true;
+        }
+        if (have && fine >= 0.0 && fine <= 100.0) {
+            node->stamp_cost_fp = (uint32_t)(fine * 256.0 + 0.5);
+            node->modern = true;
+        }
     }
     return true;
 }

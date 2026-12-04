@@ -47,6 +47,15 @@ inline uint32_t& time_offset() {
 inline void set_time_offset(uint32_t offset) {
 	time_offset() = offset;
 }
+#if defined(JINX_RETICULUM)
+// JinxMesh: record timestamps come from the clock Reticulum itself uses (the time of day once known, before
+// that the last time known plus the time since start). Time since start alone begins again at every restart,
+// and every record written before the restart then looked as if it came from the future.
+extern "C" uint64_t jinx_rns_time_ms(void);
+inline static uint32_t time() {
+	return (uint32_t)(jinx_rns_time_ms() / 1000ULL);
+}
+#else
 // return current time in seconds since startup
 inline static uint32_t time() {
 	// handle roll-over of 32-bit millis (approx. 49 days)
@@ -56,6 +65,7 @@ inline static uint32_t time() {
 	low32 = new_low32;
 	return (uint32_t)(((uint64_t)high32 << 32 | low32)/1000) + time_offset();
 }
+#endif
 #else
 inline static uint32_t millis() {
 	using namespace std::chrono;

@@ -101,6 +101,12 @@ typedef struct {
     /* The stamp cost it asks for, and how far below it it still accepts. */
     uint32_t stamp_cost;
     uint32_t stamp_flexibility;
+    /* The same cost in 1/256 of a bit. From LXMF 1.3.2 a node announces its costs a second time, with
+     * fractions (22.5 by default); that is the one it checks against. */
+    uint32_t stamp_cost_fp;
+    /* The announce has that second list: the node checks a stamp against the message's ID itself, where
+     * an older one checks against a workblock expanded from it. */
+    bool modern;
 } jinx_lxmf_propagation_node_t;
 
 /*

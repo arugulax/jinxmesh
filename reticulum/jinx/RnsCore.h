@@ -27,6 +27,8 @@ struct LoraProfile {
     uint8_t codingRate; // the denominator: 5 for 4/5
     int8_t powerDbm;
     uint16_t preamble;
+    /// The most of any hour the radio may spend sending, in percent; 0: no limit.
+    uint8_t airtimePercent;
 };
 
 struct Config {
@@ -62,8 +64,9 @@ enum Delivery { SENT = 1, DELIVERED = 2, FAILED = 3, HELD = 4 };
 struct Events {
     /// An LXMF delivery destination was heard: someone who can be written to.
     void (*announce)(const uint8_t hash[HASH_LEN], const char *name, uint8_t hops);
-    /// A message with a valid signature. The text is terminated and safe to show.
-    void (*message)(const uint8_t from[HASH_LEN], const char *text, bool truncated, uint64_t timestampMs);
+    /// A message. The text is terminated and safe to show. verified: its signature was checked; false when
+    /// the sender has not announced yet, so nothing says the message is from whom it claims.
+    void (*message)(const uint8_t from[HASH_LEN], const char *text, bool truncated, uint64_t timestampMs, bool verified);
     /// The sender's position came with a message (Sideband's telemetry). Degrees times 1e7, meters, seconds since 1970.
     void (*position)(const uint8_t from[HASH_LEN], int32_t latitudeE7, int32_t longitudeE7, int32_t altitudeM, uint32_t time);
     /// A file, picture or voice recording came with a message. The receiver stores it and writes where into
@@ -88,13 +91,17 @@ struct Status {
     uint32_t announcesSent, announcesReceived;
     uint32_t sent, delivered, failed, received, rejected;
     uint32_t loraRx, loraTx, loraCrcErrors, loraSendErrors;
+    uint32_t loraAirtimeHeld; // packets not sent because the hour's airtime was used up
+    uint8_t loraAirtimeUsed;  // percent of the last hour spent sending, rounded up
     int16_t loraRssi;
     int8_t loraSnr;
     uint32_t tcpConnects;
     uint32_t exceptions;
+    uint32_t linkRequestsDropped; // inbound link requests left unanswered because too many came in
     uint8_t queued;
     char propagationNode[33]; // the one in use, empty for none
     uint8_t propagationHops;
+    bool propagationProven;   // it has taken a message or answered a collection before
     uint32_t propagationCost; // the stamp it asks for, in bits
     uint32_t held, collected;
     const char *syncResult;   // how the last collection went
@@ -135,5 +142,7 @@ size_t paper(const uint8_t to[HASH_LEN], const char *text, char *out, size_t cap
 void collect();
 /// Writes what is worth keeping across a restart (paths, known destinations).
 void persist();
+/// How many announces went out since the start.
+uint32_t announcesSent();
 
 } // namespace jinxrns

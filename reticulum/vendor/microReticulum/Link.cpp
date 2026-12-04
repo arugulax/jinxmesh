@@ -27,6 +27,8 @@
 #include "Cryptography/Random.h"
 #include "Utilities/OS.h"
 
+#include <RnsStamps.h>
+
 #define MSGPACK_DEBUGLOG_ENABLE 0
 #include <MsgPack.h>
 
@@ -310,8 +312,64 @@ Link::Link(const Destination& destination /*= {Type::NONE}*/, Callbacks::establi
 	return RNS::Identity::truncated_hash(hashable_part);
 }
 
+// JinxMesh: how many link requests are answered. Each one answered costs a signature, a proof on the air and
+// a pending link, and anyone can send them: a flood of 500 used to keep a real link waiting for most of a
+// minute. Requests whose key carries the stamp this destination asks for (RNS 1.6.2 makes them so) have
+// cost their sender work and get the larger allowance; the rest, which is every request from an older
+// release, share a small one. RNS 1.6.2 itself drops unstamped requests outright, which this cannot do
+// while older peers are to be served.
+namespace {
+struct RequestAllowance {
+	double tokens;
+	const double capacity;
+	const double per_second;
+	bool take(double elapsed) {
+		tokens = std::min(capacity, tokens + elapsed * per_second);
+		if (tokens < 1.0) return false;
+		tokens -= 1.0;
+		return true;
+	}
+};
+RequestAllowance _stamped_requests = {8.0, 8.0, 1.0};
+RequestAllowance _plain_requests = {3.0, 3.0, 0.25};
+double _requests_checked_at = 0.0;
+uint32_t _requests_dropped = 0;
+
+bool link_request_stamped(const Destination& owner, const Bytes& data) {
+	using namespace jinxrns::stamps;
+	const Bytes& ext = owner.announce_ext();
+	if (ext.size() != 2 + NET_STAMP_LEN + 2) return false;
+	const uint16_t cost = (uint16_t)(((uint16_t)(ext[ext.size() - 1] & 0x7F) << 8) | ext[ext.size() - 2]);
+	if (cost == 0) return false;
+	// The stamp is the X25519 key, over the destination hash and the requester's signing key.
+	Bytes material = owner.hash() + data.mid(ECPUBSIZE/2, ECPUBSIZE/2);
+	Hasher hasher;
+	hasher.start(material.data(), material.size());
+	uint8_t digest[DIGEST_LEN], wanted[DIGEST_LEN];
+	hasher.digest(data.data(), ECPUBSIZE/2, digest);
+	target(cost, wanted);
+	return meets(digest, wanted);
+}
+}
+
+/*static*/ uint32_t Link::requests_dropped() { return _requests_dropped; }
+
 /*static*/ Link Link::validate_request( const Destination& owner, const Bytes& data, const Packet& packet) {
 	if (data.size() == ECPUBSIZE || data.size() == ECPUBSIZE + LINK_MTU_SIZE) {
+		{
+			const double now = (double)OS::ltime() / 1000.0;
+			const double elapsed = (_requests_checked_at > 0.0 && now > _requests_checked_at) ? now - _requests_checked_at : 0.0;
+			_requests_checked_at = now;
+			const bool stamped = link_request_stamped(owner, data);
+			// Both fill with time; only the one the request falls under pays.
+			_stamped_requests.tokens = std::min(_stamped_requests.capacity, _stamped_requests.tokens + elapsed * _stamped_requests.per_second);
+			_plain_requests.tokens = std::min(_plain_requests.capacity, _plain_requests.tokens + elapsed * _plain_requests.per_second);
+			if (!(stamped ? _stamped_requests : _plain_requests).take(0.0)) {
+				++_requests_dropped;
+				DEBUGF("Link request not answered: too many %s requests", stamped ? "stamped" : "unstamped");
+				return {Type::NONE};
+			}
+		}
 		try {
 			Link link({Type::NONE}, nullptr, nullptr, owner, data.left(ECPUBSIZE/2), data.mid(ECPUBSIZE/2, ECPUBSIZE/2));
 			link.set_link_id(packet);

@@ -105,14 +105,23 @@ uint32_t leadingZeroBits(const uint8_t digest[kHash])
 
 bool Stamp::start(const uint8_t *material, size_t length, uint32_t rounds)
 {
-    if (material == nullptr || length == 0 || length > sizeof(material_) || rounds == 0)
+    if (material == nullptr || length == 0 || length > sizeof(material_))
         return false;
     memcpy(material_, material, length);
     materialLen_ = length;
     rounds_ = rounds;
     built_ = 0;
     workblock_.reset();
+    if (rounds == 0)
+        workblock_.update(material_, materialLen_);
     return true;
+}
+
+void Stamp::digest(const uint8_t candidate[STAMP_SIZE], uint8_t out[32]) const
+{
+    SHA256 sha(workblock_);
+    sha.update(candidate, STAMP_SIZE);
+    sha.finalize(out, kHash);
 }
 
 bool Stamp::build(uint32_t maxRounds)
