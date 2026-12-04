@@ -9,9 +9,9 @@ the start screen and **Settings > System > About** say which.
 
 | Build | Network | State |
 |---|---|---|
-| JinxMesh-Meshtastic | The Meshtastic mesh (firmware 2.8.3) | The main build |
-| JinxMesh-Reticulum | Reticulum, with LXMF messages | Experimental |
-| JinxMesh-MeshCore | A MeshCore mesh | Experimental but functional |
+| JinxMesh for Meshtastic | The Meshtastic mesh (firmware 2.8.3) | The main build |
+| JinxMesh for Reticulum | Reticulum, with LXMF messages | Experimental |
+| JinxMesh for MeshCore | A MeshCore mesh | Experimental but functional |
 
 "Experimental" means the build runs on the M9, but not every feature has been tested. "Experimental but
 functional" means it works. Either probably has bugs, minor or major, that keep it from doing everything
@@ -19,7 +19,7 @@ its network's specification allows.
 
 The three cannot hear each other, and going from one to another is a full install. Most of this
 guide is the same for all three. It is written for the Meshtastic build; what differs on the other
-two is in [section 15](#15-jinxmesh-reticulum) and [section 16](#16-jinxmesh-meshcore), and TAK mode
+two is in [section 15](#15-jinxmesh-for-reticulum) and [section 16](#16-jinxmesh-for-meshcore), and TAK mode
 on each build is under [Team](#team-tak-mode).
 
 JinxMesh is an unofficial hobby project. Meshtastic is a trademark of Meshtastic LLC; JinxMesh is
@@ -423,7 +423,7 @@ What TAK mode reaches depends on the build:
 
 | | Meshtastic | MeshCore | Reticulum |
 |---|---|---|---|
-| Team screen, alarms, team chat between M9s | Yes | Yes, between JinxMesh-MeshCore devices | No TAK mode |
+| Team screen, alarms, team chat between M9s | Yes | Yes, between JinxMesh devices on MeshCore | No TAK mode |
 | Seen by ATAK and the Meshtastic apps | Meant to be; not tried against ATAK yet | No | No |
 | Invite a node | Yes | Yes | No |
 | QR code for phones | Yes | Shown, but no phone app reads it for MeshCore | No |
@@ -432,7 +432,7 @@ What TAK mode reaches depends on the build:
 On the Meshtastic build the position goes out as a TAK packet **in place of** the ordinary position
 report while the mode is on, so Meshtastic devices outside a TAK application stop seeing you on
 their maps. On the MeshCore build TAK packets go only to a channel with its own key, never to the
-public channel or a hashtag channel, and only other JinxMesh-MeshCore devices read them.
+public channel or a hashtag channel, and only other JinxMesh devices on MeshCore read them.
 
 ### Newer apps, described in their own documents
 
@@ -613,10 +613,10 @@ wakes it, so nothing is lost by letting the screen go dark. An active Navigate r
 GPS receiver and the processor on, so end the navigation when you arrive. The battery percentage uses a curve for the M9's 4.35 V cell. It has not been checked against a
 full measured discharge, so treat the last few percent with caution.
 
-## 15. JinxMesh-Reticulum
+## 15. JinxMesh for Reticulum
 
 The same interface on the [Reticulum](https://reticulum.network) network, with LXMF messages: the
-people you reach are users of Sideband, MeshChat, NomadNet, and other JinxMesh-Reticulum devices,
+people you reach are users of Sideband, MeshChat, NomadNet, and other JinxMesh devices on Reticulum,
 over LoRa (RNode devices are peers) or through a Reticulum server on Wi-Fi. It is experimental: it runs on the M9, but not every feature has
 been tested, and it probably has bugs, minor or major, that keep it from doing everything Reticulum
 allows.
@@ -656,7 +656,7 @@ What is different from the rest of this guide:
 Maps, Navigate, the Town locator, Trip, the compass, plugins, the upload page, and the display and
 sound settings work as described in the other sections.
 
-## 16. JinxMesh-MeshCore
+## 16. JinxMesh for MeshCore
 
 The same interface on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh. It talks to other
 MeshCore devices and apps in direct messages, channels, and adverts. It is experimental but functional:
@@ -707,7 +707,7 @@ What is different from the rest of this guide:
 | Radio settings by region, Frequency, Bandwidth, Spreading factor, Coding rate, Transmit power | The radio |
 
 - **TAK mode, team invitations, sending a channel to a node, and waypoints** work between
-  JinxMesh-MeshCore devices, on a channel with a key of its own. Other MeshCore programs do not
+  JinxMesh devices on MeshCore, on a channel with a key of its own. Other MeshCore programs do not
   see them. See [Team](#team-tak-mode).
 - **Positions** of others come from their adverts. Yours goes out only in your adverts, when that
   is switched on, and in TAK mode to your team.
@@ -732,7 +732,7 @@ of it, and you should know which is which.
   over the USB cable, compared against the originals. Wi-Fi with a stored password.
 - Bluetooth together with the screen, with messages and waypoints passing both ways.
 - Vector maps drawn from the card, sleep behind a dark screen, a tune on the buzzer.
-- JinxMesh-MeshCore: the region question at first start, and messages exchanged with other
+- JinxMesh for MeshCore: the region question at first start, and messages exchanged with other
   MeshCore clients on the public channel and on a hashtag channel.
 
 **Only run in the simulator so far, or not confirmed on a device**
@@ -755,9 +755,9 @@ of it, and you should know which is which.
 - TAK mode beyond a position on the air and an invitation between two M9s: alarms, team chat, the
   card file, and everything against ATAK or a phone.
 - Fetch missed messages against a real store-and-forward server.
-- JinxMesh-Reticulum: sending from the device's keyboard, the own position going out, and the
+- JinxMesh for Reticulum: sending from the device's keyboard, the own position going out, and the
   Wi-Fi server link on the device. Receiving over LoRa was tried on an M9.
-- JinxMesh-MeshCore: direct messages with another MeshCore device or app, private channels, TAK mode on
+- JinxMesh for MeshCore: direct messages with another MeshCore device or app, private channels, TAK mode on
   devices, the position in adverts, and room servers and repeaters as contacts.
 
 If something in the second list works or fails for you, a report is welcome at

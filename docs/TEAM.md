@@ -2,15 +2,15 @@
 
 TAK mode makes the M9 a team radio. It reports its position as a TAK team member, so that
 [ATAK](https://tak.gov) with the Meshtastic plugin and the Meshtastic apps show it with a callsign, a team
-color and a role, and it shows the team members it hears. It is part of JinxMesh-Meshtastic. It is new: it
+color and a role, and it shows the team members it hears. It is part of JinxMesh for Meshtastic. It is new: it
 runs between M9s, and it has not been tried against ATAK yet.
 
 ## TAK mode on the three builds
 
-This document describes JinxMesh-Meshtastic. On **JinxMesh-MeshCore** the screens and keys are the same and a
+This document describes JinxMesh for Meshtastic. On **JinxMesh for MeshCore** the screens and keys are the same and a
 team is still one private channel, but the packets are JinxMesh's own on a MeshCore channel with a key of its
-own: only other JinxMesh-MeshCore devices are team members, and neither ATAK nor a phone app sees them.
-**JinxMesh-Reticulum** has no TAK mode, because Reticulum has no channels.
+own: only other JinxMesh devices on MeshCore are team members, and neither ATAK nor a phone app sees them.
+**JinxMesh for Reticulum** has no TAK mode, because Reticulum has no channels.
 
 ## What a team is
 

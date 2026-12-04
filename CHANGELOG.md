@@ -8,23 +8,23 @@ version followed by the JinxMesh firmware commit.
 
 ## 2026-12-03
 
-Builds: JinxMesh-Meshtastic `2026-12-03-1634`, JinxMesh-MeshCore `2026-12-03-1607`, JinxMesh-Reticulum
+Builds: JinxMesh for Meshtastic `2026-12-03-1634`, JinxMesh for MeshCore `2026-12-03-1607`, JinxMesh for Reticulum
 `2026-12-04-0754`, all from firmware `2.8.3.4bc70e7`. Reticulum is experimental: it runs on the M9, but
 not every feature has been tested. MeshCore is experimental but functional. Both probably have bugs, minor
 or major, that keep them from doing everything their network's specification allows.
 
-- **JinxMesh-MeshCore:** a third build, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh, with
+- **JinxMesh for MeshCore:** a third build, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh, with
   the same screens, maps and apps. Contacts are the nodes, MeshCore's channels are the channels (private by
   key, the public channel, hashtag channels by name), direct messages are delivered with up to three tries.
   It talks to other MeshCore devices and apps in messages, channels and adverts. TAK mode, team invitations,
-  sending a channel to a node and waypoints work between JinxMesh-MeshCore devices, on a private channel.
+  sending a channel to a node and waypoints work between JinxMesh devices on MeshCore, on a private channel.
   Settings, MeshCore has the key, the name, adverts, the status and the radio settings. Described in
   `meshcore/README.md` of the firmware. On first start it asks for the region and keeps the radio off until
   one is chosen; an unnamed device calls itself "MeshCore" and its number. Experimental but functional: on
   an M9 it has exchanged messages with other MeshCore clients on the public channel and a hashtag channel;
   the rest was tried in the simulator only.
 - A received message shows how many hops it took, beside its time in the chat and in its details.
-- JinxMesh-MeshCore: hashtag and private channels are added by name under Settings, Channels; the first
+- JinxMesh for MeshCore: hashtag and private channels are added by name under Settings, Channels; the first
   channel is named Public; a channel message shows "sent" and no longer claims it was relayed; the GPS
   runs on a fresh install.
 - A private channel can be sent to another device as a direct message: "Send to a node" in the channel's
@@ -40,7 +40,7 @@ or major, that keep them from doing everything their network's specification all
 
 ## 2026-12-01-1557 (2.8.3.9e2eee3)
 
-Team: TAK on the mesh (new, JinxMesh-Meshtastic). The Team app has a switch, **TAK mode**. With it on, the
+Team: TAK on the mesh (new, JinxMesh for Meshtastic). The Team app has a switch, **TAK mode**. With it on, the
 device reports its position as a TAK team member (its long name as the callsign, a team color and a role
 of your choice) in place of the ordinary position report, so that ATAK and the Meshtastic apps show it; and
 it reads the TAK packets of others: team members with callsign, color, role, battery and position in a
@@ -56,7 +56,7 @@ before it joins; the team can also be saved to the card and loaded from it (`/ap
 holds the channel's key), and phones scan the channel's QR code. Not read yet: markers, drawings, routes, aircraft
 tracks and messages sent in fragments.
 
-Fetch missed messages (JinxMesh-Meshtastic): a channel's menu asks a store-and-forward server for the
+Fetch missed messages (JinxMesh for Meshtastic): a channel's menu asks a store-and-forward server for the
 messages of the last hour to the last day. What comes back is filed into its chats, kept across a restart
 and not taken twice. The server is the one that was heard (by its heartbeat or an earlier answer); with
 none heard, routers and favorites are offered to try. A server answers only on a private channel, and it
@@ -88,10 +88,10 @@ A new look, in both builds:
 - The charge of the battery is shown while the device charges, with a bolt next to it, where it said
   "PWR". The figure comes from the battery's voltage and runs ahead of the real charge while charging.
 
-JinxMesh now comes as two builds from one source: **JinxMesh-Meshtastic** (what it has been) and
-**JinxMesh-Reticulum** (new, experimental). The start screen and About say which one a device runs.
+JinxMesh now comes as two builds from one source: **JinxMesh for Meshtastic** (what it has been) and
+**JinxMesh for Reticulum** (new, experimental). The start screen and About say which one a device runs.
 
-JinxMesh-Reticulum (environment `thinknode_m9-tft-rns`; described in `reticulum/README.md` of the
+JinxMesh for Reticulum (environment `thinknode_m9-tft-rns`; described in `reticulum/README.md` of the
 firmware branch):
 
 - The same screens, maps and apps on the Reticulum network: an LXMF address that announces itself is
