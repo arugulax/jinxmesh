@@ -9,10 +9,9 @@ version followed by the JinxMesh firmware commit.
 ## 2026-12-03
 
 Builds: JinxMesh-Meshtastic `2026-12-03-1634`, JinxMesh-MeshCore `2026-12-03-1607`, JinxMesh-Reticulum
-`2026-12-04-0754`, all from firmware `2.8.3.4bc70e7`. Reticulum is functional but experimental, and
-MeshCore is experimental but functional: both work, but not every feature has been tested, and they
-probably have bugs, minor or major, that keep them from doing everything their network's specification
-allows.
+`2026-12-04-0754`, all from firmware `2.8.3.4bc70e7`. Reticulum is experimental: it runs on the M9, but
+not every feature has been tested. MeshCore is experimental but functional. Both probably have bugs, minor
+or major, that keep them from doing everything their network's specification allows.
 
 - **JinxMesh-MeshCore:** a third build, on a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh, with
   the same screens, maps and apps. Contacts are the nodes, MeshCore's channels are the channels (private by
