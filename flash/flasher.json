@@ -9,14 +9,14 @@
   {
    "id": "reticulum",
    "title": "JinxMesh-Reticulum",
-   "summary": "The same screens on the Reticulum network, with LXMF messages to Sideband, MeshChat, and NomadNet users. Functional but experimental: it runs on the M9, but not every feature has been tested, and it probably has bugs, minor or major, that keep it from doing everything its network allows.",
+   "summary": "The same screens on the Reticulum network, with LXMF messages to Sideband, MeshChat, and NomadNet users. Experimental: it runs on the M9, but not every feature has been tested, and it probably has bugs, minor or major.",
    "dir": "../firmware-reticulum/",
    "experimental": true,
    "warning": "An M9 on Reticulum is off Meshtastic entirely: it neither hears nor is heard by Meshtastic devices. Going from one to the other needs the first install; an update is only right when the M9 already runs the one chosen here. Maps on the card stay either way.",
    "hint": "A first install wipes settings, the identity, contacts and chats, and is what a device coming from any other firmware needs. An update keeps them. Only flash a ThinkNode M9: the page checks the chip, but not the board.",
    "afterFull": "Next: the M9 makes its own identity at first start. Set its name and radio profile under Settings, Reticulum.",
    "afterUpdate": "Your settings, identity, contacts and chats were kept.",
-   "tag": "functional / experimental"
+   "tag": "experimental"
   },
   {
    "id": "meshcore",
