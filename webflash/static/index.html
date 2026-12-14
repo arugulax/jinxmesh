@@ -57,6 +57,8 @@ progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--blue);
 #terminal .err { color: var(--bad); }
 .termhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .termhead h2 { margin: 0; }
+#screen { display: block; width: 640px; max-width: 100%; image-rendering: pixelated; margin-top: 8px; border: 1px solid var(--border); border-radius: 4px; background: #000; }
+#screen:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -80,6 +82,19 @@ progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--blue);
       <button id="add" class="primary">Add a USB device</button>
       <span class="detail">The browser lists every serial device plugged into this computer; pick one to share it.</span>
     </div>
+  </section>
+
+  <section>
+    <h2>Screen of the device</h2>
+    <div class="row">
+      <button id="screenon" class="primary">Show the screen</button>
+      <button id="screenoff" disabled>Stop</button>
+      <button id="screenshot" disabled>Save a picture</button>
+      <span id="screenstate" class="detail">Shows the selected device's screen; click it, then type: the keys go to the device.</span>
+    </div>
+    <canvas id="screen" width="320" height="240" tabindex="0" hidden aria-label="The device's screen; keys typed here go to the device"></canvas>
+    <p class="note">Arrows move, Enter is OK, Shift+Enter holds OK, Esc is Back, Ctrl+E is the CTRL key, Tab and Backspace as on the device.
+      Needs a build with the screen mirror. While it shows, the monitor prints no log text.</p>
   </section>
 
   <section>

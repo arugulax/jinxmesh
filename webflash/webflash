@@ -14,6 +14,14 @@
     webflash ls [/geo] | rm PATH | crc PATH [--file FILE]   look at, delete, check files on the card
     webflash get PATH [FILE]                read a small file from the card
     webflash tone [RTTTL]                   play a tune on the device's buzzer
+    webflash screen [FILE.png] [--scale 2]  save what the device's screen shows
+    webflash key KEY ... [--shot FILE.png]  press keys: up down left right enter hold esc tab backspace, or a letter
+    webflash type TEXT [--shot FILE.png]    type text on the device's keyboard
+    webflash touch X Y [--hold]             tap (or hold) a point of the screen
+
+screen, key, type, and touch need a build with the screen mirror. --wifi HOST reaches a device on the
+network (port 4403) instead of the one on the cable. --to !NODE sends keys over the mesh to another node,
+which must have this node's public key among its admin keys; its screen cannot be seen that way.
 
 --client and --port pick a page and device when there is more than one.
 """
@@ -288,12 +296,94 @@ def cmd_tone(args):
         print("the buzzer plays it" if answer[:1] == b"\x01" else "no sound: sound is switched off on the device, or it has no buzzer")
 
 
+class Screen:
+    """The client protocol connection for screen, key, type, and touch: over the cable or Wi-Fi."""
+
+    def __init__(self, args):
+        import remote
+
+        self.remote_lib = remote
+        if args.wifi:
+            host, _, port = args.wifi.partition(":")
+            self.r = remote.Remote(host, int(port or 4403), to=args.to, channel=args.admin_channel)
+        else:
+            picked = call(args, "pick?" + "&".join(f"{k}={v}" for k, v in target(args).items()))
+            args.client, args.port = picked["client"], picked["port"]
+            for c in call(args, "status")["clients"]:
+                for p in c["ports"]:
+                    if c["id"] == args.client and p["id"] == args.port and p["state"] != "open":
+                        command(args, "open", baud=115200)
+            self.r = remote.Remote("127.0.0.1", call(args, "status")["bridge"], to=args.to, channel=args.admin_channel)
+
+    def __enter__(self):
+        try:
+            return self.r.open()
+        except (OSError, self.remote_lib.Problem) as e:
+            sys.exit(f"webflash: {e}")
+
+    def __exit__(self, *exc):
+        self.r.close()
+
+
+def save_shot(r, path, scale=1):
+    import remote
+
+    fb = r.frame()
+    if fb is None:
+        sys.exit("webflash: no picture came; is the screen mirror in this build?")
+    with open(path, "wb") as f:
+        f.write(remote.png(fb, r.width, r.height, scale))
+    print(f"screen: {r.width}x{r.height} to {path}")
+
+
+def cmd_screen(args):
+    if args.to:
+        sys.exit("webflash: a screen does not travel over the mesh; --to works with key and type")
+    with Screen(args) as r:
+        save_shot(r, args.file, args.scale)
+
+
+def cmd_key(args):
+    import remote
+
+    with Screen(args) as r:
+        for k in args.keys:
+            try:
+                r.key(k)
+            except remote.Problem as e:
+                sys.exit(f"webflash: {e}")
+            time.sleep(args.gap / 1000)
+        if args.shot and not args.to:
+            time.sleep(0.5)
+            save_shot(r, args.shot, args.scale)
+
+
+def cmd_type(args):
+    with Screen(args) as r:
+        r.text(args.text, args.gap / 1000)
+        if args.shot and not args.to:
+            time.sleep(0.5)
+            save_shot(r, args.shot, args.scale)
+
+
+def cmd_touch(args):
+    with Screen(args) as r:
+        r.touch(args.x, args.y, args.hold)
+        if args.shot and not args.to:
+            time.sleep(0.5)
+            save_shot(r, args.shot, args.scale)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", type=int, default=8377, help="server port on 127.0.0.1")
     parser.add_argument("--client", help="page id, e.g. c2 (default: the newest page with a device)")
     parser.add_argument("--port", type=int, help="device number on that page (default: the only or the open one)")
     parser.add_argument("--timeout", type=int, default=600, help="seconds to wait for the page")
+    parser.add_argument("--wifi", help="screen/key/type/touch: a device on the network, HOST[:PORT]")
+    parser.add_argument("--to", type=lambda v: int(v.lstrip("!"), 16), default=0,
+                        help="key/type: send to this node (!hex) over the mesh, through the device here")
+    parser.add_argument("--admin-channel", type=int, help="with --to: send on this channel (named admin) instead of with keys")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status").set_defaults(run=cmd_status)
@@ -352,6 +442,24 @@ def main():
     p = sub.add_parser("tone", help="play a tune on the buzzer, a test")
     p.add_argument("rtttl", nargs="?", default="test:d=8,o=6,b=180:c,e,g,c7")
     p.set_defaults(run=cmd_tone)
+    p = sub.add_parser("screen", help="save what the screen shows")
+    p.add_argument("file", nargs="?", default="screen.png")
+    p.add_argument("--scale", type=int, default=1)
+    p.set_defaults(run=cmd_screen)
+    for name, fn in (("key", cmd_key), ("type", cmd_type), ("touch", cmd_touch)):
+        p = sub.add_parser(name)
+        if name == "key":
+            p.add_argument("keys", nargs="+")
+        elif name == "type":
+            p.add_argument("text")
+        else:
+            p.add_argument("x", type=int)
+            p.add_argument("y", type=int)
+            p.add_argument("--hold", action="store_true")
+        p.add_argument("--gap", type=int, default=250 if name == "key" else 60, help="milliseconds between keys")
+        p.add_argument("--shot", help="save the screen afterwards")
+        p.add_argument("--scale", type=int, default=1)
+        p.set_defaults(run=fn)
     p = sub.add_parser("crc")
     p.add_argument("path")
     p.add_argument("--file", help="a local file to compare with")

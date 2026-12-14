@@ -1418,7 +1418,256 @@ function render() {
   tuneChanged();
   const ready = !sending && target && target.state !== "busy";
   for (const id of ["cardshow", "cardup", "tunerefresh"]) $(id).disabled = !ready;
+  screenButtons();
 }
+
+// -------- the device's screen: the Meshtastic client protocol over this port (see remote.py on the server) --------
+
+const PB = {
+  varint(n) {
+    const out = [];
+    n = BigInt.asUintN(64, BigInt(n));
+    do {
+      let b = Number(n & 0x7fn);
+      n >>= 7n;
+      out.push(n ? b | 0x80 : b);
+    } while (n);
+    return out;
+  },
+  int(field, value) {
+    return [...PB.varint(field << 3), ...PB.varint(value)];
+  },
+  bytes(field, data) {
+    return [...PB.varint((field << 3) | 2), ...PB.varint(data.length), ...data];
+  },
+  fixed32(field, value) {
+    return [...PB.varint((field << 3) | 5), value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff];
+  },
+  // { field: value } of a message; repeated fields keep the last
+  read(data) {
+    const out = {};
+    let i = 0;
+    const varint = () => {
+      let v = 0, shift = 0, b;
+      do {
+        b = data[i++];
+        v += (b & 0x7f) * 2 ** shift;
+        shift += 7;
+      } while (b & 0x80);
+      return v;
+    };
+    while (i < data.length) {
+      const key = varint();
+      const field = Math.floor(key / 8), kind = key & 7;
+      if (kind === 0) out[field] = varint();
+      else if (kind === 2) {
+        const n = varint();
+        out[field] = data.subarray(i, i + n);
+        i += n;
+      } else if (kind === 5) {
+        out[field] = fromLe(data.subarray(i, i + 4));
+        i += 4;
+      } else if (kind === 1) i += 8;
+      else throw new Error(`wire type ${kind}`);
+    }
+    return out;
+  },
+};
+
+// input broker events and LVGL key codes, as in remote.py
+const SCREEN_KEYS = {
+  ArrowUp: [17, 0], ArrowDown: [18, 0], ArrowLeft: [19, 0], ArrowRight: [20, 0], Enter: [10, 0], Escape: [27, 0],
+  Tab: [0xff, 9], Backspace: [0xff, 8], Delete: [0xff, 127], Home: [0xff, 2], End: [0xff, 3],
+};
+
+class ScreenLink {
+  constructor(device, canvas, onState) {
+    this.device = device;
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.onState = onState;
+    this.buffer = new Uint8Array(0);
+    this.node = 0;
+    this.frameId = null;
+    this.partial = [];
+    this.got = 0;
+    this.ready = null;
+    this.heartbeat = 0;
+    this.rects = 0;
+    device.tap = (bytes) => this.take(bytes);
+  }
+
+  async start() {
+    const configured = new Promise((resolve) => (this.ready = resolve));
+    await this.device.writer.write(new Uint8Array(32).fill(0xc3).map((v, i) => (i % 2 ? 0xc3 : 0x94)));
+    await this.send(PB.int(3, 69420)); // want_config_id: the device's own info, no node list
+    const answer = await Promise.race([configured.then(() => true), sleep(20000).then(() => false)]);
+    if (!answer) throw new Error("the device did not answer; is it a JinxMesh build with the screen mirror?");
+    await this.admin(PB.int(51, 1)); // set_display_mirror
+    this.heartbeat = setInterval(() => this.send(PB.bytes(7, [])).catch(() => {}), 30000);
+  }
+
+  async stop() {
+    clearInterval(this.heartbeat);
+    this.device.tap = null;
+    if (this.device.state !== "open") return;
+    await this.admin(PB.int(51, 0)).catch(() => {});
+    await this.send(PB.int(4, 1)).catch(() => {}); // disconnect: the console prints log text again
+  }
+
+  send(toRadio) {
+    const frame = new Uint8Array(4 + toRadio.length);
+    frame.set([0x94, 0xc3, toRadio.length >> 8, toRadio.length & 0xff]);
+    frame.set(toRadio, 4);
+    return this.device.writer.write(frame);
+  }
+
+  admin(message) {
+    const data = [...PB.int(1, 6), ...PB.bytes(2, message)]; // ADMIN_APP
+    const id = (Math.random() * 0xffffffff) >>> 0 || 1;
+    return this.send(PB.bytes(1, [...PB.fixed32(2, this.node), ...PB.bytes(4, data), ...PB.fixed32(6, id)]));
+  }
+
+  key(code, char = 0, x = 0, y = 0) {
+    const event = [...PB.int(1, code)];
+    if (char) event.push(...PB.int(2, char));
+    if (x) event.push(...PB.int(3, x));
+    if (y) event.push(...PB.int(4, y));
+    return this.admin(PB.bytes(27, event));
+  }
+
+  take(bytes) {
+    this.buffer = joined(this.buffer, bytes);
+    for (;;) {
+      let at = -1;
+      for (let i = 0; i + 1 < this.buffer.length; i++) {
+        if (this.buffer[i] === 0x94 && this.buffer[i + 1] === 0xc3) {
+          at = i;
+          break;
+        }
+      }
+      if (at < 0) {
+        this.buffer = this.buffer.subarray(Math.max(0, this.buffer.length - 1));
+        return;
+      }
+      this.buffer = this.buffer.subarray(at);
+      if (this.buffer.length < 4) return;
+      const length = (this.buffer[2] << 8) | this.buffer[3];
+      if (length > 512) {
+        this.buffer = this.buffer.subarray(1);
+        continue;
+      }
+      if (this.buffer.length < 4 + length) return;
+      const payload = this.buffer.slice(4, 4 + length);
+      this.buffer = this.buffer.subarray(4 + length);
+      try {
+        this.fromRadio(payload);
+      } catch {
+        // a damaged message: the next one starts clean
+      }
+    }
+  }
+
+  fromRadio(payload) {
+    const m = PB.read(payload);
+    if (m[3]) this.node = PB.read(m[3])[1] || 0; // my_info.my_node_num
+    if (m[7] === 69420) this.ready?.();
+    if (m[21]) this.chunk(PB.read(m[21]));
+  }
+
+  chunk(f) {
+    const width = f[1] || 0, height = f[2] || 0;
+    if (f[3] !== 2 || !width || !height) return; // RGB565 only
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+    }
+    const offset = f[5] || 0, total = f[6] || 0, data = f[7] || new Uint8Array(0);
+    if (f[4] !== this.frameId || offset !== this.got) {
+      this.frameId = f[4];
+      this.partial = [];
+      this.got = 0;
+      if (offset) return; // a lost piece: this rectangle is dropped
+    }
+    this.partial.push(data);
+    this.got += data.length;
+    if (this.got < total) return;
+    const rect = joined(...this.partial);
+    this.partial = [];
+    this.got = 0;
+    this.frameId = null;
+    const x = f[8] || 0, y = f[9] || 0, w = f[10] || width, h = f[11] || height;
+    if (rect.length !== w * h * 2) return;
+    const image = this.ctx.createImageData(w, h);
+    for (let i = 0, o = 0; i < w * h; i++, o += 4) {
+      const v = rect[2 * i] | (rect[2 * i + 1] << 8);
+      const r = v >> 11, g = (v >> 5) & 0x3f, b = v & 0x1f;
+      image.data[o] = (r << 3) | (r >> 2);
+      image.data[o + 1] = (g << 2) | (g >> 4);
+      image.data[o + 2] = (b << 3) | (b >> 2);
+      image.data[o + 3] = 255;
+    }
+    this.ctx.putImageData(image, x, y);
+    if (++this.rects === 1) this.onState("live: click the screen, then type");
+  }
+}
+
+let screenLink = null;
+
+function screenButtons() {
+  if (screenLink && screenLink.device.state !== "open") screenStop(); // flashed, closed, or unplugged
+  const target = devices.get(selected);
+  $("screenon").disabled = !!screenLink || !target || target.state === "busy" || sending;
+  $("screenoff").disabled = !screenLink;
+  $("screenshot").disabled = !screenLink;
+}
+
+async function screenStop() {
+  const link = screenLink;
+  screenLink = null;
+  if (link) await link.stop();
+  $("screen").hidden = true;
+  $("screenstate").textContent = "Stopped.";
+  screenButtons();
+}
+
+$("screenon").onclick = async () => {
+  const device = devices.get(selected);
+  if (!device) return;
+  try {
+    await monitorAt(device, 115200);
+    if (device.tap) throw new Error("the port is busy with a file transfer");
+    screenLink = new ScreenLink(device, $("screen"), (text) => ($("screenstate").textContent = text));
+    screenButtons();
+    $("screenstate").textContent = "Connecting…";
+    await screenLink.start();
+    $("screen").hidden = false;
+    $("screen").focus();
+    $("screenstate").textContent = "Waiting for the first picture…";
+  } catch (e) {
+    tool(e.message, "err");
+    await screenStop();
+  }
+};
+$("screenoff").onclick = () => screenStop();
+$("screenshot").onclick = () =>
+  $("screen").toBlob((blob) =>
+    blob.arrayBuffer().then((b) => saveHere(`screen-${new Date().toISOString().replace(/[:.]/g, "-")}.png`, new Uint8Array(b))),
+  );
+$("screen").addEventListener("keydown", (e) => {
+  if (!screenLink) return;
+  let send = null;
+  if (e.key === "Enter" && e.shiftKey) send = [11, 0];
+  else if (e.ctrlKey && (e.key === "e" || e.key === "E")) send = [0xff, 0x110]; // the CTRL key
+  else if (SCREEN_KEYS[e.key]) send = SCREEN_KEYS[e.key];
+  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) send = [0xff, e.key.codePointAt(0)];
+  if (!send) return;
+  e.preventDefault();
+  screenLink.key(...send).catch((err) => tool(err.message, "err"));
+});
+$("screen").addEventListener("click", (e) => {
+  $("screen").focus();
+});
 
 $("add").onclick = async () => {
   try {
