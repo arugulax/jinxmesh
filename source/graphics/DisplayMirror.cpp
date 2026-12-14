@@ -131,6 +131,12 @@ void follow_input_group(lv_indev_t *self)
         group = lv_indev_get_group(driver->getKeyboard());
     if (!group && driver->hasEncoderDevice())
         group = lv_indev_get_group(driver->getEncoder());
+    // a view that routes every keypad into a group of its own (the keyboard view) and a keyboard that is not
+    // InputDriver's (the simulator's X11 one): follow that keypad, not the default group the view never uses
+    for (lv_indev_t *other = lv_indev_get_next(nullptr); !group && other; other = lv_indev_get_next(other)) {
+        if (other != self && other != keypad && other != encoder && lv_indev_get_type(other) == LV_INDEV_TYPE_KEYPAD)
+            group = lv_indev_get_group(other);
+    }
     if (!group)
         group = lv_group_get_default();
     if (group && lv_indev_get_group(self) != group)
