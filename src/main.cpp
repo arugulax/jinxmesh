@@ -3,6 +3,9 @@
 #include "jinx/JinxBackend.h"
 #endif
 #include "jinx/JinxNet.h"
+#if defined(JINX_HEAP_TRACE) && defined(ARCH_ESP32)
+#include <esp_heap_caps.h>
+#endif
 #ifdef ARCH_PORTDUINO_WASM
 #include <emscripten.h>
 #endif
@@ -1491,6 +1494,21 @@ void scannerToSensorsMap(const std::unique_ptr<ScanI2CTwoWire> &i2cScanner, Scan
 void loop()
 {
     runASAP = false;
+
+#if defined(JINX_HEAP_TRACE) && defined(ARCH_ESP32)
+    {
+        // diagnostic builds only: internal RAM in the first minutes, to see what takes it and when
+        static uint32_t lastTrace = 0;
+        const uint32_t now = millis();
+        if (now < 120000 && now - lastTrace >= 2000) {
+            lastTrace = now;
+            LOG_INFO("HeapTrace t=%u internal free=%u largest=%u min=%u", (unsigned)(now / 1000),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+        }
+    }
+#endif
 
     // The single writer of the monotonic wrap carry; every other caller only reads it.
     Time::serviceMonotonic();
