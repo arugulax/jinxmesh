@@ -754,7 +754,14 @@ struct SenderPathAsk {
 };
 SenderPathAsk senderPathAsks[kSenderPathMemory] = {};
 uint64_t senderPathLastMs = 0;
-char inboundText[TEXT_MAX + 1];
+/* Made when the first message comes in, as the list above. */
+char *inboundBuffer()
+{
+    static char *text = new char[TEXT_MAX + 1]();
+    return text;
+}
+#define inboundText (inboundBuffer())
+constexpr size_t kInboundTextSize = TEXT_MAX + 1;
 
 /* The propagation node messages go to: the one set, or the nearest active one heard. */
 struct PropagationNode {
@@ -1594,7 +1601,12 @@ bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint6
     return telemetry;
 }
 
-uint64_t delivered[kDeliveredMax];
+/* Made when Reticulum first runs (2 KB: in PSRAM on the M9, and nothing where another network runs). */
+uint64_t *deliveredIds()
+{
+    static uint64_t *ids = new uint64_t[kDeliveredMax]();
+    return ids;
+}
 uint32_t deliveredNext = 0, deliveredCount = 0;
 std::string deliveredPath;
 
@@ -1609,7 +1621,7 @@ uint64_t messageId(const RNS::Bytes &messageHash)
 bool deliveredHas(uint64_t id)
 {
     for (uint32_t i = 0; i < deliveredCount; i++) {
-        if (delivered[i] == id)
+        if (deliveredIds()[i] == id)
             return true;
     }
     return false;
@@ -1623,7 +1635,7 @@ void deliveredLoad()
         return;
     uint32_t head[2] = {};
     if (fread(head, sizeof(head), 1, file) == 1 && head[0] < kDeliveredMax && head[1] <= kDeliveredMax &&
-        fread(delivered, sizeof(uint64_t), head[1], file) == head[1]) {
+        fread(deliveredIds(), sizeof(uint64_t), head[1], file) == head[1]) {
         deliveredNext = head[0];
         deliveredCount = head[1];
     }
@@ -1634,7 +1646,7 @@ void deliveredAdd(uint64_t id)
 {
     if (deliveredHas(id))
         return;
-    delivered[deliveredNext] = id;
+    deliveredIds()[deliveredNext] = id;
     deliveredNext = (deliveredNext + 1U) % kDeliveredMax;
     if (deliveredCount < kDeliveredMax)
         deliveredCount++;
@@ -1643,7 +1655,7 @@ void deliveredAdd(uint64_t id)
     if (file != nullptr) {
         const uint32_t head[2] = {deliveredNext, deliveredCount};
         fwrite(head, sizeof(head), 1, file);
-        fwrite(delivered, sizeof(uint64_t), deliveredCount, file);
+        fwrite(deliveredIds(), sizeof(uint64_t), deliveredCount, file);
         fclose(file);
     }
 }
@@ -1710,9 +1722,9 @@ void receiveMessage(const RNS::Bytes &data)
     }
     size_t used = 0U;
     if (payload.title[0] != '\0')
-        used = (size_t)snprintf(inboundText, sizeof(inboundText), "%s\n", payload.title);
+        used = (size_t)snprintf(inboundText, kInboundTextSize, "%s\n", payload.title);
     bool truncated = payload.truncated;
-    jinx_lxmf_copy_text(payload.content, payload.content_len, &inboundText[used], sizeof(inboundText) - used, &truncated);
+    jinx_lxmf_copy_text(payload.content, payload.content_len, &inboundText[used], kInboundTextSize - used, &truncated);
     std::string note;
     const bool fields = readFields(sourceHash.data(), payload.fields, payload.fields_len, id, note, verified);
     if (inboundText[0] == '\0' && note.empty() && fields) {
@@ -1722,7 +1734,7 @@ void receiveMessage(const RNS::Bytes &data)
     }
     if (!note.empty()) {
         const size_t have = strlen(inboundText);
-        snprintf(inboundText + have, sizeof(inboundText) - have, "%s", have ? note.c_str() : note.c_str() + 1);
+        snprintf(inboundText + have, kInboundTextSize - have, "%s", have ? note.c_str() : note.c_str() + 1);
     }
     if (inboundText[0] == '\0')
         strcpy(inboundText, "(no text)");

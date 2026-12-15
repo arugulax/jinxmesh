@@ -309,8 +309,10 @@ bool applySetting(const std::string &key, const std::string &value)
 void loadSettings()
 {
     defaults();
-    static uint8_t text[1536];
-    const size_t length = readFile(kConfigFile, text, sizeof(text) - 1);
+    // made on the first load (in PSRAM on the M9), so a start on another network does not keep it
+    constexpr size_t kTextSize = 1536;
+    static uint8_t *text = new uint8_t[kTextSize];
+    const size_t length = readFile(kConfigFile, text, kTextSize - 1);
     text[length] = '\0';
     char *line = (char *)text;
     while (line && *line) {
