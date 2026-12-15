@@ -86,7 +86,7 @@ class TransmitHistory
   private:
     TransmitHistory() = default;
 
-    static constexpr const char *FILENAME = "/prefs/transmit_history.dat";
+    static const char *filename(); // its own on each network
     static constexpr uint32_t MAGIC = 0x54485354; // "THST"
     static constexpr uint8_t VERSION = 2;
     static constexpr uint8_t MAX_ENTRIES = 16;

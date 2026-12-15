@@ -1,6 +1,7 @@
 #include "Router.h"
 #ifdef JINX_BACKEND
 #include "jinx/JinxBackend.h"
+#include "jinx/JinxNet.h"
 #endif
 #include "AdminKeys.h"
 #include "Channels.h"
@@ -419,8 +420,10 @@ meshtastic_QueueStatus Router::getQueueStatus()
         qs.res = qs.mesh_packet_id = qs.free = qs.maxlen = 0;
 #ifdef JINX_BACKEND
         // No Meshtastic radio by design: report the backend's room, or every sender reads "queue full".
-        qs.maxlen = 8;
-        qs.free = jinxBackendQueueFree();
+        if (jinxBackendActive()) {
+            qs.maxlen = 8;
+            qs.free = jinxBackendQueueFree();
+        }
 #endif
         return qs;
     } else
@@ -440,7 +443,7 @@ ErrorCode Router::sendLocal(meshtastic_MeshPacket *p, RxSource src)
         deliverLocal(p, src);
         return ERRNO_SHOULD_RELEASE;
 #ifdef JINX_BACKEND
-    } else if (true) {
+    } else if (jinxBackendActive()) {
         // A build on another mesh (Reticulum, MeshCore) has no Meshtastic radio: what would have gone on the air
         // goes to its backend, which takes what that mesh has a place for and lets the rest go.
         if (jinxBackendRouterSend(p, src == RX_SRC_USER))

@@ -42,7 +42,8 @@ static_assert(sizeof(WarmStoreHeader) == 16, "header layout is part of the persi
                 // identity + key but discard last_heard, then rewrite as v3.
 
 #ifdef FSCom
-static const char *warmFileName = "/prefs/warm.dat";
+#include "jinx/JinxNet.h"
+#define warmFileName (jinxNetPath("/prefs/warm.dat")) // its own on each network
 #endif
 #endif // NRF52840_XXAA
 

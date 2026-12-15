@@ -2,6 +2,7 @@
 #ifdef JINX_BACKEND
 #include "jinx/JinxBackend.h"
 #endif
+#include "jinx/JinxNet.h"
 #ifdef ARCH_PORTDUINO_WASM
 #include <emscripten.h>
 #endif
@@ -563,6 +564,7 @@ void setup()
     OSThread::setup();
 
     fsInit();
+    jinxNetworkLoad(); // the Unified Edition's network decides where the store is: before anything is loaded
 
 #ifdef MESHTASTIC_ENCRYPTED_STORAGE
     EncryptedStorage::initLocked();
@@ -1063,14 +1065,12 @@ void setup()
                 if (gps) {
                     gpsStatus->observe(&gps->newStatus);
 
-#ifndef JINX_BACKEND
                     // If lora region is unset, disable the gps thread
                     // (Meshtastic's region decides nothing where the radio is a backend's: the GPS runs)
-                    if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET &&
+                    if (!jinxBackendActive() && config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET &&
                         config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
                         gps->disable();
                     }
-#endif
                 } else {
                     LOG_DEBUG("Run without GPS");
                 }
@@ -1197,9 +1197,12 @@ void setup()
 #endif
 
 #ifdef JINX_BACKEND
-    // The radio is the backend's in this build: Meshtastic's radio code never touches it.
+    // The radio is the backend's when it runs: Meshtastic's radio code never touches it then.
     std::unique_ptr<RadioInterface> rIf;
-    jinxBackendSetup();
+    if (jinxBackendActive())
+        jinxBackendSetup();
+    else
+        rIf = initLoRa();
 #else
     auto rIf = initLoRa();
 #endif
@@ -1262,7 +1265,9 @@ void setup()
 
 #ifdef JINX_BACKEND
     if (!rIf) {
-        // no Meshtastic radio is how this build is meant to be
+        // no Meshtastic radio is how a backend runs
+        if (!jinxBackendActive())
+            RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_NO_RADIO);
     } else {
 #else
     if (!rIf)

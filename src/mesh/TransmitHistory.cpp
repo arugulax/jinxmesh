@@ -1,4 +1,10 @@
 #include "TransmitHistory.h"
+#include "jinx/JinxNet.h"
+
+const char *TransmitHistory::filename()
+{
+    return jinxNetPath("/prefs/transmit_history.dat");
+}
 #include "FSCommon.h"
 #include "SPILock.h"
 #include "UptimeClock.h"
@@ -34,7 +40,7 @@ TransmitHistory::StoredTimestamp TransmitHistory::decodeLegacyTimestamp(uint32_t
 void TransmitHistory::loadFromDisk()
 {
     spiLock->lock();
-    auto file = FSCom.open(FILENAME, FILE_O_READ);
+    auto file = FSCom.open(filename(), FILE_O_READ);
     if (file) {
         FileHeader header{};
         if (file.read((uint8_t *)&header, sizeof(header)) == sizeof(header) && header.magic == MAGIC &&
@@ -218,11 +224,11 @@ bool TransmitHistory::saveToDisk()
     FSCom.mkdir("/prefs");
 
     // Remove old file first
-    if (FSCom.exists(FILENAME)) {
-        FSCom.remove(FILENAME);
+    if (FSCom.exists(filename())) {
+        FSCom.remove(filename());
     }
 
-    auto file = FSCom.open(FILENAME, FILE_O_WRITE);
+    auto file = FSCom.open(filename(), FILE_O_WRITE);
     if (file) {
         FileHeader header{};
         header.magic = MAGIC;
@@ -264,8 +270,8 @@ void TransmitHistory::clear()
     lastDiskSave = 0; // so the next legit broadcast persists immediately
 
     spiLock->lock();
-    if (FSCom.exists(FILENAME)) {
-        FSCom.remove(FILENAME);
+    if (FSCom.exists(filename())) {
+        FSCom.remove(filename());
     }
     spiLock->unlock();
     LOG_INFO("TransmitHistory: cleared in-memory state + on-disk file");

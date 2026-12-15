@@ -1,4 +1,6 @@
 #include "configuration.h"
+#include <ctype.h>
+#include "jinx/JinxNet.h"
 #if !MESHTASTIC_EXCLUDE_GPS
 #include "GPS.h"
 #endif
@@ -85,13 +87,7 @@
 #endif
 
 // what a device calls itself until it is given a name: the network it is on
-#if defined(JINX_MESHCORE)
-#define JINX_DEFAULT_NAME "MeshCore"
-#elif defined(JINX_RETICULUM)
-#define JINX_DEFAULT_NAME "Reticulum"
-#else
-#define JINX_DEFAULT_NAME "Meshtastic"
-#endif
+#define JINX_DEFAULT_NAME jinxNetworkName(jinxNetwork())
 
 NodeDB *nodeDB = nullptr;
 
@@ -2393,7 +2389,7 @@ void NodeDB::installDefaultDeviceState()
 #ifdef USERPREFS_CONFIG_OWNER_LONG_NAME
     snprintf(owner.long_name, sizeof(owner.long_name), (const char *)USERPREFS_CONFIG_OWNER_LONG_NAME);
 #else
-    snprintf(owner.long_name, sizeof(owner.long_name), JINX_DEFAULT_NAME " %04x", getNodeNum() & 0x0ffff);
+    snprintf(owner.long_name, sizeof(owner.long_name), "%s %04x", JINX_DEFAULT_NAME, getNodeNum() & 0x0ffff);
 #endif
 
     clampLongName(owner.long_name); // vendor userprefs may exceed the local cap
@@ -2883,13 +2879,18 @@ void NodeDB::loadFromDisk()
     // first load; from here on owner never carries more than the local cap.
     clampLongName(owner.long_name);
     {
-        // a device that came from a build for another network still carries that build's name for itself
+        // A device that came from a build for another network (or, in the Unified Edition, last ran another
+        // network) still carries that network's stock name: "Meshtastic 6ff3" becomes "MeshCore 6ff3". The four
+        // hex digits are kept as they are; a name that was set is left alone.
         static const char *const others[] = {"Meshtastic", "MeshCore", "Reticulum"};
         for (const char *other : others) {
-            char stock[sizeof(owner.long_name)];
-            snprintf(stock, sizeof(stock), "%s %04x", other, getNodeNum() & 0x0ffff);
-            if (strcmp(owner.long_name, stock) == 0) {
-                snprintf(owner.long_name, sizeof(owner.long_name), JINX_DEFAULT_NAME " %04x", getNodeNum() & 0x0ffff);
+            const size_t n = strlen(other);
+            const char *tail = owner.long_name + n;
+            if (strncmp(owner.long_name, other, n) == 0 && tail[0] == ' ' && strlen(tail) == 5 && isxdigit((unsigned char)tail[1]) &&
+                isxdigit((unsigned char)tail[2]) && isxdigit((unsigned char)tail[3]) && isxdigit((unsigned char)tail[4])) {
+                char renamed[sizeof(owner.long_name)];
+                snprintf(renamed, sizeof(renamed), "%s%s", JINX_DEFAULT_NAME, tail);
+                strncpy(owner.long_name, renamed, sizeof(owner.long_name) - 1);
                 break;
             }
         }

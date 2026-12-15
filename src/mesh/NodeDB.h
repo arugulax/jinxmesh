@@ -1,5 +1,6 @@
 #pragma once
 
+#include "jinx/JinxNet.h"
 #include "Observer.h"
 #include <Arduino.h>
 #include <algorithm>
@@ -126,7 +127,8 @@ extern meshtastic_Position localPosition;
 
 static constexpr const char *deviceStateFileName = "/prefs/device.proto";
 static constexpr const char *legacyPrefFileName = "/prefs/db.proto";
-static constexpr const char *nodeDatabaseFileName = "/prefs/nodes.proto";
+// each network keeps its own nodes (jinx/JinxNet.h); Meshtastic keeps this path
+#define nodeDatabaseFileName (jinxNetPath("/prefs/nodes.proto"))
 // Event builds isolate radio profiles so normal firmware resumes its config and channels after OTA.
 static constexpr const char *STANDARD_CONFIG_FILE_NAME = "/prefs/config.proto";
 static constexpr const char *STANDARD_CHANNEL_FILE_NAME = "/prefs/channels.proto";
@@ -166,7 +168,7 @@ static constexpr auto RADIO_PROFILE_STORAGE = radioProfileStoragePaths(true);
 static constexpr auto RADIO_PROFILE_STORAGE = radioProfileStoragePaths(false);
 #endif
 static constexpr const char *configFileName = RADIO_PROFILE_STORAGE.config;
-static constexpr const char *channelFileName = RADIO_PROFILE_STORAGE.channels;
+#define channelFileName (jinxNetPath(RADIO_PROFILE_STORAGE.channels)) // each network keeps its own channels
 static constexpr const char *backupFileName = RADIO_PROFILE_STORAGE.backup;
 static constexpr const char *uiconfigFileName = "/prefs/uiconfig.proto";
 static constexpr const char *moduleConfigFileName = "/prefs/module.proto";

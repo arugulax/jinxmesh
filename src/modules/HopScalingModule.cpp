@@ -1,4 +1,5 @@
 #include "HopScalingModule.h"
+#include "jinx/JinxNet.h"
 #include "SafeFile.h"
 #include "meshUtils.h"
 
@@ -26,7 +27,7 @@ constexpr uint32_t RUN_INTERVAL_MS = 5 * 60 * 1000UL; // Emit micro-summary ever
 // it can stay the same even if the internal layout changes.
 constexpr uint32_t HISTOGRAM_STATE_MAGIC = 0x48535432; // 'HST2' - layout v2
 constexpr uint8_t HISTOGRAM_STATE_VERSION = 1;
-constexpr const char *HISTOGRAM_STATE_FILE = "/prefs/hopScalingState.bin";
+#define HISTOGRAM_STATE_FILE (jinxNetPath("/prefs/hopScalingState.bin")) // its own on each network
 
 #pragma pack(push, 1)
 struct PersistedHistogram {

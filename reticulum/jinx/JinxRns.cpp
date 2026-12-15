@@ -5,6 +5,12 @@
  */
 
 #include "configuration.h"
+#ifdef JINX_UNIFIED
+// the Unified Edition carries every backend: src/jinx/JinxUnified.cpp calls the one this start runs
+#define jinxBackendSetup jinxRnsBackendSetup
+#define jinxBackendQueueFree jinxRnsBackendQueueFree
+#define jinxBackendRouterSend jinxRnsBackendRouterSend
+#endif
 
 #include "FSCommon.h"
 #include "JinxRns.h"
@@ -863,8 +869,12 @@ void jinxBackendSetup()
 {
     /* Meshtastic's region decides nothing here (the radio profile is Reticulum's own), but without one the
      * firmware keeps the GPS off and the view asks for it. */
+#ifndef JINX_UNIFIED
+    // (not in the Unified Edition: Meshtastic's settings are shared there, and a region set here would be saved
+    // into them; the view and the firmware leave Meshtastic's region aside while a backend runs instead)
     if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
         config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
+#endif
     if (!rnsThread)
         rnsThread = new RnsThread();
 }

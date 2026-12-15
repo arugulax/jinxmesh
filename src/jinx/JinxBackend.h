@@ -1,7 +1,8 @@
 #pragma once
 /*
- * A mesh other than Meshtastic's under the keyboard view: what the firmware's own code calls. One backend at
- * most is compiled in (JINX_BACKEND is defined then): Reticulum (reticulum/) or MeshCore (meshcore/).
+ * A mesh other than Meshtastic's under the keyboard view: what the firmware's own code calls. JINX_BACKEND is
+ * defined when one is compiled in: Reticulum (reticulum/), MeshCore (meshcore/), or both in the Unified Edition,
+ * where these calls go to the one this start runs (JinxUnified.cpp) and are only made when jinxBackendActive().
  */
 #include "mesh/generated/meshtastic/mesh.pb.h"
 #include <stdint.h>
