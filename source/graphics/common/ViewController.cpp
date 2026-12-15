@@ -16,6 +16,14 @@ fs::FS &persistentFS = LittleFS;
 
 const size_t DATA_PAYLOAD_LEN = meshtastic_Constants_DATA_PAYLOAD_LEN;
 constexpr const char *logDir = "/messages";
+
+extern "C" const char *jinxmesh_net_path(const char *path) __attribute__((weak));
+
+// JinxMesh keeps the chats of each network apart: "/messages" on Meshtastic, a folder of their own on the others
+const char *chatDir(void)
+{
+    return jinxmesh_net_path ? jinxmesh_net_path(logDir) : logDir;
+}
 // the last byte of a logged message, present when it is not an ordinary text
 constexpr uint8_t c_logReaction = 1;
 constexpr uint8_t c_logDeleted = 2; // no text: the message with this id (or this time) was deleted
@@ -42,7 +50,7 @@ ViewController::ViewController()
 }
 
 ViewController::ViewController(AsyncMessageLog::Writer writer, AsyncMessageLog::Clear clear)
-    : view(nullptr), log(persistentFS, logDir, sizeof(LogMessage), c_logSize, c_logFiles), messageLog(std::move(writer), std::move(clear)),
+    : view(nullptr), log(persistentFS, chatDir(), sizeof(LogMessage), c_logSize, c_logFiles), messageLog(std::move(writer), std::move(clear)),
       client(nullptr), sendId(1), myNodeNum(0), setupDone(false), configCompleted(false), messagesRestored(false),
       requestConfigRequired(true)
 {

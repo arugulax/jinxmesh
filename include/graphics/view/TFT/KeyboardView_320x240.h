@@ -743,6 +743,14 @@ class KeyboardView_320x240 : public MeshtasticView
     bool extraSetting(const SettingRow &row);
     // MeshCore: KeyboardViewMeshCore.cpp
     static bool mcBuild(void); // this firmware talks MeshCore, not the Meshtastic mesh
+    static bool unifiedBuild(void); // the Unified Edition: more than one network in this firmware
+    // Meshtastic runs and has no region yet (MeshCore and Reticulum keep regions of their own)
+    bool noMeshtasticRegion(void) const
+    {
+        return hasLora && lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET && !mcBuild() && !rnsBuild();
+    }
+    void chooserKey(uint32_t key); // a key on the network row of the start screen
+    void chooseNetwork(void);      // starts on the network in focus: now, or after a restart
     bool mcSetting(const SettingRow &row);
     bool mcAskRegion(void); // opens the region picker when none was chosen yet
     void mcRows(Page of, std::vector<SettingRow> &rows) const;
@@ -1144,6 +1152,12 @@ class KeyboardView_320x240 : public MeshtasticView
     uint32_t splashStart = 0;
     uint32_t splashSeen = 0;   // ms the start screen has been up while the screen was being drawn
     uint32_t splashHold = 0;   // simulator: show the start screen this long, ms
+    // Unified Edition: the start screen picks the network (Meshtastic, MeshCore, Reticulum)
+    bool chooser = false;      // the network row is on the start screen
+    bool chooserHeld = false;  // a key was pressed: no more counting down, OK starts
+    uint8_t chooserPick = 0;   // network in focus
+    uint32_t chooserShown = 0; // seconds left as last drawn
+    std::string restartNote;   // what the restart screen says instead of the radio's change
     bool safeMode = false;     // simulator: skip everything that restarts the radio
     std::string pendingName;   // channel name typed before its key is chosen
     uint32_t traceRequest = 0; // request id of the running trace route

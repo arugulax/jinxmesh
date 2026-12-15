@@ -195,9 +195,12 @@ const char *typeName(uint8_t type)
 
 } // namespace
 
+extern "C" int jinxmesh_network(void) __attribute__((weak));
+
 bool KeyboardView_320x240::mcBuild(void)
 {
-    return jinxmesh_mc_status != nullptr;
+    // the Unified Edition carries every network: the one this start runs counts
+    return jinxmesh_network ? jinxmesh_network() == 1 : jinxmesh_mc_status != nullptr;
 }
 
 /**

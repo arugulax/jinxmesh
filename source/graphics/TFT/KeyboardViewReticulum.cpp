@@ -163,9 +163,12 @@ std::string linkText(const jinxmesh_rns_status_t &s)
 
 } // namespace
 
+extern "C" int jinxmesh_network(void) __attribute__((weak));
+
 bool KeyboardView_320x240::rnsBuild(void)
 {
-    return jinxmesh_rns_status != nullptr;
+    // the Unified Edition carries every network: the one this start runs counts
+    return jinxmesh_network ? jinxmesh_network() == 2 : jinxmesh_rns_status != nullptr;
 }
 
 std::string KeyboardView_320x240::rnsAddressOf(uint32_t nodeNum) const

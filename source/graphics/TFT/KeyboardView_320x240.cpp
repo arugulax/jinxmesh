@@ -26,6 +26,13 @@ constexpr uint32_t c_noKey = 0xFF;            // what the M9's keyboard reports 
 constexpr uint32_t c_splashGuard = 300;       // ms of the start screen in which keys are not yet taken
 constexpr uint32_t c_splashStep = 50;         // ms: the most one round of the task counts towards that time
 constexpr uint32_t c_splashTime = 2000;       // ms the start screen stays, whether the radio has answered or not
+constexpr uint32_t c_chooserTime = 5000;      // Unified Edition: ms before it starts on the network in focus
+
+extern "C" {
+int jinxmesh_network(void) __attribute__((weak));
+int jinxmesh_networks(void) __attribute__((weak));
+int jinxmesh_set_network(int network) __attribute__((weak));
+}
 constexpr uint32_t c_defaultBrightness = 153; // 60 %, the stock default
 constexpr uint32_t c_minBrightness = 26;      // 10 %, anything below reads as a dead screen
 #if defined(ARCH_PORTDUINO)
@@ -114,6 +121,11 @@ void KeyboardView_320x240::init(IClientBase *client)
 #endif
 
     loadPrefs();
+    // the Unified Edition carries more than one network: the start screen asks which, and goes on by itself
+    if (splash && jinxmesh_networks && jinxmesh_network && __builtin_popcount(jinxmesh_networks()) > 1) {
+        chooser = true;
+        chooserPick = (uint8_t)jinxmesh_network();
+    }
     splashStart = lv_tick_get();
     state = MeshtasticView::eBootScreenDone;
     render();
@@ -165,7 +177,13 @@ void KeyboardView_320x240::task_handler(void)
         const uint32_t step = lv_tick_elaps(splashStart);
         splashStart = lv_tick_get();
         splashSeen += std::min<uint32_t>(step, c_splashStep);
-        if (splashSeen >= (splashHold ? splashHold : c_splashTime)) {
+        if (chooser) {
+            const uint32_t total = splashHold ? splashHold : c_chooserTime;
+            if (!chooserHeld && splashSeen >= total)
+                chooseNetwork();
+            else if (!chooserHeld && (total - std::min(total, splashSeen) + 999) / 1000 != chooserShown)
+                dirty = urgent = true; // the countdown
+        } else if (splashSeen >= (splashHold ? splashHold : c_splashTime)) {
             splash = false;
             dirty = urgent = true;
         }
@@ -195,6 +213,11 @@ void KeyboardView_320x240::onKeyEvent(lv_event_t *e)
         // once as it starts, and that took the logo off the moment it showed.
         const lv_event_code_t code = lv_event_get_code(e);
         const bool key = code == LV_EVENT_KEY && lv_event_get_key(e) != c_noKey;
+        if (view->chooser) {
+            if (key && view->splashSeen >= c_splashGuard)
+                view->chooserKey(lv_event_get_key(e));
+            return;
+        }
         if ((key || code == LV_EVENT_SHORT_CLICKED || code == LV_EVENT_LONG_PRESSED) && view->splashSeen >= c_splashGuard) {
             view->splash = false;
             view->dirty = view->urgent = true;
@@ -218,6 +241,60 @@ void KeyboardView_320x240::onKeyEvent(lv_event_t *e)
         return;
     }
     view->dirty = view->urgent = true;
+}
+
+bool KeyboardView_320x240::unifiedBuild(void)
+{
+    return jinxmesh_networks && __builtin_popcount(jinxmesh_networks()) > 1;
+}
+
+/**
+ * The network row of the Unified Edition's start screen: left and right (or up and down) move, OK starts, Back
+ * starts on the network it was on. Any key stops the countdown.
+ */
+void KeyboardView_320x240::chooserKey(uint32_t key)
+{
+    const int networks = jinxmesh_networks ? jinxmesh_networks() : 1;
+    int step = 0;
+    if (key == LV_KEY_LEFT || key == LV_KEY_UP)
+        step = 2;
+    else if (key == LV_KEY_RIGHT || key == LV_KEY_DOWN || key == LV_KEY_NEXT)
+        step = 1;
+    else if (key == '1' || key == '2' || key == '3') {
+        if (networks & (1 << (key - '1')))
+            chooserPick = (uint8_t)(key - '1');
+    } else if (key == LV_KEY_ENTER) {
+        chooseNetwork();
+        return;
+    } else if (key == LV_KEY_ESC && jinxmesh_network) {
+        chooserPick = (uint8_t)jinxmesh_network();
+        chooseNetwork();
+        return;
+    }
+    for (int i = 0; step && i < 3; i++) {
+        chooserPick = (uint8_t)((chooserPick + step) % 3);
+        if (networks & (1 << chooserPick))
+            break;
+    }
+    chooserHeld = true;
+    dirty = urgent = true;
+}
+
+void KeyboardView_320x240::chooseNetwork(void)
+{
+    static const char *const names[] = {"Meshtastic", "MeshCore", "Reticulum"};
+    chooser = false;
+    splash = false;
+    dirty = urgent = true;
+    if (!jinxmesh_network || chooserPick == jinxmesh_network())
+        return;
+    if (jinxmesh_set_network && jinxmesh_set_network(chooserPick) == 1) {
+        restartNote = std::string("Starting on ") + names[chooserPick % 3];
+        restarting = true;
+        restartStart = lv_tick_get();
+    } else {
+        toast("Could not change the network");
+    }
 }
 
 void KeyboardView_320x240::handleKey(uint32_t key)
@@ -1619,7 +1696,7 @@ void KeyboardView_320x240::renderStatusBar(void)
     }
     if (!connected)
         label(right, 0, 0, 0, font12, c_focus, "No radio");
-    else if (hasLora && lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
+    else if (noMeshtasticRegion())
         label(right, 0, 0, 0, font12, c_focus, "No region");
     else if (state != MeshtasticView::eRunning && !demoData)
         label(right, 0, 0, 0, font12, c_muted, "Syncing");

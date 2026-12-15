@@ -277,7 +277,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
 {
     std::vector<SettingRow> rows;
     char buf[64];
-    const bool noRegion = hasLora && lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET;
+    const bool noRegion = noMeshtasticRegion();
 
     switch (of) {
     case Page::Root: {
@@ -575,6 +575,28 @@ void KeyboardView_320x240::renderTakeover(void)
         // which of the two this device runs: under the logo, which moves up to make room for the line
         const int32_t logoTop = std::max<int32_t>(0, (c_height - 26 - (int32_t)kbview_logo.header.h) / 2);
         lv_obj_set_pos(logo, (c_width - (int32_t)kbview_logo.header.w) / 2, logoTop);
+        if (chooser) {
+            // Unified Edition: the logo goes up, the three networks under it, the one in focus framed
+            lv_obj_set_pos(logo, (c_width - (int32_t)kbview_logo.header.w) / 2, 0);
+            static const char *const names[] = {"Meshtastic", "MeshCore", "Reticulum"};
+            const int32_t w = 102, gap = 4, x0 = (c_width - 3 * w - 2 * gap) / 2, y = (int32_t)kbview_logo.header.h + 4;
+            for (int n = 0; n < 3; n++) {
+                lv_obj_t *pill = box(panel, x0 + n * (w + gap), y, w, 32, n == chooserPick ? c_focusTint : c_raised);
+                focusFrame(pill, n == chooserPick, 6);
+                label(pill, 0, 7, w, font16, n == chooserPick ? c_focus : c_text, names[n], LV_TEXT_ALIGN_CENTER);
+            }
+            char hint[64];
+            if (chooserHeld) {
+                snprintf(hint, sizeof(hint), "OK: start on %s", names[chooserPick]);
+            } else {
+                const uint32_t total = splashHold ? splashHold : 5000;
+                chooserShown = (total - std::min(total, splashSeen) + 999) / 1000;
+                snprintf(hint, sizeof(hint), "Starts on %s in %u s \xc2\xb7 arrows pick, OK", names[chooserPick],
+                         (unsigned)chooserShown);
+            }
+            label(panel, 0, y + 40, c_width, font12, c_focusMuted, hint, LV_TEXT_ALIGN_CENTER);
+            return;
+        }
         label(panel, 0, std::min<int32_t>(c_height - 24, logoTop + (int32_t)kbview_logo.header.h + 4), c_width, font16, c_text,
               rnsBuild() ? "Reticulum" : mcBuild() ? "MeshCore" : "Meshtastic", LV_TEXT_ALIGN_CENTER);
         return;
@@ -586,7 +608,8 @@ void KeyboardView_320x240::renderTakeover(void)
     lv_obj_t *panel = box(overlay, 0, 0, c_width, c_height, c_ground);
     if (restarting) {
         label(panel, 0, 88, c_width, font20, c_text, "Restarting", LV_TEXT_ALIGN_CENTER);
-        label(panel, 0, 122, c_width, font12, c_muted, "The radio is applying the change", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 122, c_width, font12, c_muted, restartNote.empty() ? "The radio is applying the change" : restartNote.c_str(),
+              LV_TEXT_ALIGN_CENTER);
         return;
     }
     // A PIN is on this screen only while a phone is pairing, and it is good for that one attempt. A PIN
@@ -992,7 +1015,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             lines.push_back("No fix yet.");
             lines.push_back("A first fix needs open sky and can take");
             lines.push_back("a few minutes.");
-            if (hasLora && lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
+            if (noMeshtasticRegion())
                 lines.push_back("The GPS stays off until a region is set.");
         }
         openInfo("My position", std::move(lines));
@@ -1029,8 +1052,14 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         break;
     case Setting::About: {
         std::vector<std::string> lines;
-        lines.push_back(rnsBuild() ? "JinxMesh for Reticulum" : mcBuild() ? "JinxMesh for MeshCore" : "JinxMesh for Meshtastic");
-        lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : mcBuild() ? "MeshCore, keyboard first" : "Meshtastic, keyboard first");
+        if (unifiedBuild()) {
+            lines.push_back("JinxMesh Unified Edition");
+            lines.push_back(rnsBuild() ? "On Reticulum now; the start screen switches" : mcBuild() ? "On MeshCore now; the start screen switches"
+                                                                                                : "On Meshtastic now; the start screen switches");
+        } else {
+            lines.push_back(rnsBuild() ? "JinxMesh for Reticulum" : mcBuild() ? "JinxMesh for MeshCore" : "JinxMesh for Meshtastic");
+            lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : mcBuild() ? "MeshCore, keyboard first" : "Meshtastic, keyboard first");
+        }
         lines.push_back(c_homePage);
         lines.push_back("Firmware " + (firmwareVersion.empty() ? std::string("unknown") : firmwareVersion));
         lines.push_back(std::string("Built ") + keyboardViewBuildStamp());
@@ -2209,7 +2238,7 @@ void KeyboardView_320x240::configCompleted(void)
     MeshtasticView::configCompleted();
     positionsLive = true;
     restarting = false;
-    if (!regionPrompted && hasLora && lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET && !demoData &&
+    if (!regionPrompted && noMeshtasticRegion() && !demoData &&
         menu == Menu::None && !bluetoothMode) {
         regionPrompted = true;
         activateSetting(SettingRow{Setting::Region, "", ""});
