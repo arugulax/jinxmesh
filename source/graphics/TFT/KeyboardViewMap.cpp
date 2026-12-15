@@ -173,6 +173,18 @@ void KeyboardView_320x240::selectMapStyle(const std::string &style)
         region.zoom = std::clamp<uint8_t>(13, mapZoomMin, mapZoomMax);
     } else {
         VectorTileService::use("");
+        // a picture style: the contour lines of the vector maps on the card over it, if there are any
+        if (prefs.contourOverlay) {
+            char otherDir[MapTileSettings::TILE_STYLE_SIZE];
+            for (const std::string &other : MapStorage::loadMapStyles(*storage, MapTileSettings::getPrefix())) {
+                MapTileSettings::styleToDir(other.c_str(), otherDir, sizeof(otherDir));
+                if (strcmp(otherDir, tileDir) != 0 &&
+                    VectorTileService::useOverlay(std::string(MapTileSettings::getPrefix()) + "/" + otherDir)) {
+                    ILOG_INFO("contour lines from the vector maps of %s over %s", otherDir, tileDir);
+                    break;
+                }
+            }
+        }
     }
     if (!VectorTileService::inUse() && archive && styleUrl.empty()) {
         // nothing but the archive: zooming past what it holds would only show an empty map
@@ -633,6 +645,8 @@ void KeyboardView_320x240::openMapMenu(void)
     if (!breadcrumbs.empty())
         add("Clear my trail", 5);
     add(prefs.tileDownload ? "Stop fetching missing tiles" : "Fetch missing tiles over Wi-Fi", 6);
+    if (!VectorTileService::inUse())
+        add(prefs.contourOverlay ? "Contour lines over this map: on" : "Contour lines over this map: off", 11);
     openPicker(Setting::MapMenu, "Map", std::move(items), std::move(values), -1, "", mapTarget);
 }
 
@@ -996,6 +1010,17 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
                                          : "Fetching missing tiles",
                   3000);
             break;
+        case 11: {
+            prefs.contourOverlay = !prefs.contourOverlay;
+            savePrefs();
+            selectMapStyle(MapTileSettings::getTileStyle());
+            map->forceRedraw();
+            toast(!prefs.contourOverlay                ? "Contour lines off"
+                  : VectorTileService::overlayInUse() ? "Contour lines from the vector maps on the card"
+                                                      : "On, but the card has no vector maps (.jmv) to take them from",
+                  3000);
+            break;
+        }
         case 7:
             openMapViews();
             break;

@@ -24,6 +24,11 @@ class VectorTileService : public ITileService
     // False: no vector map in there
     static bool use(const std::string &folder);
     static bool inUse(void);
+    // the vector maps of that folder only to lay their contour lines over picture tiles; inUse() stays false
+    static bool useOverlay(const std::string &folder);
+    static bool overlayInUse(void);
+    // the contour lines of tile z/x/y drawn into a decoded picture tile (256 x 256 RGB565); false: nothing drawn
+    static bool overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_t *dsc);
     // what the map in use says about itself; valid while inUse()
     static uint8_t minZoom(void);
     static uint8_t maxZoom(void);

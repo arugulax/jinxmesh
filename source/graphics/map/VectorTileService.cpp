@@ -35,6 +35,8 @@ bool borderCovered = false;
 bool borderHasBefore = false;
 double borderBeforeX = 0, borderBeforeY = 0;
 uint8_t lowZoom = 0, highZoom = 0;
+// the maps are loaded only to lay their contour lines over picture tiles (overlay()), not to draw whole tiles
+bool overlayOnly = false;
 int32_t allSouth = 0, allWest = 0, allNorth = 0, allEast = 0;
 
 bool openInto(Slot &slot, const std::string &path)
@@ -60,6 +62,7 @@ void closeAll(void)
         slot.entry = -1;
     }
     catalog.clear();
+    overlayOnly = false;
     borderCell = -1;
     borderHasBefore = false;
 }
@@ -101,6 +104,82 @@ bool parseZXY(const char *name, uint32_t &z, uint32_t &x, uint32_t &y)
         }
     }
     return slash[0] && sscanf(slash[0], "/%u/%u/%u", &z, &x, &y) == 3;
+}
+
+// Draws what the maps have for tile z/x/y into pixels (256 x 256 RGB565). linesOnly: the lines alone over what
+// is there already (no ground, no names), for the contour lines over a picture tile. False: nothing to draw.
+bool drawTile(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool dark, const VectorMap::Layers &layers, bool linesOnly)
+{
+    // the maps that reach into this tile each draw their lines, the first the ground under them; then their names
+    const double span = 360.0 / (double)(1u << z);
+    const double tileWest = x * span - 180.0, tileEast = tileWest + span;
+    auto latitudeOf = [&](uint32_t row) { return atan(sinh(M_PI * (1.0 - 2.0 * row / (double)(1u << z)))) * 180.0 / M_PI; };
+    const double tileNorth = latitudeOf(y), tileSouth = latitudeOf(y + 1);
+    std::vector<int> here;
+    for (size_t i = 0; i < catalog.size(); i++) {
+        const Entry &entry = catalog[i];
+        if (!(entry.west * 1e-7 > tileEast || entry.east * 1e-7 < tileWest || entry.south * 1e-7 > tileNorth || entry.north * 1e-7 < tileSouth))
+            here.push_back((int)i);
+    }
+    // Along a border two maps hold the same cells, each of them whole: such a cell is drawn from the map
+    // that has the most for it (the first of equals). Asked per cell, as names reach in from the cells around.
+    // In the coarse levels a map holds its state alone and all maps are laid over each other, but the pieces
+    // of one map that was cut up share cells there too: among those of a group the same rule holds.
+    int16_t owner[3][3];
+    int32_t ownerGroup = -1;
+    auto ownerOf = [&](int dx, int dy, uint16_t group) { // group 0: among all maps
+        if (ownerGroup != group) {
+            for (auto &row : owner)
+                for (int16_t &known : row)
+                    known = -2; // not asked yet
+            ownerGroup = group;
+        }
+        int16_t &known = owner[dy + 1][dx + 1];
+        if (known == -2) {
+            known = -1;
+            uint32_t most = 0;
+            for (int i : here) {
+                if (group && catalog[i].group != group)
+                    continue;
+                VectorMap *map = mapOf(i);
+                const uint32_t weight = map ? map->weight((uint8_t)z, x, y, dx, dy) : 0;
+                if (weight > most) {
+                    most = weight;
+                    known = (int16_t)i;
+                }
+            }
+        }
+        return (int)known;
+    };
+    bool drawn = false;
+    for (uint8_t part : {(uint8_t)VectorMap::Lines, (uint8_t)VectorMap::Names}) {
+        if (linesOnly && part != VectorMap::Lines)
+            break;
+        for (int i : here) {
+            VectorMap *map = mapOf(i);
+            if (!map)
+                continue;
+            const uint8_t parts = part | (part == VectorMap::Lines && !drawn && !linesOnly ? VectorMap::Ground : 0);
+            const uint16_t among = map->whole((uint8_t)z) ? 0 : catalog[i].group;
+            const VectorMap::Mine mine = [&, i, among](int dx, int dy) { return ownerOf(dx, dy, among) == i; };
+            const bool shared = here.size() > 1 && (map->whole((uint8_t)z) || among);
+            if (shared) {
+                // settle who draws what before drawing: asking opens the other maps, and this one has to be
+                // the open one while it draws
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                        ownerOf(dx, dy, among);
+                map = mapOf(i);
+                if (!map)
+                    continue;
+            }
+            if (map->render(z, x, y, pixels, dark, layers, parts, shared ? &mine : nullptr))
+                drawn = true;
+        }
+        if (!drawn)
+            break;
+    }
+    return drawn;
 }
 } // namespace
 
@@ -278,7 +357,34 @@ bool VectorTileService::border(double latitude, double longitude, float &meters,
 
 bool VectorTileService::inUse(void)
 {
-    return !catalog.empty();
+    return !catalog.empty() && !overlayOnly;
+}
+
+bool VectorTileService::useOverlay(const std::string &folder)
+{
+    if (!use(folder))
+        return false;
+    overlayOnly = true;
+    return true;
+}
+
+bool VectorTileService::overlayInUse(void)
+{
+    return !catalog.empty() && overlayOnly;
+}
+
+bool VectorTileService::overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_t *dsc)
+{
+    if (!overlayOnly || catalog.empty() || !dsc || !dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 ||
+        dsc->header.w != VectorMap::c_tile || dsc->header.h != VectorMap::c_tile ||
+        (dsc->header.stride && dsc->header.stride != VectorMap::c_tile * 2))
+        return false; // a grey or odd-sized picture: left as it is
+    if (z < lowZoom || z > highZoom + 2)
+        return false;
+    // the contour lines alone, in the light look: picture maps are light
+    VectorMap::Layers contours;
+    contours.water = contours.roads = contours.trails = contours.boundaries = contours.names = false;
+    return drawTile(z, x, y, (uint16_t *)dsc->data, false, contours, true);
 }
 
 uint8_t VectorTileService::minZoom(void)
@@ -314,8 +420,18 @@ uint32_t VectorTileService::lastTileMs(void)
 
 bool VectorTileService::load(const char *name, void *img)
 {
-    if (catalog.empty())
-        return fallback ? fallback->load(name, img) : false;
+    if (catalog.empty() || overlayOnly) {
+        // picture tiles; with an overlay the contour lines go over them
+        if (!fallback || !fallback->load(name, img))
+            return false;
+        uint32_t z, x, y;
+        if (overlayOnly && parseZXY(name, z, x, y) && z <= 24) {
+            lv_image_dsc_t *dsc = (lv_image_dsc_t *)lv_image_get_src((lv_obj_t *)img);
+            if (dsc && overlay((uint8_t)z, x, y, dsc))
+                lv_obj_invalidate((lv_obj_t *)img);
+        }
+        return true;
+    }
     uint32_t z, x, y;
     if (!parseZXY(name, z, x, y) || z > 24)
         return false;
@@ -331,73 +447,7 @@ bool VectorTileService::load(const char *name, void *img)
         ILOG_WARN("no memory for a map tile");
         return false;
     }
-    // the maps that reach into this tile each draw their lines, the first the ground under them; then their names
-    const double span = 360.0 / (double)(1u << z);
-    const double tileWest = x * span - 180.0, tileEast = tileWest + span;
-    auto latitudeOf = [&](uint32_t row) { return atan(sinh(M_PI * (1.0 - 2.0 * row / (double)(1u << z)))) * 180.0 / M_PI; };
-    const double tileNorth = latitudeOf(y), tileSouth = latitudeOf(y + 1);
-    std::vector<int> here;
-    for (size_t i = 0; i < catalog.size(); i++) {
-        const Entry &entry = catalog[i];
-        if (!(entry.west * 1e-7 > tileEast || entry.east * 1e-7 < tileWest || entry.south * 1e-7 > tileNorth || entry.north * 1e-7 < tileSouth))
-            here.push_back((int)i);
-    }
-    // Along a border two maps hold the same cells, each of them whole: such a cell is drawn from the map
-    // that has the most for it (the first of equals). Asked per cell, as names reach in from the cells around.
-    // In the coarse levels a map holds its state alone and all maps are laid over each other, but the pieces
-    // of one map that was cut up share cells there too: among those of a group the same rule holds.
-    int16_t owner[3][3];
-    int32_t ownerGroup = -1;
-    auto ownerOf = [&](int dx, int dy, uint16_t group) { // group 0: among all maps
-        if (ownerGroup != group) {
-            for (auto &row : owner)
-                for (int16_t &known : row)
-                    known = -2; // not asked yet
-            ownerGroup = group;
-        }
-        int16_t &known = owner[dy + 1][dx + 1];
-        if (known == -2) {
-            known = -1;
-            uint32_t most = 0;
-            for (int i : here) {
-                if (group && catalog[i].group != group)
-                    continue;
-                VectorMap *map = mapOf(i);
-                const uint32_t weight = map ? map->weight((uint8_t)z, x, y, dx, dy) : 0;
-                if (weight > most) {
-                    most = weight;
-                    known = (int16_t)i;
-                }
-            }
-        }
-        return (int)known;
-    };
-    bool drawn = false;
-    for (uint8_t part : {(uint8_t)VectorMap::Lines, (uint8_t)VectorMap::Names}) {
-        for (int i : here) {
-            VectorMap *map = mapOf(i);
-            if (!map)
-                continue;
-            const uint8_t parts = part | (part == VectorMap::Lines && !drawn ? VectorMap::Ground : 0);
-            const uint16_t among = map->whole((uint8_t)z) ? 0 : catalog[i].group;
-            const VectorMap::Mine mine = [&, i, among](int dx, int dy) { return ownerOf(dx, dy, among) == i; };
-            const bool shared = here.size() > 1 && (map->whole((uint8_t)z) || among);
-            if (shared) {
-                // settle who draws what before drawing: asking opens the other maps, and this one has to be
-                // the open one while it draws
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dx = -1; dx <= 1; dx++)
-                        ownerOf(dx, dy, among);
-                map = mapOf(i);
-                if (!map)
-                    continue;
-            }
-            if (map->render((uint8_t)z, x, y, (uint16_t *)data, darkGround, shownLayers, parts, shared ? &mine : nullptr))
-                drawn = true;
-        }
-        if (!drawn)
-            break;
-    }
+    const bool drawn = drawTile((uint8_t)z, x, y, (uint16_t *)data, darkGround, shownLayers, false);
     if (!drawn) {
         // outside of what the map covers
         lv_free(data);

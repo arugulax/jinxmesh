@@ -1,3 +1,4 @@
+#include "graphics/map/VectorTileService.h"
 #include "graphics/map/MapPanel.h"
 #include "graphics/map/MapTileSettings.h"
 #include "graphics/map/TileService.h"
@@ -604,6 +605,8 @@ void MapPanel::task_handler(void)
         }
         MapTile &tile = *it->second;
         if (img_dsc) {
+            // a picture tile from the network: the contour lines of the vector maps over it, when they are on
+            VectorTileService::overlay(tile.zoomLevel, tile.xTile, tile.yTile, img_dsc);
             tile.applyImage(img_dsc);
             failedTilesRetryAt_.erase(hash);
             drawLocation();

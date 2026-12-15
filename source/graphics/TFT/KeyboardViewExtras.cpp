@@ -325,6 +325,8 @@ void KeyboardView_320x240::loadPrefs(void)
             prefs.breadcrumbs = number != 0;
         else if (key == "tileDownload")
             prefs.tileDownload = number != 0;
+        else if (key == "contourOverlay")
+            prefs.contourOverlay = number != 0;
         else if (key == "wifi")
             prefs.wifi = number != 0;
         else if (key == "ssid")
@@ -451,6 +453,8 @@ void KeyboardView_320x240::savePrefs(void)
     out += buf;
     snprintf(buf, sizeof(buf), "breadcrumbs=%u\ntileDownload=%u\nwifi=%u\n", (unsigned)prefs.breadcrumbs,
              (unsigned)prefs.tileDownload, (unsigned)prefs.wifi);
+    out += buf;
+    snprintf(buf, sizeof(buf), "contourOverlay=%u\n", (unsigned)prefs.contourOverlay);
     out += buf;
     snprintf(buf, sizeof(buf), "screenSound=%u\ndeclinationAuto=%u\nlight=%u\n", (unsigned)prefs.screenSound,
              (unsigned)prefs.declinationAuto, (unsigned)prefs.light);

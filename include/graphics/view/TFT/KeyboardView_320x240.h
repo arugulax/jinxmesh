@@ -515,6 +515,7 @@ class KeyboardView_320x240 : public MeshtasticView
         bool lockOnSleep = false;
         bool breadcrumbs = true;
         bool tileDownload = true;
+        bool contourOverlay = true; // contour lines of the vector maps over picture maps (OSM, topo)
         bool wifi = false;
         std::string ssid;
         std::string password;
