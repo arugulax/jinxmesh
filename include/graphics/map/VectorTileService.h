@@ -27,6 +27,10 @@ class VectorTileService : public ITileService
     // the vector maps of that folder only to lay their contour lines over picture tiles; inUse() stays false
     static bool useOverlay(const std::string &folder);
     static bool overlayInUse(void);
+    // only Contournado's contour lines (<mapsFolder>/contours/*.pmtiles) over picture tiles
+    static bool useContours(const std::string &mapsFolder);
+    // Contournado's contour lines are on the card and drawn over the map
+    static bool contoursInUse(void);
     // the contour lines of tile z/x/y drawn into a decoded picture tile (256 x 256 RGB565); false: nothing drawn
     static bool overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_t *dsc);
     // what the map in use says about itself; valid while inUse()
@@ -46,5 +50,6 @@ class VectorTileService : public ITileService
     static uint32_t lastTileMs(void);
 
   private:
+    bool loadMvt(const char *name, void *img);
     ITileService *fallback;
 };

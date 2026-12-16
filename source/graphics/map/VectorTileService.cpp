@@ -1,5 +1,7 @@
 #include "graphics/map/VectorTileService.h"
 #include "util/ILog.h"
+#include "util/MvtArchive.h"
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +13,149 @@ namespace
 {
 // one map for the one map panel there is; the service object comes and goes with the panel
 IStorage *store = nullptr;
+
+// Archives of Mapbox vector tiles (*.pmtiles) in one folder: OpenFreeMap's maps of a state each, or
+// Contournado's contour lines. They are opened as tiles ask for them, a few at a time.
+class MvtSet
+{
+  public:
+    void close(void)
+    {
+        items.clear();
+        open.clear();
+    }
+    bool inUse(void) const { return !items.empty(); }
+    // the archives of that folder; false: none
+    bool load(const std::string &folder)
+    {
+        close();
+        if (!store)
+            return false;
+        std::vector<std::string> names;
+        store->list(folder.c_str(), [&](const char *name, bool isDir) {
+            const size_t length = strlen(name);
+            if (!isDir && length > 8 && strcmp(name + length - 8, ".pmtiles") == 0 && name[0] != '.' && names.size() < 120)
+                names.push_back(folder + "/" + name);
+        });
+        for (const std::string &name : names) {
+            Item item;
+            item.path = name;
+            auto file = store->open(name.c_str(), OpenMode::Read);
+            if (!file)
+                continue;
+            MvtArchive probe;
+            IFile *raw = file.get();
+            if (!probe.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); })) {
+                ILOG_WARN("%s holds no vector tiles", name.c_str());
+                continue;
+            }
+            probe.bounds(item.south, item.west, item.north, item.east);
+            item.minZoom = probe.minZoom();
+            item.maxZoom = probe.maxZoom();
+            ILOG_INFO("vector tiles %s, zoom %u to %u", name.c_str(), item.minZoom, item.maxZoom);
+            items.push_back(item);
+        }
+        return !items.empty();
+    }
+    // the bytes of the tile that holds z/x/y: z/x/y itself, or the one of the deepest zoom an archive has
+    bool tile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out, uint8_t &tz, uint32_t &tx, uint32_t &ty)
+    {
+        const double span = 360.0 / (double)(1u << z);
+        const double west = x * span - 180.0, east = west + span;
+        auto latitudeOf = [&](uint32_t row) { return atan(sinh(M_PI * (1.0 - 2.0 * row / (double)(1u << z)))) * 180.0 / M_PI; };
+        const double north = latitudeOf(y), south = latitudeOf(y + 1);
+        for (size_t i = 0; i < items.size(); i++) {
+            const Item &item = items[i];
+            if (z < item.minZoom || item.west * 1e-7 > east || item.east * 1e-7 < west || item.south * 1e-7 > north || item.north * 1e-7 < south)
+                continue;
+            tz = std::min(z, item.maxZoom);
+            if (z - tz > 8)
+                continue;
+            tx = x >> (z - tz);
+            ty = y >> (z - tz);
+            MvtArchive *archive = archiveOf(i);
+            if (archive && archive->tile(tz, tx, ty, out))
+                return true;
+        }
+        return false;
+    }
+    uint8_t minZoom(void) const
+    {
+        uint8_t z = 24;
+        for (const Item &item : items)
+            z = std::min(z, item.minZoom);
+        return z;
+    }
+    uint8_t maxZoom(void) const
+    {
+        uint8_t z = 0;
+        for (const Item &item : items)
+            z = std::max(z, item.maxZoom);
+        return z;
+    }
+    void bounds(int32_t &s, int32_t &w, int32_t &n, int32_t &e) const
+    {
+        s = w = INT32_MAX;
+        n = e = INT32_MIN;
+        for (const Item &item : items) {
+            s = std::min(s, item.south), w = std::min(w, item.west), n = std::max(n, item.north), e = std::max(e, item.east);
+        }
+    }
+
+  private:
+    struct Item {
+        std::string path;
+        int32_t south = 0, west = 0, north = 0, east = 0;
+        uint8_t minZoom = 0, maxZoom = 0;
+    };
+    struct Open {
+        size_t item;
+        std::unique_ptr<IFile> file;
+        MvtArchive archive;
+        uint32_t used = 0;
+    };
+    MvtArchive *archiveOf(size_t item)
+    {
+        for (auto &one : open)
+            if (one->item == item) {
+                one->used = ++tick;
+                return &one->archive;
+            }
+        if (open.size() >= 3) {
+            auto oldest = std::min_element(open.begin(), open.end(), [](const auto &a, const auto &b) { return a->used < b->used; });
+            open.erase(oldest);
+        }
+        auto one = std::make_unique<Open>();
+        one->item = item;
+        one->file = store->open(items[item].path.c_str(), OpenMode::Read);
+        if (!one->file)
+            return nullptr;
+        IFile *raw = one->file.get();
+        if (!one->archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); }))
+            return nullptr;
+        one->used = ++tick;
+        open.push_back(std::move(one));
+        return &open.back()->archive;
+    }
+    std::vector<Item> items;
+    std::vector<std::unique_ptr<Open>> open;
+    uint32_t tick = 0;
+};
+MvtSet baseTiles;    // OpenFreeMap: the map style itself
+MvtSet contourTiles; // Contournado: contour lines over any style, from <maps>/contours
+std::vector<uint8_t> mvtBytes;
+
+// the contour lines of the contour archives into a tile; false: none for it
+bool drawContours(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
+{
+    uint8_t tz;
+    uint32_t tx, ty;
+    if (!contourTiles.inUse() || !contourTiles.tile(z, x, y, mvtBytes, tz, tx, ty))
+        return false;
+    VectorMap::Layers contours;
+    contours.water = contours.roads = contours.trails = contours.boundaries = contours.names = false;
+    return VectorMap::renderMvt(mvtBytes.data(), mvtBytes.size(), tz, tx, ty, z, x, y, pixels, false, contours, VectorMap::Lines);
+}
 
 // the maps of the folder in use: one a state or region. They are opened as tiles ask for them, a few at a time.
 struct Entry {
@@ -62,6 +207,7 @@ void closeAll(void)
         slot.entry = -1;
     }
     catalog.clear();
+    baseTiles.close();
     overlayOnly = false;
     borderCell = -1;
     borderHasBefore = false;
@@ -246,8 +392,21 @@ bool VectorTileService::use(const std::string &folder)
     }
     slots[0].map.close();
     slots[0].file.reset();
-    if (catalog.empty())
-        return false;
+    // the contour lines of Contournado next to the styles, for every style
+    const std::string contoursFolder = (parent.empty() ? std::string() : parent) + "/contours";
+    if (last != "contours")
+        contourTiles.load(contoursFolder);
+    else
+        contourTiles.close();
+    if (catalog.empty()) {
+        // no maps of our own: vector tiles (OpenFreeMap)?
+        if (!baseTiles.load(folder))
+            return false;
+        lowZoom = baseTiles.minZoom();
+        highZoom = (uint8_t)std::min(baseTiles.maxZoom() + 5, 22); // past the deepest tiles they are drawn larger, still sharp
+        baseTiles.bounds(allSouth, allWest, allNorth, allEast);
+        return true;
+    }
     // colors of one's own: <folder>.colors in it, lines like "light.ground=E9DEC3" or "dark.contour=444B53"
     const size_t slash = folder.rfind('/');
     const std::string colorsPath = folder + "/" + folder.substr(slash == std::string::npos ? 0 : slash + 1) + ".colors";
@@ -357,12 +516,87 @@ bool VectorTileService::border(double latitude, double longitude, float &meters,
 
 bool VectorTileService::inUse(void)
 {
-    return !catalog.empty() && !overlayOnly;
+    return (!catalog.empty() || baseTiles.inUse()) && !overlayOnly;
+}
+
+bool VectorTileService::contoursInUse(void)
+{
+    return contourTiles.inUse();
+}
+
+bool VectorTileService::loadMvt(const char *name, void *img)
+{
+    uint32_t z, x, y;
+    if (!parseZXY(name, z, x, y) || z > 24)
+        return false;
+    uint8_t tz;
+    uint32_t tx, ty;
+    if (!baseTiles.tile((uint8_t)z, x, y, mvtBytes, tz, tx, ty))
+        return fallback ? fallback->load(name, img) : false;
+    const uint32_t start = lv_tick_get();
+    const uint32_t bytes = VectorMap::c_tile * VectorMap::c_tile * 2;
+    lv_image_dsc_t *dsc = (lv_image_dsc_t *)lv_malloc_zeroed(sizeof(lv_image_dsc_t));
+    uint8_t *data = (uint8_t *)lv_malloc(bytes);
+    if (!dsc || !data) {
+        if (dsc)
+            lv_free(dsc);
+        if (data)
+            lv_free(data);
+        ILOG_WARN("no memory for a map tile");
+        return false;
+    }
+    uint16_t *pixels = (uint16_t *)data;
+    // the ground and the lines, the contour lines over them, the names on top
+    std::vector<uint8_t> base;
+    base.swap(mvtBytes);
+    VectorMap::renderMvt(base.data(), base.size(), tz, tx, ty, (uint8_t)z, x, y, pixels, darkGround, shownLayers,
+                         VectorMap::Ground | VectorMap::Lines);
+    if (shownLayers.contours)
+        drawContours((uint8_t)z, x, y, pixels);
+    VectorMap::renderMvt(base.data(), base.size(), tz, tx, ty, (uint8_t)z, x, y, pixels, darkGround, shownLayers, VectorMap::Names);
+    base.swap(mvtBytes);
+    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc->header.w = VectorMap::c_tile;
+    dsc->header.h = VectorMap::c_tile;
+    dsc->header.cf = LV_COLOR_FORMAT_RGB565;
+    dsc->header.stride = VectorMap::c_tile * 2;
+    dsc->header.flags = LV_IMAGE_FLAGS_MODIFIABLE | LV_IMAGE_FLAGS_USER1;
+    dsc->header.reserved_2 = (uint16_t)(0x8000 | ++serial);
+    dsc->data = data;
+    dsc->data_size = bytes;
+    lv_obj_t *obj = (lv_obj_t *)img;
+    lv_image_set_src(obj, dsc);
+    if (lv_image_get_src(obj) != dsc) {
+        lv_free(data);
+        lv_free(dsc);
+        return false;
+    }
+    tileMs = lv_tick_get() - start;
+    ILOG_DEBUG("vector tile %u/%u/%u from %u/%u/%u in %u ms", (unsigned)z, (unsigned)x, (unsigned)y, (unsigned)tz, (unsigned)tx,
+               (unsigned)ty, (unsigned)tileMs);
+    return true;
 }
 
 bool VectorTileService::useOverlay(const std::string &folder)
 {
-    if (!use(folder))
+    // the contour lines of Contournado (<maps>/contours) if there are any, else those of our vector maps there
+    const bool ours = use(folder);
+    if (baseTiles.inUse()) {
+        // vector tiles are a style of their own, not an overlay
+        baseTiles.close();
+        catalog.clear();
+    }
+    if (!ours && !contourTiles.inUse())
+        return false;
+    overlayOnly = true;
+    return true;
+}
+
+bool VectorTileService::useContours(const std::string &mapsFolder)
+{
+    closeAll();
+    contourTiles.close();
+    if (!contourTiles.load(mapsFolder + "/contours"))
         return false;
     overlayOnly = true;
     return true;
@@ -370,12 +604,21 @@ bool VectorTileService::useOverlay(const std::string &folder)
 
 bool VectorTileService::overlayInUse(void)
 {
-    return !catalog.empty() && overlayOnly;
+    return (!catalog.empty() || contourTiles.inUse()) && overlayOnly;
 }
 
 bool VectorTileService::overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_t *dsc)
 {
-    if (!overlayOnly || catalog.empty() || !dsc || !dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 ||
+    if (!overlayOnly || !dsc)
+        return false;
+    if (contourTiles.inUse()) {
+        // Contournado's lines, when they are on the card
+        if (dsc->data && dsc->header.cf == LV_COLOR_FORMAT_RGB565 && dsc->header.w == VectorMap::c_tile && dsc->header.h == VectorMap::c_tile &&
+            (!dsc->header.stride || dsc->header.stride == VectorMap::c_tile * 2))
+            return drawContours(z, x, y, (uint16_t *)dsc->data);
+        return false;
+    }
+    if (catalog.empty() || !dsc || !dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 ||
         dsc->header.w != VectorMap::c_tile || dsc->header.h != VectorMap::c_tile ||
         (dsc->header.stride && dsc->header.stride != VectorMap::c_tile * 2))
         return false; // a grey or odd-sized picture: left as it is
@@ -420,6 +663,8 @@ uint32_t VectorTileService::lastTileMs(void)
 
 bool VectorTileService::load(const char *name, void *img)
 {
+    if (baseTiles.inUse() && !overlayOnly)
+        return loadMvt(name, img);
     if (catalog.empty() || overlayOnly) {
         // picture tiles; with an overlay the contour lines go over them
         if (!fallback || !fallback->load(name, img))

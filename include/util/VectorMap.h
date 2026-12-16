@@ -136,6 +136,14 @@ class VectorMap
     uint32_t collect(uint8_t kind, double x, double y, int dx, int dy, std::vector<double> &out);
     uint32_t weight(uint8_t z, uint32_t x, uint32_t y, int dx = 0, int dy = 0);
     bool render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool dark) { return render(z, x, y, pixels, dark, Layers()); }
+
+    /**
+     * A Mapbox vector tile tz/tx/ty (OpenFreeMap's OpenMapTiles layers, or Contournado's layer "contours"), drawn
+     * as tile z/x/y with the looks of these maps; z may be up to 8 past tz (a part of it, larger: still sharp).
+     * The unpacked tile in data. False: nothing drawn.
+     */
+    static bool renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t tx, uint32_t ty, uint8_t z, uint32_t x, uint32_t y,
+                          uint16_t *pixels, bool dark, const Layers &layers, uint8_t parts = Ground | Lines | Names);
     // what the file covers, degrees times 1e7
     void bounds(int32_t &s, int32_t &w, int32_t &n, int32_t &e) const
     {

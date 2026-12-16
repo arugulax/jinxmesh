@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace
 {
@@ -150,6 +151,32 @@ class Reader
         ok = false;
         return 0;
     }
+    uint64_t varint64(void)
+    {
+        uint64_t value = 0;
+        for (int shift = 0; shift < 70; shift += 7) {
+            const uint8_t b = byte();
+            value |= (uint64_t)(b & 0x7F) << shift;
+            if (!(b & 0x80))
+                return value;
+        }
+        ok = false;
+        return 0;
+    }
+    // skips a protobuf field of that wire type
+    void skipField(uint32_t wire)
+    {
+        if (wire == 0)
+            varint64();
+        else if (wire == 1)
+            bytes(8);
+        else if (wire == 2)
+            bytes(varint());
+        else if (wire == 5)
+            bytes(4);
+        else
+            ok = false;
+    }
     int32_t zigzag(void)
     {
         const uint32_t v = varint();
@@ -284,26 +311,38 @@ class Canvas
     // an area, filled by the even-odd rule
     void area(const std::vector<Point> &ring, uint16_t color)
     {
-        if (ring.size() < 3)
-            return;
+        const std::vector<std::vector<Point>> rings{ring};
+        areas(rings, color);
+    }
+
+    // an area of several rings, filled by the even-odd rule: rings inside rings are holes (islands in a lake)
+    void areas(const std::vector<std::vector<Point>> &rings, uint16_t color)
+    {
         int top = INT32_MAX, bottom = INT32_MIN;
-        for (const Point &p : ring) {
-            top = std::min(top, p.y);
-            bottom = std::max(bottom, p.y);
-        }
+        for (const std::vector<Point> &ring : rings)
+            for (const Point &p : ring) {
+                top = std::min(top, p.y);
+                bottom = std::max(bottom, p.y);
+            }
+        if (top > bottom)
+            return;
         top = std::max(top >> 4, 0);
         bottom = std::min(bottom >> 4, c_size - 1);
         std::vector<int> crossings;
         for (int y = top; y <= bottom; y++) {
             crossings.clear();
             const int middle = y * 16 + 8;
-            for (size_t i = 0; i < ring.size(); i++) {
-                const Point &a = ring[i], &b = ring[(i + 1) % ring.size()];
-                if ((a.y <= middle) == (b.y <= middle))
+            for (const std::vector<Point> &ring : rings) {
+                if (ring.size() < 3)
                     continue;
-                // the pixel whose middle is the first right of the crossing
-                const float cross = (a.x + (float)(middle - a.y) * (b.x - a.x) / (float)(b.y - a.y)) / 16.0f;
-                crossings.push_back((int)ceilf(std::max(-8.0f, std::min(cross, c_size + 8.0f)) - 0.5f));
+                for (size_t i = 0; i < ring.size(); i++) {
+                    const Point &a = ring[i], &b = ring[(i + 1) % ring.size()];
+                    if ((a.y <= middle) == (b.y <= middle))
+                        continue;
+                    // the pixel whose middle is the first right of the crossing
+                    const float cross = (a.x + (float)(middle - a.y) * (b.x - a.x) / (float)(b.y - a.y)) / 16.0f;
+                    crossings.push_back((int)ceilf(std::max(-8.0f, std::min(cross, c_size + 8.0f)) - 0.5f));
+                }
             }
             std::sort(crossings.begin(), crossings.end());
             for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
@@ -831,4 +870,351 @@ bool VectorMap::render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool
         }
     }
     return true;
+}
+
+// -------- Mapbox vector tiles: OpenFreeMap (OpenMapTiles) and Contournado's contour lines --------
+
+namespace
+{
+// a feature of a vector tile, as far as the drawing needs it
+struct MvtFeature {
+    uint8_t kind;
+    uint8_t type;           // 1 point, 2 line, 3 polygon
+    const uint8_t *geometry; // packed commands
+    uint32_t geometryLength;
+    uint16_t extent;
+    std::string name; // places, peaks, waters
+    int32_t number;   // the height of a peak, feet
+};
+
+// the order of drawing, the last on top
+int rankOf(uint8_t kind)
+{
+    static const uint8_t order[] = {VectorMap::Water, VectorMap::Contour20, VectorMap::Contour100, VectorMap::Contour500, VectorMap::Stream,
+                                    VectorMap::River, VectorMap::Coast, VectorMap::Boundary, VectorMap::StateLine, VectorMap::NationLine,
+                                    VectorMap::Path, VectorMap::Track, VectorMap::Service, VectorMap::Rail, VectorMap::Minor,
+                                    VectorMap::Secondary, VectorMap::Primary, VectorMap::Motorway};
+    for (size_t i = 0; i < sizeof(order); i++)
+        if (order[i] == kind)
+            return (int)i;
+    return 100;
+}
+
+// UTF-8 to what the map font has: accents dropped from the Latin letters, anything else left out
+std::string asciiOf(const char *text, size_t length)
+{
+    static const char latin1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
+    std::string out;
+    for (size_t i = 0; i < length; i++) {
+        const uint8_t c = (uint8_t)text[i];
+        if (c < 0x80) {
+            out += (char)c;
+        } else if ((c == 0xC3) && i + 1 < length) {
+            const uint8_t d = (uint8_t)text[++i];
+            if (d >= 0x80 && d <= 0xBF)
+                out += latin1[d - 0x80];
+        } else if ((c & 0xE0) == 0xC0) {
+            i += 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            i += 2;
+        } else if ((c & 0xF8) == 0xF0) {
+            i += 3;
+        }
+    }
+    return out;
+}
+
+struct MvtValue {
+    const char *text = nullptr;
+    uint32_t length = 0;
+    double number = 0;
+    bool isNumber = false;
+    bool isTrue = false;
+    bool is(const char *what) const { return text && length == strlen(what) && memcmp(text, what, length) == 0; }
+};
+
+MvtValue valueOf(const uint8_t *data, uint32_t size)
+{
+    MvtValue v;
+    Reader in(data, size);
+    while (in.more()) {
+        const uint32_t key = in.varint(), field = key >> 3, wire = key & 7;
+        if (field == 1 && wire == 2) {
+            v.length = in.varint();
+            v.text = (const char *)in.bytes(v.length);
+        } else if (field == 2 && wire == 5) {
+            const uint8_t *b = in.bytes(4);
+            float f = 0;
+            if (b)
+                memcpy(&f, b, 4);
+            v.number = f;
+            v.isNumber = true;
+        } else if (field == 3 && wire == 1) {
+            const uint8_t *b = in.bytes(8);
+            double d = 0;
+            if (b)
+                memcpy(&d, b, 8);
+            v.number = d;
+            v.isNumber = true;
+        } else if ((field == 4 || field == 5) && wire == 0) {
+            v.number = (double)(int64_t)in.varint64();
+            v.isNumber = true;
+        } else if (field == 6 && wire == 0) {
+            const uint64_t z = in.varint64();
+            v.number = (double)((int64_t)(z >> 1) ^ -(int64_t)(z & 1));
+            v.isNumber = true;
+        } else if (field == 7 && wire == 0) {
+            v.isTrue = in.varint() != 0;
+        } else {
+            in.skipField(wire);
+        }
+    }
+    return v;
+}
+} // namespace
+
+bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t tx, uint32_t ty, uint8_t z, uint32_t x, uint32_t y,
+                          uint16_t *pixels, bool dark, const Layers &layers, uint8_t parts)
+{
+    if (!data || !pixels || z < tz || z - tz > 8 || (x >> (z - tz)) != tx || (y >> (z - tz)) != ty)
+        return false;
+    const int shift = z - tz;
+    const Palette &palette = dark ? c_dark : c_light;
+    Canvas canvas(pixels);
+    if (parts & Ground)
+        canvas.fill(rgb(palette.ground));
+
+    // the features to draw, layer by layer
+    std::vector<MvtFeature> features;
+    Reader tile(data, size);
+    while (tile.more()) {
+        const uint32_t key = tile.varint();
+        if ((key >> 3) != 3 || (key & 7) != 2) {
+            tile.skipField(key & 7);
+            continue;
+        }
+        const uint32_t layerLength = tile.varint();
+        const uint8_t *layerData = tile.bytes(layerLength);
+        if (!layerData)
+            break;
+        // first the name, the keys, the values and where the features are
+        const char *layerName = "";
+        uint32_t layerNameLength = 0;
+        uint32_t extent = 4096;
+        std::vector<std::pair<const char *, uint32_t>> keys;
+        std::vector<std::pair<const uint8_t *, uint32_t>> values, raw;
+        Reader layer(layerData, layerLength);
+        while (layer.more()) {
+            const uint32_t k = layer.varint(), field = k >> 3, wire = k & 7;
+            if (field == 1 && wire == 2) {
+                layerNameLength = layer.varint();
+                layerName = (const char *)layer.bytes(layerNameLength);
+            } else if (field == 2 && wire == 2) {
+                const uint32_t n = layer.varint();
+                raw.push_back({layer.bytes(n), n});
+            } else if (field == 3 && wire == 2) {
+                const uint32_t n = layer.varint();
+                keys.push_back({(const char *)layer.bytes(n), n});
+            } else if (field == 4 && wire == 2) {
+                const uint32_t n = layer.varint();
+                values.push_back({layer.bytes(n), n});
+            } else if (field == 5 && wire == 0) {
+                extent = layer.varint();
+            } else {
+                layer.skipField(wire);
+            }
+        }
+        if (!layer.good() || !layerName || extent == 0 || extent > 65535)
+            continue;
+        auto named = [&](const char *what) { return layerNameLength == strlen(what) && memcmp(layerName, what, layerNameLength) == 0; };
+        const bool contours = named("contours"), water = named("water"), waterway = named("waterway"),
+                   transportation = named("transportation"), boundary = named("boundary"), place = named("place"),
+                   peak = named("mountain_peak"), waterName = named("water_name");
+        if (!(contours || water || waterway || transportation || boundary || place || peak || waterName))
+            continue;
+        for (const auto &one : raw) {
+            if (!one.first)
+                continue;
+            MvtFeature f{0, 0, nullptr, 0, (uint16_t)extent, std::string(), 0};
+            const uint8_t *tags = nullptr;
+            uint32_t tagsLength = 0;
+            Reader feature(one.first, one.second);
+            while (feature.more()) {
+                const uint32_t k = feature.varint(), field = k >> 3, wire = k & 7;
+                if (field == 2 && wire == 2) {
+                    tagsLength = feature.varint();
+                    tags = feature.bytes(tagsLength);
+                } else if (field == 3 && wire == 0) {
+                    f.type = (uint8_t)feature.varint();
+                } else if (field == 4 && wire == 2) {
+                    f.geometryLength = feature.varint();
+                    f.geometry = feature.bytes(f.geometryLength);
+                } else {
+                    feature.skipField(wire);
+                }
+            }
+            if (!feature.good() || !f.geometry)
+                continue;
+            // the tags this drawing reads
+            MvtValue cls, name, latin, ele, eleFt, idx, level, maritime;
+            Reader tagReader(tags ? tags : (const uint8_t *)"", tagsLength);
+            while (tags && tagReader.more()) {
+                const uint32_t k = tagReader.varint(), v = tagReader.varint();
+                if (k >= keys.size() || v >= values.size() || !keys[k].first)
+                    continue;
+                const std::pair<const char *, uint32_t> &key = keys[k];
+                auto keyIs = [&](const char *what) { return key.second == strlen(what) && memcmp(key.first, what, key.second) == 0; };
+                if (keyIs("class"))
+                    cls = valueOf(values[v].first, values[v].second);
+                else if (keyIs("name"))
+                    name = valueOf(values[v].first, values[v].second);
+                else if (keyIs("name:latin"))
+                    latin = valueOf(values[v].first, values[v].second);
+                else if (keyIs("ele"))
+                    ele = valueOf(values[v].first, values[v].second);
+                else if (keyIs("ele_ft"))
+                    eleFt = valueOf(values[v].first, values[v].second);
+                else if (keyIs("idx"))
+                    idx = valueOf(values[v].first, values[v].second);
+                else if (keyIs("admin_level"))
+                    level = valueOf(values[v].first, values[v].second);
+                else if (keyIs("maritime"))
+                    maritime = valueOf(values[v].first, values[v].second);
+            }
+            if (contours) {
+                // Contournado: ele in feet, idx on every fifth line (the hundreds)
+                const int32_t feet = (int32_t)lround(ele.number);
+                f.kind = feet % 500 == 0 ? Contour500 : (idx.isTrue || feet % 100 == 0) ? Contour100 : Contour20;
+            } else if (water) {
+                f.kind = f.type == 3 ? Water : 0;
+            } else if (waterway) {
+                f.kind = (cls.is("river") || cls.is("canal")) ? River : Stream;
+            } else if (transportation) {
+                if (cls.is("motorway") || cls.is("trunk"))
+                    f.kind = Motorway;
+                else if (cls.is("primary"))
+                    f.kind = Primary;
+                else if (cls.is("secondary") || cls.is("tertiary"))
+                    f.kind = Secondary;
+                else if (cls.is("minor"))
+                    f.kind = Minor;
+                else if (cls.is("service"))
+                    f.kind = Service;
+                else if (cls.is("track"))
+                    f.kind = Track;
+                else if (cls.is("path"))
+                    f.kind = Path;
+                else if (cls.is("rail") || cls.is("transit"))
+                    f.kind = Rail;
+            } else if (boundary) {
+                const int admin = (int)level.number;
+                if (maritime.number != 0 || maritime.isTrue)
+                    f.kind = 0;
+                else
+                    f.kind = admin <= 2 ? NationLine : admin <= 4 ? StateLine : admin <= 8 ? Boundary : 0;
+            } else if (place || peak || waterName) {
+                const MvtValue &label = latin.text ? latin : name;
+                if (!label.text || f.type != 1)
+                    continue;
+                f.name = asciiOf(label.text, label.length);
+                if (peak) {
+                    f.kind = Peak;
+                    f.number = (int32_t)eleFt.number;
+                } else if (waterName) {
+                    f.kind = WaterName;
+                } else if (cls.is("city")) {
+                    f.kind = City;
+                } else if (cls.is("town")) {
+                    f.kind = Town;
+                } else if (cls.is("village") || cls.is("hamlet")) {
+                    f.kind = Village;
+                }
+            }
+            if (f.kind)
+                features.push_back(std::move(f));
+        }
+    }
+
+    // where tile z/x/y lies in the vector tile, in its units, and from there to sixteenths of a pixel
+    std::stable_sort(features.begin(), features.end(), [](const MvtFeature &a, const MvtFeature &b) { return rankOf(a.kind) < rankOf(b.kind); });
+    Look looks[64];
+    for (uint8_t kind = 0; kind < 64; kind++)
+        looks[kind] = lookOf(kind, z, palette, layers);
+    bool drawn = false;
+    std::vector<std::vector<Point>> rings;
+    for (const MvtFeature &f : features) {
+        const int64_t span = (int64_t)f.extent << 0; // units across the vector tile
+        const int64_t subX = (int64_t)(x - (tx << shift)), subY = (int64_t)(y - (ty << shift));
+        // fine = (u * 2^shift - sub * extent) * 4096 / extent
+        auto toFine = [&](int32_t ux, int32_t uy) {
+            return Point{(int)((((int64_t)ux << shift) - subX * span) * 4096 / span), (int)((((int64_t)uy << shift) - subY * span) * 4096 / span)};
+        };
+        // the commands: MoveTo, LineTo, ClosePath
+        rings.clear();
+        Reader g(f.geometry, f.geometryLength);
+        int32_t cx = 0, cy = 0;
+        while (g.more()) {
+            const uint32_t command = g.varint(), id = command & 7, count = command >> 3;
+            if (id == 1 || id == 2) {
+                for (uint32_t i = 0; i < count && g.good(); i++) {
+                    cx += g.zigzag();
+                    cy += g.zigzag();
+                    if (id == 1)
+                        rings.emplace_back();
+                    if (!rings.empty())
+                        rings.back().push_back(toFine(cx, cy));
+                }
+            } else if (id != 7) {
+                break;
+            }
+        }
+        if (rings.empty())
+            continue;
+        if (f.kind < 64) {
+            if (!(parts & Lines) || !looks[f.kind].width)
+                continue;
+            const Look &look = looks[f.kind];
+            if (f.kind == Water) {
+                canvas.areas(rings, look.color);
+                drawn = true;
+                continue;
+            }
+            for (const std::vector<Point> &ring : rings) {
+                float phase = 0;
+                for (size_t i = 1; i < ring.size(); i++)
+                    canvas.line(ring[i - 1], ring[i], look, phase);
+            }
+            drawn = true;
+            continue;
+        }
+        // a name at a point: drawn only when it fits in the tile whole, so that it is never cut at the edge
+        if (!(parts & Names) || !layers.names || f.name.empty())
+            continue;
+        if ((f.kind == Village && z < 12) || (f.kind == Town && z < 10) || (f.kind == Peak && z < 12) || (f.kind == WaterName && z < 12))
+            continue;
+        const Point fine = rings[0][0];
+        const Point at{fine.x >= 0 ? fine.x / 16 : -((15 - fine.x) / 16), fine.y >= 0 ? fine.y / 16 : -((15 - fine.y) / 16)};
+        const uint16_t ink = rgb(f.kind == WaterName ? palette.waterLine : palette.text), rim = rgb(palette.halo);
+        const bool large = (f.kind == City || f.kind == Town) && z >= 10;
+        char line[64];
+        int n = snprintf(line, sizeof(line), "%s", f.name.c_str());
+        if (f.kind == Peak && f.number && z >= 14)
+            n += snprintf(line + n, sizeof(line) - n, " %d'", (int)f.number);
+        n = std::min<int>(n, (int)sizeof(line) - 1);
+        const int w = large ? Canvas::textWidth(vectormapfont::large, line, (size_t)n) : Canvas::textWidth(vectormapfont::small, line, (size_t)n);
+        const int h = large ? vectormapfont::largeHeight : vectormapfont::smallHeight;
+        const int left = at.x - w / 2, top = f.kind == Peak ? at.y + 4 : at.y - h / 2;
+        if (left < 1 || top < 1 || left + w > c_size - 1 || top + h > c_size - 1)
+            continue;
+        if (f.kind == Peak)
+            for (int row = 0; row < 4; row++)
+                for (int col = -row; col <= row; col++)
+                    canvas.dot(at.x + col, at.y - 2 + row, ink);
+        if (large)
+            canvas.text(vectormapfont::large, left, top, line, (size_t)n, ink, rim);
+        else
+            canvas.text(vectormapfont::small, left, top, line, (size_t)n, ink, rim);
+        drawn = true;
+    }
+    return drawn || (parts & Ground);
 }

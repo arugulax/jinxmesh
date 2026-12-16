@@ -141,6 +141,23 @@ void KeyboardView_320x240::mapTask(void)
 }
 
 /**
+ * The map styles below a folder of the card, without "contours": Contournado's contour lines are no style of
+ * their own, they lie over the others.
+ */
+static std::set<std::string> mapStylesOn(IStorage &storage, const char *prefix)
+{
+    std::set<std::string> styles = MapStorage::loadMapStyles(storage, prefix);
+    for (auto it = styles.begin(); it != styles.end();) {
+        const size_t slash = it->rfind('/');
+        if ((slash == std::string::npos ? *it : it->substr(slash + 1)) == "contours")
+            it = styles.erase(it);
+        else
+            ++it;
+    }
+    return styles;
+}
+
+/**
  * Switches to a tile set below /maps. One that is nothing but a packed archive narrows the zoom range to what it holds,
  * plus the levels that are drawn stretched.
  */
@@ -174,11 +191,13 @@ void KeyboardView_320x240::selectMapStyle(const std::string &style)
     } else {
         VectorTileService::use("");
         // a picture style: the contour lines of the vector maps on the card over it, if there are any
-        if (prefs.contourOverlay) {
+        if (prefs.contourOverlay && VectorTileService::useContours(MapTileSettings::getPrefix())) {
+            ILOG_INFO("contour lines from Contournado over %s", tileDir);
+        } else if (prefs.contourOverlay) {
             char otherDir[MapTileSettings::TILE_STYLE_SIZE];
             for (const std::string &other : MapStorage::loadMapStyles(*storage, MapTileSettings::getPrefix())) {
                 MapTileSettings::styleToDir(other.c_str(), otherDir, sizeof(otherDir));
-                if (strcmp(otherDir, tileDir) != 0 &&
+                if (strcmp(otherDir, tileDir) != 0 && strcmp(otherDir, "contours") != 0 &&
                     VectorTileService::useOverlay(std::string(MapTileSettings::getPrefix()) + "/" + otherDir)) {
                     ILOG_INFO("contour lines from the vector maps of %s over %s", otherDir, tileDir);
                     break;
@@ -228,7 +247,7 @@ void KeyboardView_320x240::loadMap(void)
 
     if (mounted) {
         MapTileSettings::setPrefix("/maps");
-        const std::set<std::string> styles = MapStorage::loadMapStyles(*storage, MapTileSettings::getPrefix());
+        const std::set<std::string> styles = mapStylesOn(*storage, MapTileSettings::getPrefix());
         if (styles.count("/map")) {
             // tiles of one style directly below /map
             MapTileSettings::setPrefix("/map");
@@ -665,7 +684,7 @@ void KeyboardView_320x240::openMapStyles(void)
     char tileDir[MapTileSettings::TILE_STYLE_SIZE];
     const bool styled = mapTiles && !strcmp(MapTileSettings::getPrefix(), c_mapFolder);
     mapStyles.clear();
-    const std::set<std::string> styles = MapStorage::loadMapStyles(*storage, c_mapFolder);
+    const std::set<std::string> styles = mapStylesOn(*storage, c_mapFolder);
     for (const std::string &style : styles) {
         if (style == "/map")
             continue;
