@@ -1791,6 +1791,402 @@ async function start() {
   }
   renderMaps();
   totals();
+  setupRegions();
 }
+
+// ---------------------------------------------------------------- Maps by region, straight from their sources, over the USB cable:
+//  - Contournado (contournado.com): contour lines and elevation (for the hillshade) of a state or province;
+//  - OpenFreeMap (openfreemap.org): the map, in parts within its terms for offline use (at most 3,000 tiles and
+//    50 MB a download, at most 4 requests at a time, each part started by the user).
+// The M9 keeps the same list as its own Maps and regions screen: /maps/regions.json on the card.
+// Contournado's files come from GitHub's release downloads, which a page may not read from another site; where
+// flasher.json names a "relay" (the local mirror) they go through it, otherwise the page shows download links.
+
+const REGIONS = {
+  catalog: "https://github.com/Contournado/contournado/releases/download/catalog/countries.json",
+  tileJson: "https://tiles.openfreemap.org/planet/latest",
+  partTiles: 2900,
+  partBytes: 49e6,
+  minZoom: 6,
+  maxZoom: 14,
+  parallel: 4,
+};
+let regionCountries = [];
+let regionAreas = [];
+
+function viaRelay(url) {
+  return config.relay ? config.relay + encodeURIComponent(url) : url;
+}
+
+async function regionJson(url) {
+  const response = await fetch(viaRelay(url), { cache: "no-cache" });
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  return response.json();
+}
+
+function areaMapFiles(area) {
+  return area.files.filter((f) => /-(contours|elevation)\.pmtiles$/.test(f.name));
+}
+
+// ---------------------------------------------------------------- the tiles of an area, as on the M9
+
+function tileRanges(area) {
+  const [west, south, east, north] = area.bounds;
+  const zooms = [];
+  let count = 0;
+  for (let z = REGIONS.minZoom; z <= REGIONS.maxZoom; z++) {
+    const n = 2 ** z;
+    const tx = (lon) => Math.max(0, Math.min(n - 1, Math.floor(((lon + 180) / 360) * n)));
+    const ty = (lat) => {
+      const r = (lat * Math.PI) / 180;
+      return Math.max(0, Math.min(n - 1, Math.floor(((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2) * n)));
+    };
+    const x0 = tx(west), x1 = tx(east), y0 = ty(north), y1 = ty(south);
+    const tiles = (x1 - x0 + 1) * (y1 - y0 + 1);
+    zooms.push({ z, x0, y0, w: x1 - x0 + 1, before: count });
+    count += tiles;
+  }
+  return {
+    count,
+    tile(index) {
+      let zi = zooms.length - 1;
+      while (zi > 0 && index < zooms[zi].before) zi--;
+      const r = zooms[zi], i = index - r.before;
+      return { z: r.z, x: r.x0 + (i % r.w), y: r.y0 + Math.floor(i / r.w) };
+    },
+  };
+}
+
+// the PMTiles id of a tile: its place along the Hilbert curve of its zoom, after all tiles of the zooms below
+function tileId(z, x, y) {
+  let acc = 0n;
+  for (let t = 0; t < z; t++) acc += 4n ** BigInt(t);
+  const n = 2 ** z;
+  let d = 0n;
+  for (let s = n / 2; s >= 1; s /= 2) {
+    const rx = (x & s) > 0 ? 1 : 0, ry = (y & s) > 0 ? 1 : 0;
+    d += BigInt(s) * BigInt(s) * BigInt((3 * rx) ^ ry);
+    if (ry === 0) {
+      if (rx === 1) (x = s - 1 - x), (y = s - 1 - y);
+      [x, y] = [y, x];
+    }
+  }
+  return acc + d;
+}
+
+function varint(out, v) {
+  v = BigInt(v);
+  while (v >= 0x80n) out.push(Number((v & 0x7fn) | 0x80n)), (v >>= 7n);
+  out.push(Number(v));
+}
+
+// one PMTiles v3 file of tiles {id, bytes}, clustered (tile data in id order), one root directory
+function packPmtiles(tiles, area, gzipped) {
+  tiles.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const dir = [];
+  varint(dir, tiles.length);
+  let last = 0n;
+  for (const t of tiles) varint(dir, t.id - last), (last = t.id);
+  for (const _ of tiles) varint(dir, 1);
+  for (const t of tiles) varint(dir, t.bytes.length);
+  for (let i = 0; i < tiles.length; i++) varint(dir, i ? 0 : 1); // offset 0 + 1 for the first, then "right after"
+  const dataBytes = tiles.reduce((s, t) => s + t.bytes.length, 0);
+  const header = new Uint8Array(127);
+  const view = new DataView(header.buffer);
+  header.set(new TextEncoder().encode("PMTiles"), 0);
+  header[7] = 3;
+  const u64 = (at, v) => view.setBigUint64(at, BigInt(v), true);
+  const i32 = (at, v) => view.setInt32(at, Math.round(v * 1e7), true);
+  u64(8, 127);
+  u64(16, dir.length);
+  u64(24, 127 + dir.length);
+  u64(32, 0);
+  u64(40, 0);
+  u64(48, 0);
+  u64(56, 127 + dir.length);
+  u64(64, dataBytes);
+  u64(72, tiles.length);
+  u64(80, tiles.length);
+  u64(88, tiles.length);
+  header[96] = 1; // clustered
+  header[97] = 1; // the directory: not packed
+  header[98] = gzipped ? 2 : 1;
+  header[99] = 1; // vector tiles
+  header[100] = Math.min(...tiles.map((t) => t.z));
+  header[101] = Math.max(...tiles.map((t) => t.z));
+  const [west, south, east, north] = area.bounds;
+  i32(102, west), i32(106, south), i32(110, east), i32(114, north);
+  header[118] = header[101];
+  i32(119, (west + east) / 2), i32(123, (south + north) / 2);
+  return new Blob([header, new Uint8Array(dir), ...tiles.map((t) => t.bytes)]);
+}
+
+// The next part of the OpenFreeMap map of an area, from tile `first` on: as many tiles as the terms allow.
+async function fetchMapPart(area, first, onTiles) {
+  const tj = await (await fetch(REGIONS.tileJson, { cache: "no-cache" })).json();
+  const template = tj.tiles[0];
+  const version = (template.match(/\/([^/]+)\/\{z\}/) || [])[1] || "";
+  const ranges = tileRanges(area);
+  const last = Math.min(ranges.count, first + REGIONS.partTiles);
+  const tiles = [];
+  let bytes = 0, next = first, end = last, gzipped = null, done = 0;
+  const worker = async () => {
+    for (;;) {
+      if (next >= end || bytes >= REGIONS.partBytes) return;
+      const index = next++;
+      const { z, x, y } = ranges.tile(index);
+      const url = template.replace("{z}", z).replace("{x}", x).replace("{y}", y);
+      let response;
+      for (let attempt = 0; ; attempt++) {
+        response = await fetch(url).catch(() => null);
+        if (response && (response.ok || response.status === 204 || response.status === 404)) break;
+        if (attempt >= 2) throw new Error(`tile ${z}/${x}/${y} could not be downloaded`);
+        await sleep(1000 * (attempt + 1));
+      }
+      if (response.ok) {
+        const b = new Uint8Array(await response.arrayBuffer());
+        if (b.length) {
+          const gz = b[0] === 0x1f && b[1] === 0x8b;
+          if (gzipped === null) gzipped = gz;
+          if (gz !== gzipped) throw new Error("the tiles came packed in two ways");
+          if (bytes + b.length > REGIONS.partBytes) {
+            // full: this tile and the rest go into the next part
+            end = Math.min(end, index);
+            return;
+          }
+          tiles.push({ id: tileId(z, x, y), z, bytes: b, index });
+          bytes += b.length;
+        }
+      }
+      onTiles(++done, last - first, bytes);
+    }
+  };
+  await Promise.all(Array.from({ length: REGIONS.parallel }, worker));
+  // a part holds every tile before its end, none after
+  const kept = tiles.filter((t) => t.index < end);
+  return { blob: packPmtiles(kept, area, gzipped), next: end, total: ranges.count, version };
+}
+
+// ---------------------------------------------------------------- the list on the card
+
+async function cardRegions(line) {
+  try {
+    const bytes = await readFile(line, "/maps/regions.json", 256 * 1024);
+    const read = JSON.parse(new TextDecoder().decode(bytes));
+    return Array.isArray(read.regions) ? read.regions : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveCardRegions(line, regions) {
+  const text = JSON.stringify({ regions }, null, 1) + "\n";
+  await sendFile(line, new Blob([text]), "/maps/regions.json", () => {});
+}
+
+function regionEntry(regions, source, area) {
+  let r = regions.find((x) => x.source === source && x.area === area.code);
+  if (!r) {
+    r = { source, area: area.code, paths: [], sha256: [], nextTile: 0, tiles: 0, bytes: 0 };
+    regions.push(r);
+  }
+  const [west, south, east, north] = area.bounds;
+  Object.assign(r, { name: area.name, west, south, east, north });
+  return r;
+}
+
+// ---------------------------------------------------------------- the page
+
+function chosenArea() {
+  return regionAreas[$("region-area").value];
+}
+
+function showRegionArea() {
+  const area = chosenArea();
+  const info = $("region-info");
+  if (!area) {
+    info.textContent = "";
+    refreshRegions();
+    return;
+  }
+  const files = areaMapFiles(area);
+  const bytes = files.reduce((s, f) => s + f.bytes, 0);
+  const parts = Math.ceil(tileRanges(area).count / REGIONS.partTiles);
+  $("region-contours-size").textContent = size(bytes);
+  $("region-parts").textContent = parts === 1 ? "one part" : `about ${parts} parts`;
+  info.textContent = `Contours from Contournado, made ${area.made}. Over the cable: about ${duration(bytes / 58000)} for the contours and hillshade, up to ${duration(REGIONS.partBytes / 58000)} a map part.`;
+  refreshRegions();
+}
+
+function refreshRegions() {
+  const area = chosenArea();
+  const connected = !!port;
+  $("region-contours-send").disabled = busy || !area || !connected || !config.relay;
+  $("region-contours-links").disabled = !area;
+  $("region-map-send").disabled = busy || !area || !connected;
+}
+
+async function loadRegionAreas() {
+  const country = regionCountries[$("region-country").value];
+  const select = $("region-area");
+  select.textContent = "";
+  regionAreas = [];
+  showRegionArea();
+  if (!country) return;
+  select.append(new Option("Loading...", ""));
+  try {
+    const list = await regionJson(country.url);
+    regionAreas = (list.areas || []).sort((a, b) => a.name.localeCompare(b.name));
+    select.textContent = "";
+    select.append(new Option(`Choose a ${(list.areas_are || "region").replace(/s and .*|s$/, "")}`, ""));
+    regionAreas.forEach((a, i) => {
+      const bytes = areaMapFiles(a).reduce((s, f) => s + f.bytes, 0);
+      select.append(new Option(`${a.name} (${size(bytes)})`, i));
+    });
+  } catch (e) {
+    select.textContent = "";
+    select.append(new Option("Contournado's list could not be loaded", ""));
+    log("Contournado's list: " + e.message, "err");
+  }
+}
+
+async function setupRegions() {
+  if (!$("region-country")) return;
+  $("region-country").addEventListener("change", loadRegionAreas);
+  $("region-area").addEventListener("change", showRegionArea);
+  $("region-contours-send").addEventListener("click", sendContours);
+  $("region-contours-links").addEventListener("click", contourLinks);
+  $("region-map-send").addEventListener("click", sendMapPart);
+  $("region-relay-note").hidden = !!config.relay;
+  setInterval(refreshRegions, 1000);
+  try {
+    regionCountries = await regionJson(REGIONS.catalog);
+    const select = $("region-country");
+    select.textContent = "";
+    select.append(new Option("Choose a country", ""));
+    regionCountries.forEach((c, i) => select.append(new Option(c.name, i)));
+  } catch (e) {
+    $("region-country").textContent = "";
+    $("region-country").append(new Option(config.relay ? "Contournado's list could not be loaded" : "Contournado's list needs the download links below", ""));
+    if (config.relay) log("Contournado's list: " + e.message, "err");
+  }
+  refreshRegions();
+}
+
+function contourLinks() {
+  const area = chosenArea();
+  if (!area) return;
+  const box = $("region-links");
+  box.textContent = "";
+  box.hidden = false;
+  box.append(Object.assign(document.createElement("p"), { textContent: "Save these files, then copy each to the folder named beside it on the SD card:" }));
+  for (const f of areaMapFiles(area)) {
+    const row = document.createElement("div");
+    const a = Object.assign(document.createElement("a"), { href: f.url, textContent: f.name });
+    row.append(a, ` (${size(f.bytes)}) goes to /maps/${/-contours/.test(f.name) ? "contours" : "elevation"}/`);
+    box.append(row);
+  }
+}
+
+async function fetchChecked(file, onBytes) {
+  const response = await fetch(viaRelay(file.url));
+  if (!response.ok) throw new Error(`${file.name} could not be downloaded (${response.status})`);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    onBytes(got);
+  }
+  const blob = new Blob(chunks);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
+  const hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (blob.size !== file.bytes || hex !== file.sha256) throw new Error(`${file.name} arrived damaged; try again`);
+  return { blob, hex };
+}
+
+async function sendContours() {
+  const area = chosenArea();
+  if (!area) return;
+  const files = areaMapFiles(area);
+  const all = files.reduce((s, f) => s + f.bytes, 0);
+  if (!confirm(`${area.name}: contour lines and hillshade, ${size(all)}. Over the cable that takes about ${duration(all / 58000)}.\nKeep this tab open and the M9 plugged in.\n\nStart?`)) return;
+  await job(async () => {
+    let before = 0;
+    try {
+      await withFiles(async (line) => {
+        const regions = await cardRegions(line);
+        const entry = regionEntry(regions, "contournado", area);
+        entry.paths = [];
+        entry.sha256 = [];
+        entry.version = area.made;
+        for (const f of files) {
+          const folder = /-contours/.test(f.name) ? "contours" : "elevation";
+          const { blob, hex } = await fetchChecked(f, (got) => progress("region-progress", before, all, `Downloading ${f.name}: ${size(got)} of ${size(f.bytes)}`));
+          const path = `/maps/${folder}/${f.name}`;
+          await sendFile(line, blob, path, (done, rate) =>
+            progress("region-progress", before + done, all, `${f.name}: ${size(done)} of ${size(f.bytes)}, about ${duration((all - before - done) / Math.max(rate, 1))} left`));
+          entry.paths.push(path);
+          entry.sha256.push(hex);
+          before += f.bytes;
+          log(`${path} is on the card and was compared.`, "ok");
+        }
+        entry.bytes = all;
+        await saveCardRegions(line, regions);
+      }, true);
+      progress("region-progress", 1, 1, "Done");
+      log(`${area.name}: contour lines and hillshade are on the M9. They show over every map style.`, "ok");
+    } catch (e) {
+      progress("region-progress", before, all, "Stopped");
+      log("The transfer stopped: " + e.message, "err");
+    }
+  });
+}
+
+async function sendMapPart() {
+  const area = chosenArea();
+  if (!area) return;
+  await job(async () => {
+    try {
+      await withFiles(async (line) => {
+        const regions = await cardRegions(line);
+        const had = regions.find((r) => r.source === "openfreemap" && r.area === area.code);
+        const first = had ? had.nextTile || 0 : 0;
+        const total = tileRanges(area).count;
+        if (first >= total) {
+          log(`${area.name}: the whole OpenFreeMap map is on the M9 already. Its Maps and regions screen updates it.`, "ok");
+          return;
+        }
+        const number = Math.floor(first / REGIONS.partTiles) + 1;
+        const part = await fetchMapPart(area, first, (done, of, bytes) =>
+          progress("region-progress", done, of, `Map part ${number}: ${done} of ${of} tiles from OpenFreeMap, ${size(bytes)}`));
+        const path = `/maps/openfreemap/${area.code}-${String(number).padStart(4, "0")}.pmtiles`;
+        await sendFile(line, part.blob, path, (done, rate) =>
+          progress("region-progress", done, part.blob.size, `Map part ${number}: ${size(done)} of ${size(part.blob.size)}, about ${duration((part.blob.size - done) / Math.max(rate, 1))} left`));
+        const entry = regionEntry(regions, "openfreemap", area);
+        if (had && had.version && had.version !== part.version && first > 0)
+          log("OpenFreeMap has a newer map than the parts already there; the M9's Update map starts it over.", "err");
+        entry.version = part.version;
+        if (!entry.paths.includes(path)) entry.paths.push(path);
+        entry.nextTile = part.next;
+        entry.tiles = part.total;
+        entry.bytes = (entry.bytes || 0) + part.blob.size;
+        await saveCardRegions(line, regions);
+        const parts = Math.ceil(part.total / REGIONS.partTiles);
+        progress("region-progress", 1, 1, "Done");
+        log(part.next >= part.total
+          ? `${area.name}: the OpenFreeMap map is complete on the M9.`
+          : `${area.name}: map part ${number} of about ${parts} is on the M9. Press again for the next.`, "ok");
+      }, true);
+    } catch (e) {
+      progress("region-progress", 0, 1, "Stopped");
+      log("The map part stopped: " + e.message, "err");
+    }
+  });
+}
+
 
 start();

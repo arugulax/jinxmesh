@@ -194,6 +194,36 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
   <code>/maps/province/</code>.</p>
 </section>
 
+<section class="card" aria-labelledby="h-regions">
+  <div class="step">Step 2, optional, for builds with vector maps</div>
+  <h2 id="h-regions">Contours, hillshade, and OpenFreeMap by region</h2>
+  <p class="muted">A state or province straight from its sources: contour lines and hillshade from
+  <a href="https://contournado.com/">Contournado</a>, the map from
+  <a href="https://openfreemap.org/">OpenFreeMap</a> (© <a href="https://openmaptiles.org/">OpenMapTiles</a>,
+  data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>). The contours lie over every
+  map style on the M9; with Wi-Fi the M9 can also fetch and update these itself (Settings, Wi-Fi and files,
+  Maps and regions).</p>
+  <p>
+    <select id="region-country" aria-label="Country"><option>Loading Contournado's list...</option></select>
+    <select id="region-area" aria-label="State or province"></select>
+  </p>
+  <p id="region-info" class="muted"></p>
+  <p>
+    <button id="region-contours-send" class="primary" disabled>Contours + hillshade over the cable (<span id="region-contours-size">-</span>)</button>
+    <button id="region-contours-links" disabled>Download links</button>
+  </p>
+  <p>
+    <button id="region-map-send" disabled>Next map part from OpenFreeMap over the cable</button>
+    <span class="muted">The map comes in <span id="region-parts">parts</span>: OpenFreeMap allows up to 3,000 tiles
+    and 50 MB per download, each started by you. Each press sends the next part.</span>
+  </p>
+  <p id="region-relay-note" class="hint" hidden>This page cannot read Contournado's files itself (GitHub's
+  downloads do not allow it), so the contours come as download links: copy them to <code>/maps/contours/</code>
+  and <code>/maps/elevation/</code> on the card, or let the M9 fetch them over Wi-Fi.</p>
+  <div id="region-progress" class="bar" hidden><progress max="100" value="0"></progress><span></span></div>
+  <div id="region-links" hidden></div>
+</section>
+
 <h2 class="more">More for an M9 that runs JinxMesh</h2>
 <p class="lead">These talk to the firmware while it runs, so the M9 has to be switched on and started,
 with its SD card in. The cable ones use the port chosen in step 1.</p>
