@@ -263,48 +263,47 @@ bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
     if (!heightsOf(ez, ex, ey))
         return false;
     const int size = heights.size;
-    // this tile's part of the elevation tile, in its pixels
-    const double part = (double)size / (1 << shift);
-    const double left = (x - ((uint64_t)ex << shift)) * part, top = (y - ((uint64_t)ey << shift)) * part;
-    const double step = part / VectorMap::c_tile;
+    // in floats and without angles: the M9's processor does floats in hardware, doubles and trigonometry not
+    const float part = (float)size / (float)(1u << shift);
+    const float left = (float)(x - ((uint64_t)ex << shift)) * part, top = (float)(y - ((uint64_t)ey << shift)) * part;
+    const float step = part / VectorMap::c_tile;
     // meters across one elevation pixel, here
     const double n = M_PI * (1.0 - 2.0 * (ey + 0.5) / (double)(1u << ez));
-    const double meters = 40075016.686 * cos(atan(sinh(n))) / ((double)(1u << ez) * size);
-    auto at = [&](double gx, double gy) {
-        // bilinear, held to the tile
-        gx = std::max(0.0, std::min(gx, size - 1.001));
-        gy = std::max(0.0, std::min(gy, size - 1.001));
+    const float meters = (float)(40075016.686 * cos(atan(sinh(n))) / ((double)(1u << ez) * size));
+    const uint16_t *grid = heights.grid.data();
+    const float last = (float)size - 1.001f;
+    auto at = [&](float gx, float gy) {
+        // bilinear, held to the tile; heights in eighths of a meter
+        gx = gx < 0 ? 0 : gx > last ? last : gx;
+        gy = gy < 0 ? 0 : gy > last ? last : gy;
         const int ix = (int)gx, iy = (int)gy;
-        const double fx = gx - ix, fy = gy - iy;
-        const uint16_t *row = &heights.grid[(size_t)iy * size + ix];
-        const double a = row[0], b = row[1], c = row[size], d = row[size + 1];
-        return ((a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy) / 8.0;
+        const float fx = gx - ix, fy = gy - iy;
+        const uint16_t *row = grid + (size_t)iy * size + ix;
+        const float a = row[0], b = row[1], c = row[size], d = row[size + 1];
+        return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
     };
-    // the light: azimuth 315, altitude 45
-    const double zenith = M_PI / 4, azimuth = 5 * M_PI / 4; // math angle of north-west
-    const double cz = cos(zenith), sz = sin(zenith);
-    const double reach = std::max(step, 1.0); // the slope over at least one elevation pixel
+    // The light from the north-west, 45 degrees up: L = (-0.5, -0.5, 0.7071) with x east, y south, and the
+    // ground's normal (-dz/dx, -dz/dy, 1). Their cosine, less that of flat ground, is how much lighter or darker.
+    const float reach = step > 1.0f ? step : 1.0f; // the slope over at least one elevation pixel
+    const float scale = 1.0f / (8.0f * 2.0f * reach * meters);
     for (int py = 0; py < VectorMap::c_tile; py++) {
-        const double gy = top + (py + 0.5) * step;
+        const float gy = top + (py + 0.5f) * step;
+        uint16_t *out = pixels + py * VectorMap::c_tile;
         for (int px = 0; px < VectorMap::c_tile; px++) {
-            const double gx = left + (px + 0.5) * step;
-            const double dzdx = (at(gx + reach, gy) - at(gx - reach, gy)) / (2 * reach * meters);
-            const double dzdy = (at(gx, gy + reach) - at(gx, gy - reach)) / (2 * reach * meters);
-            const double slope = atan(sqrt(dzdx * dzdx + dzdy * dzdy));
-            const double aspect = atan2(dzdy, -dzdx);
-            double shade = cz * cos(slope) + sz * sin(slope) * cos(azimuth - aspect);
-            // flat land shades to cos(45 degrees): that is "no change"
-            shade = shade - 0.7071;
-            const int strength = (int)(shade * 120); // about -85 .. +35
-            uint16_t &p = pixels[py * VectorMap::c_tile + px];
-            int r = (p >> 11) & 0x1F, g = (p >> 5) & 0x3F, b = p & 0x1F;
+            const float gx = left + (px + 0.5f) * step;
+            const float p = (at(gx + reach, gy) - at(gx - reach, gy)) * scale;
+            const float q = (at(gx, gy + reach) - at(gx, gy - reach)) * scale;
+            const float shade = (0.5f * p + 0.5f * q + 0.70711f) / sqrtf(1.0f + p * p + q * q) - 0.70711f;
+            int strength = (int)(shade * 120.0f); // about -85 .. +35
+            uint16_t &pixel = out[px];
+            int r = (pixel >> 11) & 0x1F, g = (pixel >> 5) & 0x3F, b = pixel & 0x1F;
             if (strength < 0) {
-                const int keep = 128 + std::max(strength, -90);
-                r = r * keep / 128, g = g * keep / 128, b = b * keep / 128;
-            } else {
-                r += (31 - r) * strength / 128, g += (63 - g) * strength / 128, b += (31 - b) * strength / 128;
+                const int keep = 128 + (strength < -90 ? -90 : strength);
+                r = r * keep >> 7, g = g * keep >> 7, b = b * keep >> 7;
+            } else if (strength > 0) {
+                r += (31 - r) * strength >> 7, g += (63 - g) * strength >> 7, b += (31 - b) * strength >> 7;
             }
-            p = (uint16_t)(r << 11 | g << 5 | b);
+            pixel = (uint16_t)(r << 11 | g << 5 | b);
         }
     }
     return true;
