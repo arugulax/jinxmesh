@@ -56,6 +56,7 @@ class VectorMap
         River = 11,
         Water = 12,
         Coast = 13, // the line of the sea
+        Building = 14, // its outline, filled
         Motorway = 20,
         Primary = 21,
         Secondary = 22,
@@ -73,7 +74,8 @@ class VectorMap
         Peak = 67,
         RoadName = 68,  // of a road or trail, at a place on it
         WaterName = 69, // of a stream, river, pond
-        ContourName = 70 // the height of a contour line (its number), at a place on it; no text
+        ContourName = 70, // the height of a contour line (its number), at a place on it; no text
+        HouseNumber = 71  // the street number of a building
     };
 
     // what to draw; all on by default
@@ -85,6 +87,7 @@ class VectorMap
         bool boundaries = true;
         bool names = true;
         bool hillshade = true; // the shading of the land, from Contournado's elevation
+        bool structures = true; // buildings and street numbers (OpenFreeMap), close in
     };
     // the color of the ground under everything, RGB565
     static uint16_t groundColor(bool dark);

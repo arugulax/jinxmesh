@@ -71,6 +71,10 @@ Look lookOf(uint8_t kind, uint8_t z, const Palette &p, const VectorMap::Layers &
         if (layers.water)
             look = {rgb(p.water), 1};
         break;
+    case VectorMap::Building:
+        if (layers.structures && z >= 15)
+            look = {rgb(0xA8997C), 1}; // the outline; the inside a shade of the ground
+        break;
     case VectorMap::Coast:
         if (layers.water)
             look = {rgb(p.waterLine), (uint8_t)(z >= 9 ? 2 : 1)};
@@ -895,7 +899,7 @@ struct MvtFeature {
 // the order of drawing, the last on top
 int rankOf(uint8_t kind)
 {
-    static const uint8_t order[] = {VectorMap::Water, VectorMap::Contour20, VectorMap::Contour100, VectorMap::Contour500, VectorMap::Stream,
+    static const uint8_t order[] = {VectorMap::Water, VectorMap::Building, VectorMap::Contour20, VectorMap::Contour100, VectorMap::Contour500, VectorMap::Stream,
                                     VectorMap::River, VectorMap::Coast, VectorMap::Boundary, VectorMap::StateLine, VectorMap::NationLine,
                                     VectorMap::Path, VectorMap::Track, VectorMap::Service, VectorMap::Rail, VectorMap::Minor,
                                     VectorMap::Secondary, VectorMap::Primary, VectorMap::Motorway};
@@ -1034,9 +1038,12 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
         auto named = [&](const char *what) { return layerNameLength == strlen(what) && memcmp(layerName, what, layerNameLength) == 0; };
         const bool contours = named("contours"), water = named("water"), waterway = named("waterway"),
                    transportation = named("transportation"), boundary = named("boundary"), place = named("place"),
-                   peak = named("mountain_peak"), waterName = named("water_name");
-        if (!(contours || water || waterway || transportation || boundary || place || peak || waterName))
+                   peak = named("mountain_peak"), waterName = named("water_name"), building = named("building"),
+                   houseNumber = named("housenumber");
+        if (!(contours || water || waterway || transportation || boundary || place || peak || waterName || building || houseNumber))
             continue;
+        if ((building || houseNumber) && (!layers.structures || z < 15))
+            continue; // a town's worth of shapes for nothing
         for (const auto &one : raw) {
             if (!one.first)
                 continue;
@@ -1061,7 +1068,7 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
             if (!feature.good() || !f.geometry)
                 continue;
             // the tags this drawing reads
-            MvtValue cls, name, latin, ele, eleFt, idx, level, maritime;
+            MvtValue cls, name, latin, ele, eleFt, idx, level, maritime, number;
             Reader tagReader(tags ? tags : (const uint8_t *)"", tagsLength);
             while (tags && tagReader.more()) {
                 const uint32_t k = tagReader.varint(), v = tagReader.varint();
@@ -1085,6 +1092,8 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                     level = valueOf(values[v].first, values[v].second);
                 else if (keyIs("maritime"))
                     maritime = valueOf(values[v].first, values[v].second);
+                else if (keyIs("housenumber"))
+                    number = valueOf(values[v].first, values[v].second);
             }
             if (contours) {
                 // Contournado: ele in feet, idx on every fifth line (the hundreds)
@@ -1092,6 +1101,13 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                 f.kind = feet % 500 == 0 ? Contour500 : (idx.isTrue || feet % 100 == 0) ? Contour100 : Contour20;
             } else if (water) {
                 f.kind = f.type == 3 ? Water : 0;
+            } else if (building) {
+                f.kind = f.type == 3 ? Building : 0;
+            } else if (houseNumber) {
+                if (!number.text || f.type != 1)
+                    continue;
+                f.name = asciiOf(number.text, number.length);
+                f.kind = HouseNumber;
             } else if (waterway) {
                 f.kind = (cls.is("river") || cls.is("canal")) ? River : Stream;
             } else if (transportation) {
@@ -1188,6 +1204,12 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                 drawn = true;
                 continue;
             }
+            if (f.kind == Building) {
+                // a little darker than the ground inside, the outline around
+                const uint32_t g = palette.ground;
+                const uint32_t inside = (((g >> 16 & 0xFF) * 7 / 8) << 16) | (((g >> 8 & 0xFF) * 7 / 8) << 8) | ((g & 0xFF) * 7 / 8);
+                canvas.areas(rings, rgb(inside));
+            }
             for (const std::vector<Point> &ring : rings) {
                 float phase = 0;
                 for (size_t i = 1; i < ring.size(); i++)
@@ -1197,13 +1219,14 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
             continue;
         }
         // a name at a point: drawn only when it fits in the tile whole, so that it is never cut at the edge
-        if (!(parts & Names) || !layers.names || f.name.empty())
+        if (!(parts & Names) || f.name.empty() || (f.kind == HouseNumber ? !layers.structures || z < 17 : !layers.names))
             continue;
         if ((f.kind == Village && z < 12) || (f.kind == Town && z < 10) || (f.kind == Peak && z < 12) || (f.kind == WaterName && z < 12))
             continue;
         const Point fine = rings[0][0];
         const Point at{fine.x >= 0 ? fine.x / 16 : -((15 - fine.x) / 16), fine.y >= 0 ? fine.y / 16 : -((15 - fine.y) / 16)};
-        const uint16_t ink = rgb(f.kind == WaterName ? palette.waterLine : palette.text), rim = rgb(palette.halo);
+        const uint16_t ink = rgb(f.kind == WaterName ? palette.waterLine : f.kind == HouseNumber ? 0x6B5E48 : palette.text),
+                       rim = rgb(palette.halo);
         const bool large = (f.kind == City || f.kind == Town) && z >= 10;
         char line[64];
         int n = snprintf(line, sizeof(line), "%s", f.name.c_str());

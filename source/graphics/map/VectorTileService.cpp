@@ -196,17 +196,45 @@ bool heightsOf(uint8_t ez, uint32_t ex, uint32_t ey)
         return !heights.none;
     heights.z = ez, heights.x = ex, heights.y = ey;
     heights.none = true;
-    heights.grid.clear();
+    std::vector<uint16_t>().swap(heights.grid); // its memory back before the next one is decoded
     uint8_t tz;
     uint32_t tx, ty;
     std::vector<uint8_t> webp;
     if (!elevationTiles.tile(ez, ex, ey, webp, tz, tx, ty) || tz != ez)
         return false;
+    const uint32_t start = lv_tick_get();
     int w = 0, h = 0;
-    if (!WebPGetInfo(webp.data(), webp.size(), &w, &h) || w != h || w < 64 || w > 1024)
+    if (!WebPGetInfo(webp.data(), webp.size(), &w, &h) || w != h || w < 64 || w > 1024) {
+        ILOG_WARN("elevation %u/%u/%u: no WebP of a square", (unsigned)ez, (unsigned)ex, (unsigned)ey);
         return false;
-    std::vector<uint8_t> rgb((size_t)w * h * 3);
-    if (!WebPDecodeRGBInto(webp.data(), webp.size(), rgb.data(), rgb.size(), w * 3))
+    }
+    // the full size, or half of it when memory is short (the decoder needs about 4 bytes a pixel besides)
+    std::vector<uint8_t> rgb;
+    bool decoded = false;
+    for (int size = w; size >= w / 2 && !decoded; size /= 2) {
+        std::vector<uint8_t>().swap(rgb);
+        rgb.resize((size_t)size * size * 3);
+        WebPDecoderConfig config;
+        if (!WebPInitDecoderConfig(&config))
+            break;
+        if (size != w) {
+            config.options.use_scaling = 1;
+            config.options.scaled_width = size;
+            config.options.scaled_height = size;
+        }
+        config.output.colorspace = MODE_RGB;
+        config.output.is_external_memory = 1;
+        config.output.u.RGBA.rgba = rgb.data();
+        config.output.u.RGBA.stride = size * 3;
+        config.output.u.RGBA.size = rgb.size();
+        decoded = WebPDecode(webp.data(), webp.size(), &config) == VP8_STATUS_OK;
+        WebPFreeDecBuffer(&config.output);
+        if (decoded)
+            w = h = size;
+        else
+            ILOG_WARN("elevation %u/%u/%u: %d px could not be decoded", (unsigned)ez, (unsigned)ex, (unsigned)ey, size);
+    }
+    if (!decoded)
         return false;
     heights.grid.resize((size_t)w * h);
     for (size_t i = 0; i < heights.grid.size(); i++) {
@@ -216,6 +244,7 @@ bool heightsOf(uint8_t ez, uint32_t ex, uint32_t ey)
     }
     heights.size = w;
     heights.none = false;
+    ILOG_INFO("elevation %u/%u/%u: %d px in %u ms", (unsigned)ez, (unsigned)ex, (unsigned)ey, w, (unsigned)lv_tick_elaps(start));
     return true;
 }
 

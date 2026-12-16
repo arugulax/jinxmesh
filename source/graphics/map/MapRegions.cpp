@@ -34,6 +34,34 @@ IStorage *store = nullptr;
 
 // -------- one HTTP GET, read a piece at a time --------
 
+#if defined(ARDUINO_ARCH_ESP32)
+// where HTTPClient::writeToStream() puts an answer: a string, up to a size
+class StringSink : public Stream
+{
+  public:
+    StringSink(std::string &to, size_t most) : to(to), most(most) {}
+    size_t write(uint8_t c) override { return write(&c, 1); }
+    size_t write(const uint8_t *data, size_t size) override
+    {
+        if (to.size() + size > most) {
+            over = true;
+            return 0;
+        }
+        to.append((const char *)data, size);
+        return size;
+    }
+    int available(void) override { return 0; }
+    int read(void) override { return -1; }
+    int peek(void) override { return -1; }
+    void flush(void) override {}
+    bool over = false;
+
+  private:
+    std::string &to;
+    size_t most;
+};
+#endif
+
 class Get
 {
   public:
@@ -153,12 +181,27 @@ class Get
         got = 0;
         length = -1;
     }
-    // the whole answer, for small ones (lists)
+    // the whole answer, for small ones (lists, tiles)
     bool text(const std::string &url, std::string &out, size_t most, std::string &error)
     {
         out.clear();
         if (!begin(url, error))
             return false;
+#if defined(ARDUINO_ARCH_ESP32)
+        // HTTPClient's own reader: servers send tiles in chunks, without a length, and keep the line open
+        StringSink sink(out, most);
+        const int written = http.writeToStream(&sink);
+        end();
+        if (sink.over) {
+            error = "Answer too long";
+            return false;
+        }
+        if (written < 0) {
+            error = "Cut off (" + std::to_string(written) + ")";
+            return false;
+        }
+        return true;
+#endif
         uint8_t buffer[1024];
         for (;;) {
             const int32_t n = read(buffer, sizeof(buffer));
@@ -596,8 +639,8 @@ bool stepTile(void)
     uint8_t z;
     uint32_t x, y;
     Ranges(run.west, run.south, run.east, run.north).tile(run.tile, z, x, y);
-    std::string error;
-    if (!get.begin(expand(job.tileUrl, z, x, y), error)) {
+    std::string error, tile;
+    if (!get.text(expand(job.tileUrl, z, x, y), tile, 4u * 1024 * 1024, error)) {
         // tiles of empty sea and the like are not there: that is no failure
         if (error == "Answer 204" || error == "Answer 404") {
             run.tile++;
@@ -605,26 +648,6 @@ bool stepTile(void)
             return true;
         }
         fail("tile " + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ": " + error);
-        return false;
-    }
-    buffer.resize(16 * 1024);
-    std::string tile;
-    for (;;) {
-        const int32_t n = get.read(buffer.data(), (uint32_t)buffer.size());
-        if (n < 0)
-            break;
-        if (n == 0) {
-#if defined(ARDUINO_ARCH_ESP32)
-            delay(1);
-#endif
-            continue;
-        }
-        tile.append((const char *)buffer.data(), n);
-    }
-    const bool broken = get.failed();
-    get.end();
-    if (broken) {
-        fail("a tile was cut off");
         return false;
     }
     if (!tile.empty()) {

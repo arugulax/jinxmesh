@@ -692,6 +692,7 @@ void KeyboardView_320x240::openMapStyles(void)
     std::vector<std::string> items;
     std::vector<uint32_t> values;
     int32_t current = -1;
+    std::string shownStyle;
     char tileDir[MapTileSettings::TILE_STYLE_SIZE];
     const bool styled = mapTiles && !strcmp(MapTileSettings::getPrefix(), c_mapFolder);
     mapStyles.clear();
@@ -701,19 +702,22 @@ void KeyboardView_320x240::openMapStyles(void)
             continue;
         MapTileSettings::styleToDir(style.c_str(), tileDir, sizeof(tileDir));
         const bool archive = MapStorage::hasMapArchive(*storage, c_mapFolder, tileDir);
-        const bool online = !MapStorage::getUrlProvider(*storage, c_mapFolder, tileDir).empty();
-        if (styled && style == MapTileSettings::getTileStyle())
+        const bool online = !MapStorage::getUrlProvider(*storage, c_mapFolder, tileDir).empty() || !strcmp(tileDir, "openfreemap");
+        const bool inUse = styled && style == MapTileSettings::getTileStyle();
+        if (inUse) {
             current = (int32_t)items.size();
+            shownStyle = style;
+        }
         values.push_back((uint32_t)mapStyles.size());
         mapStyles.push_back(style);
-        items.push_back(style + (archive ? " · packed" : "") + (online ? " · online" : ""));
+        items.push_back((inUse ? "> " : "") + style + (archive ? " · packed" : "") + (online ? " · online" : "") + (inUse ? " · in use" : ""));
     }
     if (!styles.count(c_osmStyle)) {
         items.push_back("OpenStreetMap (online)");
         values.push_back(c_addOsm);
     }
-    openPicker(Setting::MapStyle, "Map style", std::move(items), std::move(values), current,
-               "Folders below /maps on the SD card");
+    const std::string title = shownStyle.empty() ? std::string("Map style") : "Map style: " + shownStyle;
+    openPicker(Setting::MapStyle, title.c_str(), std::move(items), std::move(values), current, "Folders below /maps on the SD card");
 }
 
 // -------- map views --------
@@ -1418,10 +1422,10 @@ void KeyboardView_320x240::borderFix(int32_t latitude, int32_t longitude)
  */
 void KeyboardView_320x240::openMapLayers(int32_t focus)
 {
-    static const char *const names[] = {"Contours", "Water", "Roads", "Trails", "Boundaries", "Names", "Hillshading"};
+    static const char *const names[] = {"Contours", "Water", "Roads", "Trails", "Boundaries", "Names", "Hillshading", "Structures"};
     std::vector<std::string> items;
     std::vector<uint32_t> values;
-    for (uint32_t i = 0; i < 7; i++) {
+    for (uint32_t i = 0; i < 8; i++) {
         items.push_back(std::string(names[i]) + (prefs.mapLayersOff & (1u << i) ? ": off" : ": on"));
         values.push_back(i);
     }
@@ -1438,6 +1442,7 @@ void KeyboardView_320x240::applyMapLayers(void)
     layers.boundaries = !(prefs.mapLayersOff & 16);
     layers.names = !(prefs.mapLayersOff & 32);
     layers.hillshade = !(prefs.mapLayersOff & 64);
+    layers.structures = !(prefs.mapLayersOff & 128);
 }
 
 void KeyboardView_320x240::mapThemeChanged(void)
