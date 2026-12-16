@@ -1,0 +1,928 @@
+#include "graphics/map/MapRegions.h"
+#include "graphics/map/pmtiles.hpp"
+#include "util/ILog.h"
+#include "util/MiniJson.h"
+#include "util/Sha256.h"
+#include "lvgl.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+
+#if defined(ARDUINO_ARCH_ESP32)
+#include <HTTPClient.h>
+#include <WiFi.h>
+#elif defined(ARCH_PORTDUINO)
+#include <curl/curl.h>
+#endif
+
+namespace mapregions
+{
+namespace
+{
+const char *const c_catalog = "https://github.com/Contournado/contournado/releases/download/catalog/countries.json";
+const char *const c_ofmTileJson = "https://tiles.openfreemap.org/planet/latest";
+const char *const c_userAgent = "JinxMesh/2.8 (offline map download; https://github.com/arugulax/jinxmesh)";
+const char *const c_list = "/maps/regions.json";
+constexpr uint8_t c_ofmMaxZoom = 14;
+// below zoom 6 a tile covers half a continent: big, the same for every region, and of no use on this screen
+constexpr uint8_t c_ofmMinZoom = 6;
+
+IStorage *store = nullptr;
+
+// -------- one HTTP GET, read a piece at a time --------
+
+class Get
+{
+  public:
+    ~Get() { end(); }
+    bool begin(const std::string &url, std::string &error)
+    {
+        end();
+#if defined(ARDUINO_ARCH_ESP32)
+        if (WiFi.status() != WL_CONNECTED) {
+            error = "No Wi-Fi";
+            return false;
+        }
+        http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+        http.setReuse(true);
+        http.setTimeout(15000);
+        if (!http.begin(url.c_str())) {
+            error = "Cannot reach " + url;
+            return false;
+        }
+        http.setUserAgent(c_userAgent);
+        const int code = http.GET();
+        if (code != HTTP_CODE_OK) {
+            error = "Answer " + std::to_string(code);
+            http.end();
+            return false;
+        }
+        length = http.getSize();
+        stream = http.getStreamPtr();
+        open = stream != nullptr;
+        idleSince = 0;
+        return open;
+#elif defined(ARCH_PORTDUINO)
+        body.clear();
+        at = 0;
+        CURL *curl = curl_easy_init();
+        if (!curl) {
+            error = "No curl";
+            return false;
+        }
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, c_userAgent);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *to) {
+            ((std::string *)to)->append(p, s * n);
+            return s * n;
+        });
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        const CURLcode result = curl_easy_perform(curl);
+        long code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+        curl_easy_cleanup(curl);
+        if (result != CURLE_OK || code != 200) {
+            error = result != CURLE_OK ? curl_easy_strerror(result) : "Answer " + std::to_string(code);
+            return false;
+        }
+        length = (int64_t)body.size();
+        open = true;
+        return true;
+#else
+        error = "No network here";
+        return false;
+#endif
+    }
+    int64_t size(void) const { return length; }
+    // bytes read; 0: none yet; -1: the end (or a failure: see failed())
+    int32_t read(uint8_t *buffer, uint32_t room)
+    {
+        if (!open)
+            return -1;
+#if defined(ARDUINO_ARCH_ESP32)
+        if (length >= 0 && got >= length)
+            return -1;
+        const int available = stream->available();
+        if (available <= 0) {
+            if (!http.connected() && (length < 0 || got < length)) {
+                broken = length >= 0;
+                return -1;
+            }
+            if (!idleSince)
+                idleSince = millis();
+            else if (millis() - idleSince > 20000) {
+                broken = true;
+                return -1;
+            }
+            return 0;
+        }
+        idleSince = 0;
+        int n = stream->read(buffer, std::min<uint32_t>(room, (uint32_t)available));
+        if (n < 0) {
+            broken = true;
+            return -1;
+        }
+        got += n;
+        return n;
+#elif defined(ARCH_PORTDUINO)
+        if (at >= body.size())
+            return -1;
+        const uint32_t n = std::min<uint32_t>(room, (uint32_t)(body.size() - at));
+        memcpy(buffer, body.data() + at, n);
+        at += n;
+        return (int32_t)n;
+#else
+        return -1;
+#endif
+    }
+    bool failed(void) const { return broken; }
+    void end(void)
+    {
+#if defined(ARDUINO_ARCH_ESP32)
+        if (open)
+            http.end();
+        stream = nullptr;
+#endif
+        open = false;
+        broken = false;
+        got = 0;
+        length = -1;
+    }
+    // the whole answer, for small ones (lists)
+    bool text(const std::string &url, std::string &out, size_t most, std::string &error)
+    {
+        out.clear();
+        if (!begin(url, error))
+            return false;
+        uint8_t buffer[1024];
+        for (;;) {
+            const int32_t n = read(buffer, sizeof(buffer));
+            if (n < 0)
+                break;
+            if (n == 0) {
+#if defined(ARDUINO_ARCH_ESP32)
+                delay(2);
+#endif
+                continue;
+            }
+            out.append((const char *)buffer, n);
+            if (out.size() > most) {
+                error = "Answer too long";
+                end();
+                return false;
+            }
+        }
+        const bool ok = !failed();
+        end();
+        if (!ok)
+            error = "Cut off";
+        return ok;
+    }
+
+  private:
+#if defined(ARDUINO_ARCH_ESP32)
+    HTTPClient http;
+    WiFiClient *stream = nullptr;
+    uint32_t idleSince = 0;
+#elif defined(ARCH_PORTDUINO)
+    std::string body;
+    size_t at = 0;
+#endif
+    int64_t length = -1, got = 0;
+    bool open = false, broken = false;
+};
+
+// -------- the list of regions on the card --------
+
+std::string quoted(const std::string &text)
+{
+    std::string out = "\"";
+    for (char c : text) {
+        if (c == '"' || c == '\\')
+            out += '\\';
+        if ((uint8_t)c >= 32)
+            out += c;
+    }
+    return out + "\"";
+}
+
+std::vector<Installed> readList(void)
+{
+    std::vector<Installed> out;
+    if (!store)
+        return out;
+    auto file = store->open(c_list, OpenMode::Read);
+    if (!file)
+        return out;
+    std::string text;
+    char buffer[512];
+    int32_t n;
+    while ((n = file->read(buffer, sizeof(buffer))) > 0 && text.size() < 256 * 1024)
+        text.append(buffer, n);
+    minijson::Value root;
+    if (!minijson::parse(text, root))
+        return out;
+    for (const minijson::Value &r : root["regions"].items) {
+        Installed one;
+        one.source = r["source"].str();
+        one.area = r["area"].str();
+        one.name = r["name"].str();
+        one.version = r["version"].str();
+        one.bytes = (uint64_t)r["bytes"].num();
+        one.west = r["west"].num(), one.south = r["south"].num(), one.east = r["east"].num(), one.north = r["north"].num();
+        one.nextTile = (uint32_t)r["nextTile"].num();
+        one.tiles = (uint32_t)r["tiles"].num();
+        for (const minijson::Value &p : r["paths"].items)
+            one.paths.push_back(p.str());
+        for (const minijson::Value &p : r["sha256"].items)
+            one.sha256.push_back(p.str());
+        out.push_back(std::move(one));
+    }
+    return out;
+}
+
+bool writeList(const std::vector<Installed> &list)
+{
+    if (!store)
+        return false;
+    std::string text = "{\"regions\": [\n";
+    for (size_t i = 0; i < list.size(); i++) {
+        const Installed &r = list[i];
+        char numbers[200];
+        snprintf(numbers, sizeof(numbers),
+                 "\"bytes\": %llu, \"west\": %.5f, \"south\": %.5f, \"east\": %.5f, \"north\": %.5f, \"nextTile\": %u, \"tiles\": %u",
+                 (unsigned long long)r.bytes, r.west, r.south, r.east, r.north, (unsigned)r.nextTile, (unsigned)r.tiles);
+        text += "  {\"source\": " + quoted(r.source) + ", \"area\": " + quoted(r.area) + ", \"name\": " + quoted(r.name) +
+                ", \"version\": " + quoted(r.version) + ", " + numbers + ", \"paths\": [";
+        for (size_t j = 0; j < r.paths.size(); j++)
+            text += (j ? ", " : "") + quoted(r.paths[j]);
+        text += "], \"sha256\": [";
+        for (size_t j = 0; j < r.sha256.size(); j++)
+            text += (j ? ", " : "") + quoted(r.sha256[j]);
+        text += std::string("]}") + (i + 1 < list.size() ? "," : "") + "\n";
+    }
+    text += "]}\n";
+    store->mkdir("/maps");
+    auto file = store->open(c_list, OpenMode::Write);
+    return file && file->write(text.data(), (uint32_t)text.size()) == (int32_t)text.size();
+}
+
+Installed *findIn(std::vector<Installed> &list, const std::string &source, const std::string &area)
+{
+    for (Installed &r : list)
+        if (r.source == source && r.area == area)
+            return &r;
+    return nullptr;
+}
+
+// -------- the tiles of an area, for OpenFreeMap: zoom 0 to 14, row by row --------
+
+struct Ranges {
+    uint32_t x0[c_ofmMaxZoom + 1], x1[c_ofmMaxZoom + 1], y0[c_ofmMaxZoom + 1], y1[c_ofmMaxZoom + 1];
+    uint32_t before[c_ofmMaxZoom + 2]; // tiles of the zooms below
+    Ranges(double west, double south, double east, double north)
+    {
+        before[0] = 0;
+        for (uint8_t z = 0; z <= c_ofmMaxZoom; z++) {
+            const double n = (double)(1u << z);
+            auto tx = [&](double lon) { return (uint32_t)std::max(0.0, std::min(n - 1, floor((lon + 180.0) / 360.0 * n))); };
+            auto ty = [&](double lat) {
+                const double r = lat * M_PI / 180.0;
+                return (uint32_t)std::max(0.0, std::min(n - 1, floor((1.0 - asinh(tan(r)) / M_PI) / 2.0 * n)));
+            };
+            x0[z] = tx(west), x1[z] = tx(east), y0[z] = ty(north), y1[z] = ty(south);
+            before[z + 1] = before[z] + (z < c_ofmMinZoom ? 0 : (x1[z] - x0[z] + 1) * (y1[z] - y0[z] + 1));
+        }
+    }
+    uint32_t count(void) const { return before[c_ofmMaxZoom + 1]; }
+    void tile(uint32_t index, uint8_t &z, uint32_t &x, uint32_t &y) const
+    {
+        z = c_ofmMinZoom;
+        while (z < c_ofmMaxZoom && index >= before[z + 1])
+            z++;
+        const uint32_t i = index - before[z], w = x1[z] - x0[z] + 1;
+        x = x0[z] + i % w;
+        y = y0[z] + i / w;
+    }
+};
+
+// -------- the download under way --------
+
+struct Job {
+    // a file of Contournado
+    std::string url, path, sha256, label;
+    uint64_t bytes = 0;
+    // a part of OpenFreeMap (url empty)
+    std::string tileUrl; // with {z} {x} {y}
+    uint32_t first = 0, last = 0; // tiles [first, last)
+};
+
+struct Run {
+    bool active = false;
+    std::string source, area, name, version;
+    double west = 0, south = 0, east = 0, north = 0;
+    std::vector<Job> jobs;
+    size_t job = 0;
+    // a file
+    std::unique_ptr<IFile> out;
+    Sha256 sha;
+    uint64_t written = 0;
+    bool started = false;
+    // a part of OpenFreeMap
+    uint32_t tile = 0;
+    struct Entry {
+        uint64_t id;
+        uint64_t offset;
+        uint32_t length;
+    };
+    std::vector<Entry> entries;
+    uint64_t dataBytes = 0;
+    bool gzipped = false;
+    uint8_t minZoom = 255, maxZoom = 0;
+    std::string partPath;
+    uint32_t partTiles = 0, areaTiles = 0;
+    // what is shown
+    uint64_t done = 0, total = 0;
+    std::vector<std::string> paths, sums;
+} run;
+Get get; // the connection of the download under way
+std::string lastMessage;
+std::vector<uint8_t> buffer;
+
+void finish(const std::string &message)
+{
+    get.end();
+    run.out.reset();
+    run.active = false;
+    run.jobs.clear();
+    lastMessage = message;
+    ILOG_INFO("map download: %s", message.c_str());
+}
+
+void fail(const std::string &why)
+{
+    // a file that was not finished is not left as one that looks whole
+    if (!run.partPath.empty())
+        store->remove((run.partPath + ".part").c_str());
+    if (run.job < run.jobs.size() && !run.jobs[run.job].path.empty())
+        store->remove((run.jobs[run.job].path + ".part").c_str());
+    finish(run.name + ": " + why);
+}
+
+std::string expand(std::string url, uint8_t z, uint32_t x, uint32_t y)
+{
+    auto put = [&](const char *key, uint32_t value) {
+        const size_t at = url.find(key);
+        if (at != std::string::npos)
+            url.replace(at, strlen(key), std::to_string(value));
+    };
+    put("{z}", z);
+    put("{x}", x);
+    put("{y}", y);
+    return url;
+}
+
+void varint(std::string &out, uint64_t v)
+{
+    while (v >= 0x80) {
+        out += (char)(v & 0x7F | 0x80);
+        v >>= 7;
+    }
+    out += (char)v;
+}
+
+// the part's file: the header first (written last), the tiles, the directory after them
+bool closePart(void)
+{
+    std::sort(run.entries.begin(), run.entries.end(), [](const Run::Entry &a, const Run::Entry &b) { return a.id < b.id; });
+    std::string dir;
+    varint(dir, run.entries.size());
+    uint64_t last = 0;
+    for (const auto &e : run.entries) {
+        varint(dir, e.id - last);
+        last = e.id;
+    }
+    for (size_t i = 0; i < run.entries.size(); i++)
+        varint(dir, 1);
+    for (const auto &e : run.entries)
+        varint(dir, e.length);
+    for (size_t i = 0; i < run.entries.size(); i++) {
+        const bool follows = i && run.entries[i].offset == run.entries[i - 1].offset + run.entries[i - 1].length;
+        varint(dir, follows ? 0 : run.entries[i].offset + 1);
+    }
+    const uint64_t dataOffset = pmtiles::HEADER_BYTES, dirOffset = dataOffset + run.dataBytes;
+    if (run.out->write(dir.data(), (uint32_t)dir.size()) != (int32_t)dir.size())
+        return false;
+    // the header
+    uint8_t h[pmtiles::HEADER_BYTES] = {};
+    memcpy(h, "PMTiles", 7);
+    h[7] = 3;
+    auto u64 = [&](int at, uint64_t v) {
+        for (int i = 0; i < 8; i++)
+            h[at + i] = (uint8_t)(v >> (8 * i));
+    };
+    auto i32 = [&](int at, int32_t v) {
+        for (int i = 0; i < 4; i++)
+            h[at + i] = (uint8_t)((uint32_t)v >> (8 * i));
+    };
+    u64(8, dirOffset);
+    u64(16, dir.size());
+    u64(24, dirOffset + dir.size()); // no metadata
+    u64(32, 0);
+    u64(40, 0); // no leaf directories
+    u64(48, 0);
+    u64(56, dataOffset);
+    u64(64, run.dataBytes);
+    u64(72, run.entries.size());
+    u64(80, run.entries.size());
+    u64(88, run.entries.size());
+    h[96] = 1;                       // clustered
+    h[97] = pmtiles::COMPRESSION_NONE; // the directory
+    h[98] = run.gzipped ? pmtiles::COMPRESSION_GZIP : pmtiles::COMPRESSION_NONE;
+    h[99] = pmtiles::TILETYPE_MVT;
+    h[100] = run.minZoom;
+    h[101] = run.maxZoom;
+    i32(102, (int32_t)lround(run.west * 1e7));
+    i32(106, (int32_t)lround(run.south * 1e7));
+    i32(110, (int32_t)lround(run.east * 1e7));
+    i32(114, (int32_t)lround(run.north * 1e7));
+    h[118] = run.maxZoom;
+    i32(119, (int32_t)lround((run.west + run.east) * 0.5e7));
+    i32(123, (int32_t)lround((run.south + run.north) * 0.5e7));
+    return run.out->seek(0) && run.out->write(h, sizeof(h)) == (int32_t)sizeof(h);
+}
+
+void saveRegion(bool partDone)
+{
+    std::vector<Installed> list = readList();
+    Installed *r = findIn(list, run.source, run.area);
+    if (!r) {
+        list.emplace_back();
+        r = &list.back();
+        r->source = run.source;
+        r->area = run.area;
+    }
+    r->name = run.name;
+    r->version = run.version;
+    r->west = run.west, r->south = run.south, r->east = run.east, r->north = run.north;
+    if (run.source == "openfreemap") {
+        if (partDone) {
+            if (std::find(r->paths.begin(), r->paths.end(), run.partPath) == r->paths.end())
+                r->paths.push_back(run.partPath);
+            r->nextTile = run.jobs[0].last;
+            r->tiles = run.areaTiles;
+        }
+    } else {
+        r->paths = run.paths;
+        r->sha256 = run.sums;
+    }
+    r->bytes = 0;
+    for (const std::string &p : r->paths) {
+        auto f = store->open(p.c_str(), OpenMode::Read);
+        if (f)
+            r->bytes += f->size();
+    }
+    writeList(list);
+}
+
+bool enoughRoom(uint64_t bytes, std::string &error)
+{
+    StorageInfo info;
+    if (store && store->info(info) && info.statsValid && info.free && info.free < bytes + bytes / 20 + 1000000) {
+        char text[96];
+        snprintf(text, sizeof(text), "Not enough room on the card: %.0f MB needed, %.0f MB free", bytes / 1e6, info.free / 1e6);
+        error = text;
+        return false;
+    }
+    return true;
+}
+
+bool ofmTemplate(std::string &tileUrl, std::string &version, std::string &error)
+{
+    Get get;
+    std::string text;
+    if (!get.text(c_ofmTileJson, text, 64 * 1024, error))
+        return false;
+    minijson::Value tj;
+    if (!minijson::parse(text, tj) || tj["tiles"].size() == 0) {
+        error = "OpenFreeMap's TileJSON was not understood";
+        return false;
+    }
+    tileUrl = tj["tiles"].at(0).str();
+    // ".../planet/20261214_190122_pt/{z}/{x}/{y}.pbf": the version is the folder before {z}
+    const size_t z = tileUrl.find("/{z}");
+    const size_t slash = z == std::string::npos ? std::string::npos : tileUrl.rfind('/', z - 1);
+    version = slash == std::string::npos ? "" : tileUrl.substr(slash + 1, z - slash - 1);
+    return !tileUrl.empty();
+}
+
+bool startPart(const std::string &area, const std::string &name, double west, double south, double east, double north,
+               uint32_t first, std::string &error)
+{
+    if (run.active) {
+        error = "A download runs already";
+        return false;
+    }
+    std::string tileUrl, version;
+    if (!ofmTemplate(tileUrl, version, error))
+        return false;
+    if (!enoughRoom(c_partBytes, error))
+        return false;
+    const Ranges ranges(west, south, east, north);
+    if (first >= ranges.count()) {
+        error = "This map is complete";
+        return false;
+    }
+    run = Run();
+    run.active = true;
+    run.source = "openfreemap";
+    run.area = area, run.name = name, run.version = version;
+    run.west = west, run.south = south, run.east = east, run.north = north;
+    Job job;
+    job.tileUrl = tileUrl;
+    job.first = first;
+    job.last = std::min(ranges.count(), first + c_partTiles);
+    run.jobs.push_back(job);
+    run.areaTiles = ranges.count();
+    run.tile = first;
+    char file[64];
+    snprintf(file, sizeof(file), "/maps/openfreemap/%s-%04u.pmtiles", area.c_str(), (unsigned)(first / c_partTiles + 1));
+    run.partPath = file;
+    store->mkdir("/maps");
+    store->mkdir("/maps/openfreemap");
+    run.out = store->open((run.partPath + ".part").c_str(), OpenMode::Write);
+    if (!run.out) {
+        run.active = false;
+        error = "Cannot write to the card";
+        return false;
+    }
+    uint8_t blank[pmtiles::HEADER_BYTES] = {};
+    run.out->write(blank, sizeof(blank));
+    run.total = job.last - first;
+    run.done = 0;
+    return true;
+}
+
+// one tile of the part; false when the part is over
+bool stepTile(void)
+{
+    Job &job = run.jobs[0];
+    if (run.tile >= job.last || run.dataBytes >= c_partBytes) {
+        // done: the part ends here, the next begins where it stopped
+        job.last = run.tile;
+        if (!closePart()) {
+            fail("the part could not be written");
+            return false;
+        }
+        run.out.reset();
+        store->rename((run.partPath + ".part").c_str(), run.partPath.c_str());
+        saveRegion(true);
+        const bool all = job.last >= run.areaTiles;
+        char text[120];
+        const unsigned parts = (run.areaTiles + c_partTiles - 1) / c_partTiles;
+        if (all)
+            snprintf(text, sizeof(text), "%s: OpenFreeMap map complete", run.name.c_str());
+        else
+            snprintf(text, sizeof(text), "%s: OpenFreeMap part %u of about %u done", run.name.c_str(),
+                     (unsigned)((job.last + c_partTiles - 1) / c_partTiles), parts);
+        finish(text);
+        return false;
+    }
+    uint8_t z;
+    uint32_t x, y;
+    Ranges(run.west, run.south, run.east, run.north).tile(run.tile, z, x, y);
+    std::string error;
+    if (!get.begin(expand(job.tileUrl, z, x, y), error)) {
+        // tiles of empty sea and the like are not there: that is no failure
+        if (error == "Answer 204" || error == "Answer 404") {
+            run.tile++;
+            run.done++;
+            return true;
+        }
+        fail("tile " + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ": " + error);
+        return false;
+    }
+    buffer.resize(16 * 1024);
+    std::string tile;
+    for (;;) {
+        const int32_t n = get.read(buffer.data(), (uint32_t)buffer.size());
+        if (n < 0)
+            break;
+        if (n == 0) {
+#if defined(ARDUINO_ARCH_ESP32)
+            delay(1);
+#endif
+            continue;
+        }
+        tile.append((const char *)buffer.data(), n);
+    }
+    const bool broken = get.failed();
+    get.end();
+    if (broken) {
+        fail("a tile was cut off");
+        return false;
+    }
+    if (!tile.empty()) {
+        const bool gz = tile.size() > 2 && (uint8_t)tile[0] == 0x1f && (uint8_t)tile[1] == 0x8b;
+        if (run.entries.empty())
+            run.gzipped = gz;
+        if (gz != run.gzipped) {
+            fail("tiles came packed in two ways");
+            return false;
+        }
+        if (run.out->write(tile.data(), (uint32_t)tile.size()) != (int32_t)tile.size()) {
+            fail("the card is full or failed");
+            return false;
+        }
+        run.entries.push_back({pmtiles::zxy_to_tileid(z, x, y), run.dataBytes, (uint32_t)tile.size()});
+        run.dataBytes += tile.size();
+        run.minZoom = std::min(run.minZoom, z);
+        run.maxZoom = std::max(run.maxZoom, z);
+    }
+    run.tile++;
+    run.done++;
+    return true;
+}
+
+// a piece of a Contournado file
+bool stepFile(uint32_t budgetMs)
+{
+    Job &job = run.jobs[run.job];
+    if (!run.started) {
+        std::string error;
+        const size_t slash = job.path.rfind('/');
+        store->mkdir("/maps");
+        store->mkdir(job.path.substr(0, slash).c_str());
+        run.out = store->open((job.path + ".part").c_str(), OpenMode::Write);
+        if (!run.out) {
+            fail("cannot write to the card");
+            return false;
+        }
+        if (!get.begin(job.url, error)) {
+            fail(error);
+            return false;
+        }
+        run.sha.reset();
+        run.written = 0;
+        run.started = true;
+    }
+    buffer.resize(16 * 1024);
+    const uint32_t start = lv_tick_get();
+    while (lv_tick_elaps(start) < budgetMs) {
+        const int32_t n = get.read(buffer.data(), (uint32_t)buffer.size());
+        if (n == 0)
+            return true; // nothing yet
+        if (n < 0) {
+            // the end of the file
+            const bool broken = get.failed();
+            get.end();
+            run.out.reset();
+            if (broken || (job.bytes && run.written != job.bytes)) {
+                fail(job.label + " was cut off");
+                return false;
+            }
+            if (!job.sha256.empty() && run.sha.hex() != job.sha256) {
+                fail(job.label + " does not match its checksum");
+                return false;
+            }
+            store->rename((job.path + ".part").c_str(), job.path.c_str());
+            run.paths.push_back(job.path);
+            run.sums.push_back(job.sha256);
+            run.started = false;
+            if (++run.job >= run.jobs.size()) {
+                saveRegion(false);
+                finish(run.name + ": contour lines and hillshade ready");
+                return false;
+            }
+            return true;
+        }
+        if (run.out->write(buffer.data(), (uint32_t)n) != n) {
+            fail("the card is full or failed");
+            return false;
+        }
+        run.sha.update(buffer.data(), (size_t)n);
+        run.written += (uint64_t)n;
+        run.done += (uint64_t)n;
+    }
+    return true;
+}
+} // namespace
+
+// -------- what the view calls --------
+
+uint64_t Area::mapBytes(void) const
+{
+    uint64_t sum = 0;
+    for (const File &f : files)
+        if (f.name.size() > 8 && f.name.compare(f.name.size() - 8, 8, ".pmtiles") == 0)
+            sum += f.bytes;
+    return sum;
+}
+
+void setStorage(IStorage *storage)
+{
+    store = storage;
+}
+
+bool countries(std::vector<Country> &out, std::string &error)
+{
+    out.clear();
+    Get get;
+    std::string text;
+    if (!get.text(c_catalog, text, 64 * 1024, error))
+        return false;
+    minijson::Value root;
+    if (!minijson::parse(text, root) || root.type != minijson::Value::Array) {
+        error = "Contournado's list was not understood";
+        return false;
+    }
+    for (const minijson::Value &c : root.items)
+        out.push_back({c["code"].str(), c["name"].str(), c["url"].str()});
+    return !out.empty();
+}
+
+bool areas(const Country &country, std::vector<Area> &out, std::string &error)
+{
+    out.clear();
+    Get get;
+    std::string text;
+    if (!get.text(country.catalog, text, 512 * 1024, error))
+        return false;
+    minijson::Value root;
+    if (!minijson::parse(text, root)) {
+        error = "Contournado's list was not understood";
+        return false;
+    }
+    for (const minijson::Value &a : root["areas"].items) {
+        Area area;
+        area.code = a["code"].str();
+        area.name = a["name"].str();
+        area.made = a["made"].str();
+        const minijson::Value &b = a["bounds"];
+        area.west = b.at(0).num(), area.south = b.at(1).num(), area.east = b.at(2).num(), area.north = b.at(3).num();
+        for (const minijson::Value &f : a["files"].items)
+            area.files.push_back({f["name"].str(), f["url"].str(), f["sha256"].str(), f["what"].str(), (uint64_t)f["bytes"].num()});
+        out.push_back(std::move(area));
+    }
+    std::sort(out.begin(), out.end(), [](const Area &a, const Area &b) { return a.name < b.name; });
+    return !out.empty();
+}
+
+std::vector<Installed> installed(void)
+{
+    return readList();
+}
+
+bool startContournado(const Area &area, std::string &error)
+{
+    if (run.active) {
+        error = "A download runs already";
+        return false;
+    }
+    run = Run();
+    run.source = "contournado";
+    run.area = area.code, run.name = area.name, run.version = area.made;
+    run.west = area.west, run.south = area.south, run.east = area.east, run.north = area.north;
+    for (const File &f : area.files) {
+        const bool contours = f.name.find("-contours.pmtiles") != std::string::npos;
+        const bool elevation = f.name.find("-elevation.pmtiles") != std::string::npos;
+        if (!contours && !elevation)
+            continue;
+        Job job;
+        job.url = f.url;
+        job.sha256 = f.sha256;
+        job.bytes = f.bytes;
+        job.path = std::string(contours ? "/maps/contours/" : "/maps/elevation/") + f.name;
+        job.label = contours ? "the contour lines" : "the elevation";
+        run.jobs.push_back(job);
+        run.total += f.bytes;
+    }
+    if (run.jobs.empty()) {
+        error = "Contournado has no map files for " + area.name;
+        return false;
+    }
+    if (!enoughRoom(run.total, error))
+        return false;
+    run.active = true;
+    return true;
+}
+
+uint32_t openFreeMapTiles(double west, double south, double east, double north)
+{
+    return Ranges(west, south, east, north).count();
+}
+
+bool startOpenFreeMap(const Area &area, std::string &error)
+{
+    std::vector<Installed> list = readList();
+    const Installed *had = findIn(list, "openfreemap", area.code);
+    return startPart(area.code, area.name, area.west, area.south, area.east, area.north, had ? had->nextTile : 0, error);
+}
+
+bool nextOpenFreeMapPart(const Installed &region, std::string &error)
+{
+    return startPart(region.area, region.name, region.west, region.south, region.east, region.north, region.nextTile, error);
+}
+
+bool update(const Installed &region, std::string &error)
+{
+    if (region.source == "openfreemap") {
+        std::string tileUrl, version;
+        if (!ofmTemplate(tileUrl, version, error))
+            return false;
+        if (version == region.version && region.complete()) {
+            error = region.name + ": the newest OpenFreeMap map is on the card";
+            return false;
+        }
+        if (version != region.version) {
+            // a newer map: its parts come again from the first, each started by the user
+            Installed fresh = region;
+            remove(region);
+            fresh.nextTile = 0;
+            return nextOpenFreeMapPart(fresh, error);
+        }
+        return nextOpenFreeMapPart(region, error);
+    }
+    // Contournado: the area's files as they are now; those that changed come again
+    std::vector<Country> all;
+    if (!countries(all, error))
+        return false;
+    const std::string code = region.area.substr(0, region.area.find('-'));
+    for (const Country &c : all) {
+        if (c.code != code)
+            continue;
+        std::vector<Area> list;
+        if (!areas(c, list, error))
+            return false;
+        for (const Area &a : list) {
+            if (a.code != region.area)
+                continue;
+            bool changed = false;
+            for (const File &f : a.files)
+                if (f.name.size() > 8 && f.name.compare(f.name.size() - 8, 8, ".pmtiles") == 0 &&
+                    std::find(region.sha256.begin(), region.sha256.end(), f.sha256) == region.sha256.end())
+                    changed = true;
+            if (!changed) {
+                error = region.name + ": the newest contour lines are on the card";
+                return false;
+            }
+            return startContournado(a, error);
+        }
+    }
+    error = region.area + " is no longer in Contournado's list";
+    return false;
+}
+
+bool remove(const Installed &region)
+{
+    if (!store)
+        return false;
+    for (const std::string &p : region.paths)
+        store->remove(p.c_str());
+    std::vector<Installed> list = readList();
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [&](const Installed &r) { return r.source == region.source && r.area == region.area; }),
+               list.end());
+    return writeList(list);
+}
+
+void cancel(void)
+{
+    if (run.active)
+        fail("stopped");
+}
+
+bool step(void)
+{
+    if (!run.active || !store)
+        return false;
+    if (run.source == "openfreemap")
+        stepTile();
+    else
+        stepFile(30);
+    return run.active;
+}
+
+Progress progress(void)
+{
+    Progress p;
+    p.running = run.active;
+    p.done = run.done;
+    p.total = run.total;
+    if (run.active)
+        p.what = run.name + (run.source == "openfreemap" ? ": OpenFreeMap" : run.job < run.jobs.size() ? ": " + run.jobs[run.job].label : "");
+    p.message = lastMessage;
+    return p;
+}
+
+std::string takeMessage(void)
+{
+    std::string m;
+    m.swap(lastMessage);
+    return m;
+}
+} // namespace mapregions

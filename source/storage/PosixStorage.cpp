@@ -109,6 +109,11 @@ bool PosixStorage::remove(const char *path)
     return ::remove(full(path).c_str()) == 0;
 }
 
+bool PosixStorage::rename(const char *from, const char *to)
+{
+    return ::rename(full(from).c_str(), full(to).c_str()) == 0;
+}
+
 bool PosixStorage::list(const char *dir, const std::function<void(const char *name, bool isDir)> &cb)
 {
     std::string base = full(dir);

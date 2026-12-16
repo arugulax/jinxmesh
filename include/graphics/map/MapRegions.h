@@ -1,0 +1,72 @@
+#pragma once
+#include "storage/IStorage.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+/**
+ * Maps of a region fetched over Wi-Fi straight from their sources, and the list of those on the card:
+ *  - Contournado (contournado.com): contour lines and elevation (for the hillshade) of a state or province, as
+ *    the files of its release, checked against their SHA-256;
+ *  - OpenFreeMap (openfreemap.org): the map of a state in parts, each part one download within OpenFreeMap's
+ *    terms for offline use (at most 3,000 tiles and 50 MB, one request at a time, our own User-Agent), each
+ *    started by the user.
+ * Files go below /maps: contours/, elevation/, openfreemap/. The list of what is there: /maps/regions.json.
+ * All of it runs on the UI task: step() moves a download on by a few milliseconds' worth at a time.
+ */
+namespace mapregions
+{
+struct Country {
+    std::string code, name, catalog; // catalog: the url of its list of areas
+};
+struct File {
+    std::string name, url, sha256, what;
+    uint64_t bytes = 0;
+};
+struct Area {
+    std::string code, name, made;
+    double west = 0, south = 0, east = 0, north = 0;
+    std::vector<File> files;
+    uint64_t mapBytes(void) const; // the contour lines and elevation, the files the device uses
+};
+struct Installed {
+    std::string source; // "contournado" or "openfreemap"
+    std::string area, name, version;
+    std::vector<std::string> paths;
+    std::vector<std::string> sha256;
+    uint64_t bytes = 0;
+    double west = 0, south = 0, east = 0, north = 0;
+    uint32_t nextTile = 0, tiles = 0; // OpenFreeMap: where the next part begins, of how many tiles
+    bool complete(void) const { return source != "openfreemap" || nextTile >= tiles; }
+};
+struct Progress {
+    bool running = false;
+    std::string what;       // "Vermont: contour lines"
+    uint64_t done = 0, total = 0;
+    std::string message;    // the last outcome, for a toast; cleared by takeMessage()
+};
+
+void setStorage(IStorage *storage);
+// sources; false and error set on failure (no Wi-Fi, no answer)
+bool countries(std::vector<Country> &out, std::string &error);
+bool areas(const Country &country, std::vector<Area> &out, std::string &error);
+// the regions on the card
+std::vector<Installed> installed(void);
+// starts the download of Contournado's files of an area (contour lines, elevation)
+bool startContournado(const Area &area, std::string &error);
+// starts the next part of the OpenFreeMap map of an area; partInfo says which, of about how many
+bool startOpenFreeMap(const Area &area, std::string &error);
+bool nextOpenFreeMapPart(const Installed &region, std::string &error);
+// how many tiles a part holds and how many the map of the area has, to show before it starts
+uint32_t openFreeMapTiles(double west, double south, double east, double north);
+constexpr uint32_t c_partTiles = 2900;
+constexpr uint64_t c_partBytes = 49ull * 1000 * 1000;
+// Update: Contournado files that changed are fetched again; OpenFreeMap starts over when its map is newer
+bool update(const Installed &region, std::string &error);
+bool remove(const Installed &region);
+void cancel(void);
+// moves the download on; call often (it takes a few tens of milliseconds at most). True while one runs.
+bool step(void);
+Progress progress(void);
+std::string takeMessage(void);
+} // namespace mapregions

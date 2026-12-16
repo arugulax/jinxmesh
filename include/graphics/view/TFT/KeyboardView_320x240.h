@@ -223,6 +223,11 @@ class KeyboardView_320x240 : public MeshtasticView
         Upload,
         Files,
         FileMenu,
+        MapRegions,    // Maps and regions: what is on the card, Download a region
+        MapRegionMenu, // Update, Delete, next part
+        MapCountry,
+        MapArea,
+        MapAreaSource,
         // Home tiles and apps
         HomeMenu,
         TilePick,
@@ -1030,6 +1035,12 @@ class KeyboardView_320x240 : public MeshtasticView
     bool filesEdit(Setting what, const std::string &text, uint32_t target);
     bool filesSetting(const SettingRow &row);
     void filesRows(std::vector<SettingRow> &rows) const;
+    // maps by region, from Contournado and OpenFreeMap
+    void openMapRegions(void);
+    void openRegionCountries(void);
+    bool regionsPick(Setting what, uint32_t value, uint32_t target);
+    void regionsTask(void);
+    std::string mapRegionsSummary(void) const;
 
     // map
     virtual void showMap(bool show);

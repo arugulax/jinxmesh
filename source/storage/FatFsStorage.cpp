@@ -219,6 +219,15 @@ bool FatFsStorage::remove(const char *path)
     return mounted && f_unlink(fatPath(path).c_str()) == FR_OK;
 }
 
+bool FatFsStorage::rename(const char *from, const char *to)
+{
+    ISpiLock::Guard guard;
+    if (!mounted)
+        return false;
+    f_unlink(fatPath(to).c_str());
+    return f_rename(fatPath(from).c_str(), fatPath(to).c_str()) == FR_OK;
+}
+
 bool FatFsStorage::list(const char *dir, const std::function<void(const char *name, bool isDir)> &cb)
 {
     ISpiLock::Guard guard;

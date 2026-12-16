@@ -139,6 +139,7 @@ void KeyboardView_320x240::task_handler(void)
     lookTask();
     pluginTask();
     wifiTask();
+    regionsTask();
     pinsTask();
     radioTask();
     tripTask();

@@ -76,6 +76,8 @@ class IStorage
     // creates missing parent directories as well
     virtual bool mkdir(const char *path) = 0;
     virtual bool remove(const char *path) = 0;
+    // moves a file to a new name in the same volume; a file there already is replaced. False: not done
+    virtual bool rename(const char *from, const char *to) { return false; }
     // cb must not call methods on this storage object while list is active.
     virtual bool list(const char *dir, const std::function<void(const char *name, bool isDir)> &cb) = 0;
 

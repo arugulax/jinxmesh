@@ -19,6 +19,7 @@ class PosixStorage : public IStorage
     bool exists(const char *path) override;
     bool mkdir(const char *path) override;
     bool remove(const char *path) override;
+    bool rename(const char *from, const char *to) override;
     bool list(const char *dir, const std::function<void(const char *name, bool isDir)> &cb) override;
 
   private:
