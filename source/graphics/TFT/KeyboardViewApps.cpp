@@ -42,6 +42,7 @@ const TileName c_tiles[] = {{"time", "Time", KB_ICON_CLOCK, 5},           {"unre
                             {"ch4", "Channel 5", KB_ICON_HASH, 2},        {"ch5", "Channel 6", KB_ICON_HASH, 8},
                             {"ch6", "Channel 7", KB_ICON_HASH, 7},        {"ch7", "Channel 8", KB_ICON_HASH, 1},
                             {"team", "Team", KB_ICON_USERS_ROUND, 5},
+                            {"maps", "Maps", KB_ICON_MAP, 4},
                             {"empty", "Empty", KB_ICON_PLUS, 0}};
 
 constexpr int32_t c_tileWidth = 76;
@@ -253,6 +254,9 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
         return tripTile();
     case Tile::Team:
         return teamTile();
+    case Tile::Maps:
+        mapRegionsTile(view.value, view.sub, view.accent);
+        break;
     default:
         if (isChannelTile(tile)) {
             // a channel: who wrote last and what, and how much of it is unread
@@ -323,6 +327,9 @@ void KeyboardView_320x240::openTile(Tile tile)
         break;
     case Tile::Team:
         openApp(App::Team);
+        break;
+    case Tile::Maps:
+        openMapRegions();
         break;
     case Tile::Channel0: case Tile::Channel1: case Tile::Channel2: case Tile::Channel3:
     case Tile::Channel4: case Tile::Channel5: case Tile::Channel6: case Tile::Channel7:

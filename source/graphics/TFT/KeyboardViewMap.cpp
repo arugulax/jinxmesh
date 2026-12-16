@@ -5,6 +5,7 @@
 #include "graphics/map/MapTileSettings.h"
 #include "graphics/map/PMTileService.h"
 #include "graphics/map/VectorTileService.h"
+#include "graphics/map/MvtFetchService.h"
 #include "util/GeoMath.h"
 #include "graphics/map/StorageTileService.h"
 #include "graphics/map/TileProvider.h"
@@ -67,6 +68,7 @@ const char *const c_osmTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.pn
 StorageTileService *tileStore = nullptr; // owned by the tile service of the map
 std::string styleUrl;                    // where the style in use downloads from; empty: nowhere
 bool downloading = false;                // missing tiles are being fetched
+bool downloadingVector = false;          // and they are vector tiles of the OpenFreeMap style
 std::vector<lv_obj_t *> crumbMarks;
 std::vector<lv_obj_t *> waypointMarks;
 
@@ -185,7 +187,7 @@ void KeyboardView_320x240::selectMapStyle(const std::string &style)
         MapTileSettings::setPMTiles(false);
         mapZoomMin = std::max<uint8_t>(VectorTileService::minZoom(), 2);
         mapZoomMax = std::max(mapZoomMin, std::min(VectorTileService::maxZoom(), c_zoomMax));
-        region.known = true;
+        region.known = latitude != 0 || longitude != 0; // OpenFreeMap online with nothing downloaded: no center
         region.latitude = (float)latitude;
         region.longitude = (float)longitude;
         region.zoom = std::clamp<uint8_t>(13, mapZoomMin, mapZoomMax);
@@ -244,6 +246,7 @@ void KeyboardView_320x240::loadMap(void)
     applyMapLayers();
     mapTiles = false;
     downloading = false;
+    downloadingVector = false;
     region = {};
 
     if (mounted) {
@@ -613,11 +616,18 @@ void KeyboardView_320x240::applyTileDownload(void)
 {
     if (!map)
         return;
-    const bool wanted = prefs.tileDownload && wifiUp && mounted && !styleUrl.empty();
-    if (wanted == downloading)
+    // pictures from the style's .url, or vector tiles of the OpenFreeMap style from OpenFreeMap itself
+    const bool online = prefs.tileDownload && wifiUp && mounted;
+    const bool vector = online && VectorTileService::inUse() && VectorTileService::onlineSource();
+    const bool wanted = online && (vector || !styleUrl.empty());
+    VectorTileService::setOnline(vector);
+    if (wanted == downloading && vector == downloadingVector)
         return;
     downloading = wanted;
-    if (wanted) {
+    downloadingVector = vector;
+    if (vector) {
+        map->setBackupService(new AsyncTileService(new MvtFetchService()));
+    } else if (wanted) {
         auto saveTile = [](const char *name, void *img, size_t len) { return tileStore->save(name, img, len); };
 #if defined(ARCH_PORTDUINO)
         map->setBackupService(new AsyncTileService(new CURLService(saveTile)));
@@ -1408,10 +1418,10 @@ void KeyboardView_320x240::borderFix(int32_t latitude, int32_t longitude)
  */
 void KeyboardView_320x240::openMapLayers(int32_t focus)
 {
-    static const char *const names[] = {"Contours", "Water", "Roads", "Trails", "Boundaries", "Names"};
+    static const char *const names[] = {"Contours", "Water", "Roads", "Trails", "Boundaries", "Names", "Hillshading"};
     std::vector<std::string> items;
     std::vector<uint32_t> values;
-    for (uint32_t i = 0; i < 6; i++) {
+    for (uint32_t i = 0; i < 7; i++) {
         items.push_back(std::string(names[i]) + (prefs.mapLayersOff & (1u << i) ? ": off" : ": on"));
         values.push_back(i);
     }
@@ -1427,6 +1437,7 @@ void KeyboardView_320x240::applyMapLayers(void)
     layers.trails = !(prefs.mapLayersOff & 8);
     layers.boundaries = !(prefs.mapLayersOff & 16);
     layers.names = !(prefs.mapLayersOff & 32);
+    layers.hillshade = !(prefs.mapLayersOff & 64);
 }
 
 void KeyboardView_320x240::mapThemeChanged(void)

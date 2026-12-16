@@ -239,7 +239,9 @@ void MapPanel::loadTile(uint32_t hash, int tx, int ty)
 {
     constexpr uint32_t RETRY_MS = 10000;
     bool ok = tiles[hash]->load(panel, tx, ty, noTileImage);
-    if (ok && (!tiles[hash]->stretch || !service->hasAsync())) {
+    // a vector tile drawn from its parent's lines while its own could be fetched counts as missing
+    const bool partial = VectorTileService::lastTilePartial();
+    if (ok && !partial && (!tiles[hash]->stretch || !service->hasAsync())) {
         // a stretched tile is as good as it gets when nothing can fetch the real one
         failedTilesRetryAt_.erase(hash);
     } else if (service->hasAsync()) {
@@ -604,6 +606,13 @@ void MapPanel::task_handler(void)
             return;
         }
         MapTile &tile = *it->second;
+        if (img_dsc && !img_dsc->data) {
+            // fetched onto the card (vector tiles): drawn again from there at once
+            lv_free(img_dsc);
+            tile.isPending = false;
+            failedTilesRetryAt_[hash] = lv_tick_get();
+            return;
+        }
         if (img_dsc) {
             // a picture tile from the network: the contour lines of the vector maps over it, when they are on
             VectorTileService::overlay(tile.zoomLevel, tile.xTile, tile.yTile, img_dsc);

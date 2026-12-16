@@ -1,6 +1,10 @@
 #include "graphics/map/VectorTileService.h"
 #include "util/ILog.h"
 #include "util/MvtArchive.h"
+#include "graphics/map/MapRegions.h"
+#include "util/Gunzip.h"
+#include <map>
+#include <mutex>
 #include "src/webp/decode.h"
 #include <memory>
 #include <algorithm>
@@ -62,22 +66,28 @@ class MvtSet
     // the bytes of the tile that holds z/x/y: z/x/y itself, or the one of the deepest zoom an archive has
     bool tile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out, uint8_t &tz, uint32_t &tx, uint32_t &ty)
     {
-        const double span = 360.0 / (double)(1u << z);
-        const double west = x * span - 180.0, east = west + span;
-        auto latitudeOf = [&](uint32_t row) { return atan(sinh(M_PI * (1.0 - 2.0 * row / (double)(1u << z)))) * 180.0 / M_PI; };
-        const double north = latitudeOf(y), south = latitudeOf(y + 1);
-        for (size_t i = 0; i < items.size(); i++) {
-            const Item &item = items[i];
-            if (z < item.minZoom || item.west * 1e-7 > east || item.east * 1e-7 < west || item.south * 1e-7 > north || item.north * 1e-7 < south)
-                continue;
-            tz = std::min(z, item.maxZoom);
-            if (z - tz > 8)
-                continue;
-            tx = x >> (z - tz);
-            ty = y >> (z - tz);
-            MvtArchive *archive = archiveOf(i);
-            if (archive && archive->tile(tz, tx, ty, out))
-                return true;
+        // the deepest tile any archive has here; one that is missing (the edge of what was downloaded, a part not
+        // yet there) is drawn from its parent's lines, enlarged as lines and so still sharp
+        for (int up = 0; up <= 8 && up <= z; up++) {
+            for (size_t i = 0; i < items.size(); i++) {
+                const Item &item = items[i];
+                const int deepest = std::min<int>(z, item.maxZoom) - up;
+                if (z < item.minZoom || deepest < item.minZoom || z - deepest > 8)
+                    continue;
+                const uint8_t pz = (uint8_t)deepest;
+                const uint32_t px = x >> (z - pz), py = y >> (z - pz);
+                const double span = 360.0 / (double)(1u << pz);
+                const double west = px * span - 180.0, east = west + span;
+                auto latitudeOf = [&](uint32_t row) { return atan(sinh(M_PI * (1.0 - 2.0 * row / (double)(1u << pz)))) * 180.0 / M_PI; };
+                const double north = latitudeOf(py), south = latitudeOf(py + 1);
+                if (item.west * 1e-7 > east || item.east * 1e-7 < west || item.south * 1e-7 > north || item.north * 1e-7 < south)
+                    continue;
+                MvtArchive *archive = archiveOf(i);
+                if (archive && archive->tile(pz, px, py, out)) {
+                    tz = pz, tx = px, ty = py;
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -148,6 +158,28 @@ MvtSet baseTiles;    // OpenFreeMap: the map style itself
 MvtSet contourTiles; // Contournado: contour lines over any style, from <maps>/contours
 MvtSet elevationTiles(pmtiles::TILETYPE_WEBP); // Contournado: elevation (Terrarium), from <maps>/elevation
 std::vector<uint8_t> mvtBytes;
+
+// -------- the OpenFreeMap style online --------
+std::string onlineFolder; // the style's folder when it is OpenFreeMap's, else empty
+bool onlineOn = false;
+bool partialTile = false;
+std::mutex fetchLock;
+std::map<uint64_t, uint32_t> fetchFailed; // tile key -> when it failed, not asked again for a while
+constexpr uint8_t c_onlineMaxZoom = 14;
+constexpr uint32_t c_fetchPause = 120000;
+
+uint64_t tileKey(uint8_t z, uint32_t x, uint32_t y)
+{
+    return (uint64_t)z << 56 | (uint64_t)x << 28 | y;
+}
+
+std::string cachePath(uint8_t z, uint32_t x, uint32_t y)
+{
+    return onlineFolder + "/cache/" + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ".pbf";
+}
+
+// the cached tile, unpacked; an empty file is a tile with nothing in it (sea, nothing mapped)
+bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out);
 
 // The heights of the elevation tile decoded last, eighths of a meter above -1000 m; tiles on screen share it.
 struct Heights {
@@ -312,6 +344,7 @@ void closeAll(void)
     }
     catalog.clear();
     baseTiles.close();
+    onlineFolder.clear();
     overlayOnly = false;
     borderCell = -1;
     borderHasBefore = false;
@@ -505,12 +538,23 @@ bool VectorTileService::use(const std::string &folder)
     heights.z = 0xFF;
     if (!elevationTiles.load((parent.empty() ? std::string() : parent) + "/elevation"))
         elevationTiles.close();
+    onlineFolder = last == "openfreemap" ? folder : std::string();
     if (catalog.empty()) {
         // no maps of our own: vector tiles (OpenFreeMap)?
-        if (!baseTiles.load(folder))
-            return false;
+        if (!baseTiles.load(folder)) {
+            if (onlineFolder.empty())
+                return false;
+            // nothing downloaded yet: all of it from OpenFreeMap, as it is looked at
+            baseTiles.close();
+            lowZoom = 2;
+            highZoom = 19;
+            allSouth = allWest = allNorth = allEast = 0;
+            return true;
+        }
         lowZoom = baseTiles.minZoom();
-        highZoom = (uint8_t)std::min(baseTiles.maxZoom() + 5, 22); // past the deepest tiles they are drawn larger, still sharp
+        highZoom = (uint8_t)std::min(std::max<int>(baseTiles.maxZoom(), onlineFolder.empty() ? 0 : c_onlineMaxZoom) + 5, 22);
+        if (!onlineFolder.empty())
+            lowZoom = std::min<uint8_t>(lowZoom, 2);
         baseTiles.bounds(allSouth, allWest, allNorth, allEast);
         return true;
     }
@@ -623,7 +667,7 @@ bool VectorTileService::border(double latitude, double longitude, float &meters,
 
 bool VectorTileService::inUse(void)
 {
-    return (!catalog.empty() || baseTiles.inUse()) && !overlayOnly;
+    return (!catalog.empty() || baseTiles.inUse() || !onlineFolder.empty()) && !overlayOnly;
 }
 
 bool VectorTileService::contoursInUse(void)
@@ -638,8 +682,27 @@ bool VectorTileService::loadMvt(const char *name, void *img)
         return false;
     uint8_t tz;
     uint32_t tx, ty;
-    if (!baseTiles.tile((uint8_t)z, x, y, mvtBytes, tz, tx, ty))
+    const uint8_t cz = (uint8_t)std::min<uint32_t>(z, c_onlineMaxZoom);
+    const uint32_t cx = x >> (z - cz), cy = y >> (z - cz);
+    bool found = false;
+    if (!onlineFolder.empty() && cachedTile(cz, cx, cy, mvtBytes)) {
+        tz = cz, tx = cx, ty = cy;
+        found = true;
+    }
+    if (!found)
+        found = baseTiles.tile((uint8_t)z, x, y, mvtBytes, tz, tx, ty);
+    if (onlineOn && !onlineFolder.empty() && (!found || tz < cz)) {
+        std::lock_guard<std::mutex> guard(fetchLock);
+        auto failed = fetchFailed.find(tileKey(cz, cx, cy));
+        partialTile = failed == fetchFailed.end() || lv_tick_elaps(failed->second) > c_fetchPause;
+    }
+    if (!found && !partialTile)
         return fallback ? fallback->load(name, img) : false;
+    if (!found) {
+        // nothing yet: the ground, the shading and the contour lines while OpenFreeMap's tile is on its way
+        mvtBytes.clear();
+        tz = cz, tx = cx, ty = cy;
+    }
     const uint32_t start = lv_tick_get();
     const uint32_t bytes = VectorMap::c_tile * VectorMap::c_tile * 2;
     lv_image_dsc_t *dsc = (lv_image_dsc_t *)lv_malloc_zeroed(sizeof(lv_image_dsc_t));
@@ -772,7 +835,8 @@ uint32_t VectorTileService::lastTileMs(void)
 
 bool VectorTileService::load(const char *name, void *img)
 {
-    if (baseTiles.inUse() && !overlayOnly)
+    partialTile = false;
+    if ((baseTiles.inUse() || !onlineFolder.empty()) && !overlayOnly)
         return loadMvt(name, img);
     if (catalog.empty() || overlayOnly) {
         // picture tiles; with an overlay the contour lines go over them
@@ -833,4 +897,87 @@ bool VectorTileService::load(const char *name, void *img)
 bool VectorTileService::save(const char *name, void *img, size_t len)
 {
     return fallback ? fallback->save(name, img, len) : false;
+}
+
+// -------- the OpenFreeMap style online --------
+
+namespace
+{
+bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
+{
+    if (onlineFolder.empty() || !store)
+        return false;
+    auto file = store->open(cachePath(z, x, y).c_str(), OpenMode::Read);
+    if (!file)
+        return false;
+    const uint64_t size = file->size();
+    if (size > 4u * 1024 * 1024)
+        return false;
+    out.resize((size_t)size);
+    if (size && !file->readAt(0, out.data(), (uint32_t)size))
+        return false;
+    if (out.size() > 2 && out[0] == 0x1f && out[1] == 0x8b) {
+        size_t plainSize = 0;
+        uint8_t *plain = decompressGzip(out.data(), out.size(), plainSize);
+        if (!plain)
+            return false;
+        out.assign(plain, plain + plainSize);
+        lv_free(plain);
+    }
+    return true;
+}
+} // namespace
+
+void VectorTileService::setOnline(bool on)
+{
+    onlineOn = on;
+}
+
+bool VectorTileService::onlineSource(void)
+{
+    return !onlineFolder.empty();
+}
+
+bool VectorTileService::lastTilePartial(void)
+{
+    return partialTile;
+}
+
+bool VectorTileService::fetchTile(const char *name)
+{
+    uint32_t z, x, y;
+    if (!onlineOn || onlineFolder.empty() || !store || !parseZXY(name, z, x, y) || z > 24)
+        return false;
+    const uint8_t cz = (uint8_t)std::min<uint32_t>(z, c_onlineMaxZoom);
+    const uint32_t cx = x >> (z - cz), cy = y >> (z - cz);
+    const std::string path = cachePath(cz, cx, cy);
+    if (store->exists(path.c_str()))
+        return true; // another tile of the screen brought it
+    std::string url, error, body;
+    bool gone = false;
+    if (!mapregions::openFreeMapTiles(url, error) ||
+        (!mapregions::fetch(mapregions::expandTile(url, cz, cx, cy), body, 4u * 1024 * 1024, error, &gone) && !gone)) {
+        ILOG_DEBUG("OpenFreeMap tile %u/%u/%u: %s", (unsigned)cz, (unsigned)cx, (unsigned)cy, error.c_str());
+        std::lock_guard<std::mutex> guard(fetchLock);
+        fetchFailed[tileKey(cz, cx, cy)] = lv_tick_get();
+        return false;
+    }
+    if (gone)
+        body.clear();
+    // z/x/y below the folder, each made once
+    std::string folder = onlineFolder + "/cache";
+    store->mkdir(folder.c_str());
+    for (uint32_t part : {(uint32_t)cz, cx}) {
+        folder += "/" + std::to_string(part);
+        store->mkdir(folder.c_str());
+    }
+    const std::string part = path + ".part";
+    {
+        auto file = store->open(part.c_str(), OpenMode::Write);
+        if (!file || (!body.empty() && file->write(body.data(), (uint32_t)body.size()) != (int32_t)body.size()))
+            return false;
+    }
+    store->rename(part.c_str(), path.c_str());
+    ILOG_DEBUG("OpenFreeMap tile %u/%u/%u fetched, %u bytes", (unsigned)cz, (unsigned)cx, (unsigned)cy, (unsigned)body.size());
+    return true;
 }

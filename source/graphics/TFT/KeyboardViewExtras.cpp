@@ -388,7 +388,7 @@ void KeyboardView_320x240::loadPrefs(void)
         else if (key == "wardrive")
             prefs.wardrive = value == "1";
         else if (key == "mapLayersOff")
-            prefs.mapLayersOff = (uint8_t)(number & 0x3F);
+            prefs.mapLayersOff = (uint8_t)(number & 0x7F);
         else if (key == "wardrivePing")
             prefs.wardrivePing = (uint16_t)std::min<long>(std::max<long>(number, 0), 3600);
         else if (key == "wardriveChannel")

@@ -67,6 +67,12 @@ bool remove(const Installed &region);
 void cancel(void);
 // moves the download on; call often (it takes a few tens of milliseconds at most). True while one runs.
 bool step(void);
+// one small download (a tile, a list), on any task: the whole answer in out; false and error on failure.
+// gone: the server has no such thing (204, 404), which for a tile means "nothing there"
+bool fetch(const std::string &url, std::string &out, size_t most, std::string &error, bool *gone = nullptr);
+// OpenFreeMap's tile address of now, with {z} {x} {y}; asked once, then kept
+bool openFreeMapTiles(std::string &tileUrl, std::string &error);
+std::string expandTile(const std::string &tileUrl, uint8_t z, uint32_t x, uint32_t y);
 Progress progress(void);
 std::string takeMessage(void);
 } // namespace mapregions

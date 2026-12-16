@@ -326,6 +326,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
             rows.push_back({Setting::PageRadio, "Radio",
                             std::string(LoRaPresets::loRaRegionToString(lora.region)) + " · " + presetName(lora)});
         rows.push_back({Setting::PageSystem, "System", firmwareVersion});
+        rows.push_back({Setting::MapRegions, "Maps", mapRegionsSummary()});
         break;
     }
     case Page::Radio: {

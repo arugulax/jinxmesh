@@ -1116,7 +1116,11 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                 if (maritime.number != 0 || maritime.isTrue)
                     f.kind = 0;
                 else
-                    f.kind = admin <= 2 ? NationLine : admin <= 4 ? StateLine : admin <= 8 ? Boundary : 0;
+                {
+                    // zoomed out only the bigger borders: counties and towns would cover the map
+                    const int deepest = z < 7 ? 4 : z < 10 ? 6 : 8;
+                    f.kind = admin > deepest ? 0 : admin <= 2 ? NationLine : admin <= 4 ? StateLine : Boundary;
+                }
             } else if (place || peak || waterName) {
                 const MvtValue &label = latin.text ? latin : name;
                 if (!label.text || f.type != 1)

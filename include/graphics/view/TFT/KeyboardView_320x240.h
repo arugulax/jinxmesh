@@ -108,6 +108,7 @@ class KeyboardView_320x240 : public MeshtasticView
         Mecp, Compass, Wardrive, Stopwatch, Timer, Navigate,
         Channel0, Channel1, Channel2, Channel3, Channel4, Channel5, Channel6, Channel7, // one channel each
         Team,
+        Maps, // Maps and regions
         Empty, Count
     };
     static bool isChannelTile(Tile tile) { return tile >= Tile::Channel0 && tile <= Tile::Channel7; }
@@ -735,6 +736,14 @@ class KeyboardView_320x240 : public MeshtasticView
     void alertMessage(uint32_t key, bool evenMuted = false);
     void lockScreen(void);
     void screenOffNow(void);
+    void wrapKeys(void);
+
+  public:
+    // while the screen is dark only Home and OK wake it (see darkKeyRead)
+    bool screenIsDark(void) const;
+    void wakeByKey(void);
+
+  protected:
     void renderLock(void);
     uint8_t alertMode(void) const;
     const char *alertName(void) const;
@@ -1041,6 +1050,8 @@ class KeyboardView_320x240 : public MeshtasticView
     bool regionsPick(Setting what, uint32_t value, uint32_t target);
     void regionsTask(void);
     std::string mapRegionsSummary(void) const;
+    // the Maps tile: how many regions, or how far a download is
+    void mapRegionsTile(std::string &value, std::string &sub, bool &accent);
 
     // map
     virtual void showMap(bool show);

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include <HTTPClient.h>
@@ -875,6 +876,39 @@ bool update(const Installed &region, std::string &error)
     }
     error = region.area + " is no longer in Contournado's list";
     return false;
+}
+
+bool fetch(const std::string &url, std::string &out, size_t most, std::string &error, bool *gone)
+{
+    Get one;
+    const bool ok = one.text(url, out, most, error);
+    if (gone)
+        *gone = !ok && (error == "Answer 204" || error == "Answer 404");
+    return ok;
+}
+
+std::string expandTile(const std::string &tileUrl, uint8_t z, uint32_t x, uint32_t y)
+{
+    return expand(tileUrl, z, x, y);
+}
+
+bool openFreeMapTiles(std::string &tileUrl, std::string &error)
+{
+    static std::mutex lock;
+    static std::string known;
+    static uint32_t askedAt = 0;
+    std::lock_guard<std::mutex> guard(lock);
+    // asked again after a day: OpenFreeMap's planet changes weekly, old ones stay a while
+    if (!known.empty() && lv_tick_elaps(askedAt) < 24u * 3600 * 1000) {
+        tileUrl = known;
+        return true;
+    }
+    std::string version;
+    if (!ofmTemplate(tileUrl, version, error))
+        return false;
+    known = tileUrl;
+    askedAt = lv_tick_get();
+    return true;
 }
 
 bool remove(const Installed &region)

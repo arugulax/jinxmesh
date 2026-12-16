@@ -49,6 +49,15 @@ class VectorTileService : public ITileService
     // how long the last tile took, ms (reading and drawing)
     static uint32_t lastTileMs(void);
 
+    // The OpenFreeMap style (a folder named "openfreemap") also comes from OpenFreeMap itself while this is on
+    // (Wi-Fi up, "Fetch missing map tiles" on): what is missing goes to <folder>/cache, z/x/y.pbf.
+    static void setOnline(bool on);
+    static bool onlineSource(void);
+    // the tile load() drew last was not the one wanted (only its parent's lines, or nothing): worth fetching
+    static bool lastTilePartial(void);
+    // on the fetching task: gets the tile of name (a z/x/y path) from OpenFreeMap into the cache
+    static bool fetchTile(const char *name);
+
   private:
     bool loadMvt(const char *name, void *img);
     ITileService *fallback;

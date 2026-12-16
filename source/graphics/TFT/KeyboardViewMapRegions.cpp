@@ -18,6 +18,7 @@ std::vector<mapregions::Country> countryList;
 std::vector<mapregions::Area> areaList;
 std::vector<mapregions::Installed> regionList;
 size_t areaChosen = 0;
+int regionCount = -1; // regions on the card, for the tile; -1: not read yet
 bool wasRunning = false;
 
 std::string megabytes(uint64_t bytes)
@@ -54,10 +55,28 @@ std::string KeyboardView_320x240::mapRegionsSummary(void) const
     return "";
 }
 
+void KeyboardView_320x240::mapRegionsTile(std::string &value, std::string &sub, bool &accent)
+{
+    const mapregions::Progress p = mapregions::progress();
+    if (p.running && p.total) {
+        value = std::to_string((unsigned)(p.done * 100 / p.total)) + "%";
+        sub = p.what;
+        accent = true;
+        return;
+    }
+    if (regionCount < 0 && storage) {
+        mapregions::setStorage(storage);
+        regionCount = (int)mapregions::installed().size();
+    }
+    value = regionCount > 0 ? std::to_string(regionCount) : "--";
+    sub = regionCount == 1 ? "region · OK: open" : regionCount > 1 ? "regions · OK: open" : "OK: get maps";
+}
+
 void KeyboardView_320x240::openMapRegions(void)
 {
     mapregions::setStorage(storage);
     regionList = mapregions::installed();
+    regionCount = (int)regionList.size();
     std::vector<std::string> items;
     std::vector<uint32_t> values;
     const mapregions::Progress p = mapregions::progress();
@@ -209,6 +228,7 @@ void KeyboardView_320x240::regionsTask(void)
     const std::string message = mapregions::takeMessage();
     if (!message.empty()) {
         toast(message.c_str(), 4000);
+        regionCount = -1;
         // what came is shown at once
         if (mapShown)
             selectMapStyle(MapTileSettings::getTileStyle());

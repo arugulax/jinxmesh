@@ -725,7 +725,6 @@ void KeyboardView_320x240::filesRows(std::vector<SettingRow> &rows) const
     rows.push_back({Setting::TileDownload, "Fetch missing map tiles", prefs.tileDownload ? "On" : "Off"});
     rows.push_back(
         {Setting::Upload, "Receive files", uploading && server ? std::string("Code ") + server->code() : "Off"});
-    rows.push_back({Setting::MapRegions, "Maps and regions", mapRegionsSummary()});
     rows.push_back({Setting::Files, "Browse the SD card", ""});
 }
 

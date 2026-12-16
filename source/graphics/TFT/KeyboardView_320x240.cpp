@@ -134,6 +134,7 @@ void KeyboardView_320x240::init(IClientBase *client)
 void KeyboardView_320x240::task_handler(void)
 {
     MeshtasticView::task_handler();
+    wrapKeys();
     mapTask();
     lightTask();
     lookTask();
@@ -205,6 +206,63 @@ void KeyboardView_320x240::task_handler(void)
 }
 
 // -------- input --------
+
+// -------- keys while the screen is dark --------
+// Only Home and OK wake the screen, and they only wake it: it comes back where it went dark. Every other key does
+// nothing then. The keys are taken out before LVGL sees them, because any key it sees counts as activity, and
+// that wakes the screen by itself.
+namespace
+{
+struct WrappedKeys {
+    lv_indev_t *indev;
+    lv_indev_read_cb_t read;
+};
+std::vector<WrappedKeys> wrappedKeys;
+KeyboardView_320x240 *keysView = nullptr;
+bool darkKeyHeld = false; // a key pressed while dark: its release is not passed on either
+
+void darkKeyRead(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    for (const WrappedKeys &w : wrappedKeys)
+        if (w.indev == indev && w.read)
+            w.read(indev, data);
+    if (!keysView)
+        return;
+    if (keysView->screenIsDark() && data->state == LV_INDEV_STATE_PRESSED) {
+        if (data->key == LV_KEY_ENTER || data->key == LV_KEY_HOME)
+            keysView->wakeByKey();
+        darkKeyHeld = true;
+    }
+    if (darkKeyHeld) {
+        // nothing pressed, as far as LVGL knows, until the key is let go
+        if (data->state == LV_INDEV_STATE_RELEASED)
+            darkKeyHeld = false;
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+} // namespace
+
+void KeyboardView_320x240::wrapKeys(void)
+{
+    keysView = this;
+    for (lv_indev_t *indev = lv_indev_get_next(nullptr); indev; indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) != LV_INDEV_TYPE_KEYPAD || lv_indev_get_read_cb(indev) == darkKeyRead)
+            continue;
+        wrappedKeys.push_back({indev, lv_indev_get_read_cb(indev)});
+        lv_indev_set_read_cb(indev, darkKeyRead);
+    }
+}
+
+bool KeyboardView_320x240::screenIsDark(void) const
+{
+    return screenOff;
+}
+
+void KeyboardView_320x240::wakeByKey(void)
+{
+    if (displaydriver)
+        displaydriver->forceWakeup();
+}
 
 void KeyboardView_320x240::onKeyEvent(lv_event_t *e)
 {
@@ -721,6 +779,8 @@ void KeyboardView_320x240::back(void)
         closeApp();
     } else if (tab == Tab::Home && barFocus) {
         barFocus = false;
+    } else if (tab == Tab::Home) {
+        barFocus = true; // Back on Home goes down to the tab bar
     } else if (tab == Tab::Map && !barFocus) {
         barFocus = true; // first out of moving the map, then on along the trail
     } else if (tab == Tab::Settings && page != Page::Root) {
