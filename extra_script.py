@@ -19,6 +19,9 @@ for item in env.get("CPPDEFINES", []):
         env.Append(CPPPATH=[realpath("portduino")])
         src_filter.append("+<portduino>")
 
+# libwebp's decoder (source/third_party/libwebp) includes its own files as "src/..."
+env.Append(CPPPATH=[realpath(join("source", "third_party", "libwebp"))])
+
 # Only `Replace` is supported for SRC_FILTER, not `Append` or `Prepend`
 env.Replace(SRC_FILTER=src_filter)
 

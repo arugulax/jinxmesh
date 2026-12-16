@@ -4,15 +4,15 @@
 #include "lvgl.h"
 #include <cstring>
 
-bool MvtArchive::open(Read reader)
+bool MvtArchive::open(Read reader, uint8_t type)
 {
     close();
     read = std::move(reader);
     uint8_t head[pmtiles::HEADER_BYTES];
     if (!read || !read(0, head, sizeof(head)) || !pmtiles::deserialize_header(head, sizeof(head), header))
         return false;
-    if (header.tile_type != pmtiles::TILETYPE_MVT) {
-        ILOG_WARN("PMTiles archive holds no vector tiles (type %u)", (unsigned)header.tile_type);
+    if (header.tile_type != type) {
+        ILOG_DEBUG("PMTiles archive holds tiles of type %u, not %u", (unsigned)header.tile_type, (unsigned)type);
         return false;
     }
     if (header.tile_compression != pmtiles::COMPRESSION_NONE && header.tile_compression != pmtiles::COMPRESSION_GZIP) {

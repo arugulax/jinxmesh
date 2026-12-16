@@ -141,15 +141,16 @@ void KeyboardView_320x240::mapTask(void)
 }
 
 /**
- * The map styles below a folder of the card, without "contours": Contournado's contour lines are no style of
- * their own, they lie over the others.
+ * The map styles below a folder of the card, without "contours" and "elevation": Contournado's contour lines
+ * and the elevation for the hillshade are no styles of their own, they lie over the others.
  */
 static std::set<std::string> mapStylesOn(IStorage &storage, const char *prefix)
 {
     std::set<std::string> styles = MapStorage::loadMapStyles(storage, prefix);
     for (auto it = styles.begin(); it != styles.end();) {
         const size_t slash = it->rfind('/');
-        if ((slash == std::string::npos ? *it : it->substr(slash + 1)) == "contours")
+        const std::string name = slash == std::string::npos ? *it : it->substr(slash + 1);
+        if (name == "contours" || name == "elevation")
             it = styles.erase(it);
         else
             ++it;
@@ -197,7 +198,7 @@ void KeyboardView_320x240::selectMapStyle(const std::string &style)
             char otherDir[MapTileSettings::TILE_STYLE_SIZE];
             for (const std::string &other : MapStorage::loadMapStyles(*storage, MapTileSettings::getPrefix())) {
                 MapTileSettings::styleToDir(other.c_str(), otherDir, sizeof(otherDir));
-                if (strcmp(otherDir, tileDir) != 0 && strcmp(otherDir, "contours") != 0 &&
+                if (strcmp(otherDir, tileDir) != 0 && strcmp(otherDir, "contours") != 0 && strcmp(otherDir, "elevation") != 0 &&
                     VectorTileService::useOverlay(std::string(MapTileSettings::getPrefix()) + "/" + otherDir)) {
                     ILOG_INFO("contour lines from the vector maps of %s over %s", otherDir, tileDir);
                     break;

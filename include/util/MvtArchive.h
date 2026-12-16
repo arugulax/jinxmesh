@@ -13,7 +13,8 @@ class MvtArchive
   public:
     using Read = std::function<bool(uint64_t offset, void *buffer, uint32_t length)>;
 
-    bool open(Read read);
+    // type: what the archive must hold, pmtiles::TILETYPE_MVT or, for elevation, TILETYPE_WEBP / TILETYPE_PNG
+    bool open(Read read, uint8_t type = pmtiles::TILETYPE_MVT);
     void close(void);
     bool isOpen(void) const { return opened; }
     uint8_t minZoom(void) const { return header.min_zoom; }

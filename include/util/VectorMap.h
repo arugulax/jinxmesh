@@ -84,7 +84,10 @@ class VectorMap
         bool trails = true;
         bool boundaries = true;
         bool names = true;
+        bool hillshade = true; // the shading of the land, from Contournado's elevation
     };
+    // the color of the ground under everything, RGB565
+    static uint16_t groundColor(bool dark);
 
     /**
      * Changes one color of the light or the dark look: "ground", "contour" (the 20 ft lines), "contourIndex"

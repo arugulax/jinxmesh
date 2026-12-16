@@ -1,6 +1,7 @@
 #include "graphics/map/VectorTileService.h"
 #include "util/ILog.h"
 #include "util/MvtArchive.h"
+#include "src/webp/decode.h"
 #include <memory>
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,7 @@ IStorage *store = nullptr;
 class MvtSet
 {
   public:
+    explicit MvtSet(uint8_t type = pmtiles::TILETYPE_MVT) : type(type) {}
     void close(void)
     {
         items.clear();
@@ -45,14 +47,14 @@ class MvtSet
                 continue;
             MvtArchive probe;
             IFile *raw = file.get();
-            if (!probe.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); })) {
-                ILOG_WARN("%s holds no vector tiles", name.c_str());
+            if (!probe.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); }, type)) {
+                ILOG_WARN("%s holds no tiles of type %u", name.c_str(), (unsigned)type);
                 continue;
             }
             probe.bounds(item.south, item.west, item.north, item.east);
             item.minZoom = probe.minZoom();
             item.maxZoom = probe.maxZoom();
-            ILOG_INFO("vector tiles %s, zoom %u to %u", name.c_str(), item.minZoom, item.maxZoom);
+            ILOG_INFO("%s %s, zoom %u to %u", type == pmtiles::TILETYPE_MVT ? "vector tiles" : "elevation", name.c_str(), item.minZoom, item.maxZoom);
             items.push_back(item);
         }
         return !items.empty();
@@ -131,7 +133,7 @@ class MvtSet
         if (!one->file)
             return nullptr;
         IFile *raw = one->file.get();
-        if (!one->archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); }))
+        if (!one->archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); }, type))
             return nullptr;
         one->used = ++tick;
         open.push_back(std::move(one));
@@ -140,10 +142,112 @@ class MvtSet
     std::vector<Item> items;
     std::vector<std::unique_ptr<Open>> open;
     uint32_t tick = 0;
+    uint8_t type;
 };
 MvtSet baseTiles;    // OpenFreeMap: the map style itself
 MvtSet contourTiles; // Contournado: contour lines over any style, from <maps>/contours
+MvtSet elevationTiles(pmtiles::TILETYPE_WEBP); // Contournado: elevation (Terrarium), from <maps>/elevation
 std::vector<uint8_t> mvtBytes;
+
+// The heights of the elevation tile decoded last, eighths of a meter above -1000 m; tiles on screen share it.
+struct Heights {
+    uint8_t z = 0xFF;
+    uint32_t x = 0, y = 0;
+    int size = 0; // pixels across
+    std::vector<uint16_t> grid;
+    bool none = false; // there is no such tile
+} heights;
+
+bool heightsOf(uint8_t ez, uint32_t ex, uint32_t ey)
+{
+    if (heights.z == ez && heights.x == ex && heights.y == ey)
+        return !heights.none;
+    heights.z = ez, heights.x = ex, heights.y = ey;
+    heights.none = true;
+    heights.grid.clear();
+    uint8_t tz;
+    uint32_t tx, ty;
+    std::vector<uint8_t> webp;
+    if (!elevationTiles.tile(ez, ex, ey, webp, tz, tx, ty) || tz != ez)
+        return false;
+    int w = 0, h = 0;
+    if (!WebPGetInfo(webp.data(), webp.size(), &w, &h) || w != h || w < 64 || w > 1024)
+        return false;
+    std::vector<uint8_t> rgb((size_t)w * h * 3);
+    if (!WebPDecodeRGBInto(webp.data(), webp.size(), rgb.data(), rgb.size(), w * 3))
+        return false;
+    heights.grid.resize((size_t)w * h);
+    for (size_t i = 0; i < heights.grid.size(); i++) {
+        // Terrarium: red * 256 + green + blue / 256 - 32768 meters
+        const int32_t eighths = ((int32_t)rgb[i * 3] * 256 + rgb[i * 3 + 1] - 32768 + 1000) * 8 + rgb[i * 3 + 2] / 32;
+        heights.grid[i] = (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, eighths));
+    }
+    heights.size = w;
+    heights.none = false;
+    return true;
+}
+
+/**
+ * Shading of the land into a tile, from Contournado's elevation: light from the northwest, 45 degrees up.
+ * Slopes that face away get darker, those that face the light a little lighter. False: no elevation here.
+ */
+bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
+{
+    if (!elevationTiles.inUse())
+        return false;
+    const uint8_t deepest = elevationTiles.maxZoom();
+    const uint8_t ez = std::min<uint8_t>(z, deepest);
+    const int shift = z - ez;
+    const uint32_t ex = x >> shift, ey = y >> shift;
+    if (!heightsOf(ez, ex, ey))
+        return false;
+    const int size = heights.size;
+    // this tile's part of the elevation tile, in its pixels
+    const double part = (double)size / (1 << shift);
+    const double left = (x - ((uint64_t)ex << shift)) * part, top = (y - ((uint64_t)ey << shift)) * part;
+    const double step = part / VectorMap::c_tile;
+    // meters across one elevation pixel, here
+    const double n = M_PI * (1.0 - 2.0 * (ey + 0.5) / (double)(1u << ez));
+    const double meters = 40075016.686 * cos(atan(sinh(n))) / ((double)(1u << ez) * size);
+    auto at = [&](double gx, double gy) {
+        // bilinear, held to the tile
+        gx = std::max(0.0, std::min(gx, size - 1.001));
+        gy = std::max(0.0, std::min(gy, size - 1.001));
+        const int ix = (int)gx, iy = (int)gy;
+        const double fx = gx - ix, fy = gy - iy;
+        const uint16_t *row = &heights.grid[(size_t)iy * size + ix];
+        const double a = row[0], b = row[1], c = row[size], d = row[size + 1];
+        return ((a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy) / 8.0;
+    };
+    // the light: azimuth 315, altitude 45
+    const double zenith = M_PI / 4, azimuth = 5 * M_PI / 4; // math angle of north-west
+    const double cz = cos(zenith), sz = sin(zenith);
+    const double reach = std::max(step, 1.0); // the slope over at least one elevation pixel
+    for (int py = 0; py < VectorMap::c_tile; py++) {
+        const double gy = top + (py + 0.5) * step;
+        for (int px = 0; px < VectorMap::c_tile; px++) {
+            const double gx = left + (px + 0.5) * step;
+            const double dzdx = (at(gx + reach, gy) - at(gx - reach, gy)) / (2 * reach * meters);
+            const double dzdy = (at(gx, gy + reach) - at(gx, gy - reach)) / (2 * reach * meters);
+            const double slope = atan(sqrt(dzdx * dzdx + dzdy * dzdy));
+            const double aspect = atan2(dzdy, -dzdx);
+            double shade = cz * cos(slope) + sz * sin(slope) * cos(azimuth - aspect);
+            // flat land shades to cos(45 degrees): that is "no change"
+            shade = shade - 0.7071;
+            const int strength = (int)(shade * 120); // about -85 .. +35
+            uint16_t &p = pixels[py * VectorMap::c_tile + px];
+            int r = (p >> 11) & 0x1F, g = (p >> 5) & 0x3F, b = p & 0x1F;
+            if (strength < 0) {
+                const int keep = 128 + std::max(strength, -90);
+                r = r * keep / 128, g = g * keep / 128, b = b * keep / 128;
+            } else {
+                r += (31 - r) * strength / 128, g += (63 - g) * strength / 128, b += (31 - b) * strength / 128;
+            }
+            p = (uint16_t)(r << 11 | g << 5 | b);
+        }
+    }
+    return true;
+}
 
 // the contour lines of the contour archives into a tile; false: none for it
 bool drawContours(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
@@ -398,6 +502,9 @@ bool VectorTileService::use(const std::string &folder)
         contourTiles.load(contoursFolder);
     else
         contourTiles.close();
+    heights.z = 0xFF;
+    if (!elevationTiles.load((parent.empty() ? std::string() : parent) + "/elevation"))
+        elevationTiles.close();
     if (catalog.empty()) {
         // no maps of our own: vector tiles (OpenFreeMap)?
         if (!baseTiles.load(folder))
@@ -549,8 +656,10 @@ bool VectorTileService::loadMvt(const char *name, void *img)
     // the ground and the lines, the contour lines over them, the names on top
     std::vector<uint8_t> base;
     base.swap(mvtBytes);
-    VectorMap::renderMvt(base.data(), base.size(), tz, tx, ty, (uint8_t)z, x, y, pixels, darkGround, shownLayers,
-                         VectorMap::Ground | VectorMap::Lines);
+    std::fill(pixels, pixels + VectorMap::c_tile * VectorMap::c_tile, VectorMap::groundColor(darkGround));
+    if (shownLayers.hillshade)
+        drawHillshade((uint8_t)z, x, y, pixels);
+    VectorMap::renderMvt(base.data(), base.size(), tz, tx, ty, (uint8_t)z, x, y, pixels, darkGround, shownLayers, VectorMap::Lines);
     if (shownLayers.contours)
         drawContours((uint8_t)z, x, y, pixels);
     VectorMap::renderMvt(base.data(), base.size(), tz, tx, ty, (uint8_t)z, x, y, pixels, darkGround, shownLayers, VectorMap::Names);

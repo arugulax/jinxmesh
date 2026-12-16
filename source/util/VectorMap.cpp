@@ -487,6 +487,11 @@ void skip(Reader &in, uint8_t kind)
 }
 } // namespace
 
+uint16_t VectorMap::groundColor(bool dark)
+{
+    return rgb((dark ? c_dark : c_light).ground);
+}
+
 bool VectorMap::setColor(bool dark, const char *name, uint32_t color)
 {
     uint32_t *values = &(dark ? c_dark : c_light).ground;
