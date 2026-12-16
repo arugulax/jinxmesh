@@ -14,3 +14,4 @@ internal/
 cfg/
 *.info
 webflash/static/data/*.bin
+webflash/mirror/firmware-dev/
