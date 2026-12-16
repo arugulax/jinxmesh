@@ -440,7 +440,7 @@ bool closePart(void)
     u64(72, run.entries.size());
     u64(80, run.entries.size());
     u64(88, run.entries.size());
-    h[96] = 1;                       // clustered
+    h[96] = 0;                       // not clustered: the tiles lie in the order they came, row by row
     h[97] = pmtiles::COMPRESSION_NONE; // the directory
     h[98] = run.gzipped ? pmtiles::COMPRESSION_GZIP : pmtiles::COMPRESSION_NONE;
     h[99] = pmtiles::TILETYPE_MVT;
