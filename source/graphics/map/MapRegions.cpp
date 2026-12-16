@@ -34,33 +34,6 @@ IStorage *store = nullptr;
 
 // -------- one HTTP GET, read a piece at a time --------
 
-#if defined(ARDUINO_ARCH_ESP32)
-// where HTTPClient::writeToStream() puts an answer: a string, up to a size
-class StringSink : public Stream
-{
-  public:
-    StringSink(std::string &to, size_t most) : to(to), most(most) {}
-    size_t write(uint8_t c) override { return write(&c, 1); }
-    size_t write(const uint8_t *data, size_t size) override
-    {
-        if (to.size() + size > most) {
-            over = true;
-            return 0;
-        }
-        to.append((const char *)data, size);
-        return size;
-    }
-    int available(void) override { return 0; }
-    int read(void) override { return -1; }
-    int peek(void) override { return -1; }
-    void flush(void) override {}
-    bool over = false;
-
-  private:
-    std::string &to;
-    size_t most;
-};
-#endif
 
 class Get
 {
@@ -82,6 +55,8 @@ class Get
             return false;
         }
         http.setUserAgent(c_userAgent);
+        static const char *wanted[] = {"Transfer-Encoding"};
+        http.collectHeaders(wanted, 1);
         const int code = http.GET();
         if (code != HTTP_CODE_OK) {
             error = "Answer " + std::to_string(code);
@@ -89,6 +64,9 @@ class Get
             return false;
         }
         length = http.getSize();
+        chunked = http.header("Transfer-Encoding").equalsIgnoreCase("chunked");
+        chunkLeft = 0;
+        chunksDone = false;
         stream = http.getStreamPtr();
         open = stream != nullptr;
         idleSince = 0;
@@ -133,6 +111,8 @@ class Get
         if (!open)
             return -1;
 #if defined(ARDUINO_ARCH_ESP32)
+        if (chunked)
+            return readChunked(buffer, room);
         if (length >= 0 && got >= length)
             return -1;
         const int available = stream->available();
@@ -147,6 +127,7 @@ class Get
                 broken = true;
                 return -1;
             }
+            delay(2); // asleep, so that the tasks below this one run (the watchdog looks at them)
             return 0;
         }
         idleSince = 0;
@@ -169,6 +150,72 @@ class Get
 #endif
     }
     bool failed(void) const { return broken; }
+#if defined(ARDUINO_ARCH_ESP32)
+    // one byte of the raw answer, waiting (asleep) up to 20 s; -1: none
+    int rawByte(void)
+    {
+        const uint32_t since = millis();
+        while (stream->available() <= 0) {
+            if (!http.connected() || millis() - since > 20000)
+                return -1;
+            delay(2);
+        }
+        return stream->read();
+    }
+    // chunked transfer: "<hex size>\r\n<data>\r\n" ... "0\r\n\r\n"; the line stays open after it
+    int32_t readChunked(uint8_t *buffer, uint32_t room)
+    {
+        if (chunksDone)
+            return -1;
+        if (chunkLeft == 0) {
+            char line[20];
+            size_t n = 0;
+            for (;;) {
+                const int c = rawByte();
+                if (c < 0) {
+                    broken = true;
+                    return -1;
+                }
+                if (c == '\n')
+                    break;
+                if (c != '\r' && n + 1 < sizeof(line))
+                    line[n++] = (char)c;
+            }
+            line[n] = 0;
+            if (n == 0) // the end of the chunk before
+                return 0;
+            chunkLeft = strtoul(line, nullptr, 16);
+            if (chunkLeft == 0) {
+                chunksDone = true;
+                return -1;
+            }
+        }
+        const int available = stream->available();
+        if (available <= 0) {
+            if (!http.connected()) {
+                broken = true;
+                return -1;
+            }
+            if (!idleSince)
+                idleSince = millis();
+            else if (millis() - idleSince > 20000) {
+                broken = true;
+                return -1;
+            }
+            delay(2);
+            return 0;
+        }
+        idleSince = 0;
+        const int n = stream->read(buffer, std::min<uint32_t>(std::min<uint32_t>(room, (uint32_t)available), chunkLeft));
+        if (n < 0) {
+            broken = true;
+            return -1;
+        }
+        chunkLeft -= (uint32_t)n;
+        got += n;
+        return n;
+    }
+#endif
     void end(void)
     {
 #if defined(ARDUINO_ARCH_ESP32)
@@ -187,32 +234,14 @@ class Get
         out.clear();
         if (!begin(url, error))
             return false;
-#if defined(ARDUINO_ARCH_ESP32)
-        // HTTPClient's own reader: servers send tiles in chunks, without a length, and keep the line open
-        StringSink sink(out, most);
-        const int written = http.writeToStream(&sink);
-        end();
-        if (sink.over) {
-            error = "Answer too long";
-            return false;
-        }
-        if (written < 0) {
-            error = "Cut off (" + std::to_string(written) + ")";
-            return false;
-        }
-        return true;
-#endif
+
         uint8_t buffer[1024];
         for (;;) {
             const int32_t n = read(buffer, sizeof(buffer));
             if (n < 0)
                 break;
-            if (n == 0) {
-#if defined(ARDUINO_ARCH_ESP32)
-                delay(2);
-#endif
-                continue;
-            }
+            if (n == 0)
+                continue; // read() slept a little
             out.append((const char *)buffer, n);
             if (out.size() > most) {
                 error = "Answer too long";
@@ -232,6 +261,8 @@ class Get
     HTTPClient http;
     WiFiClient *stream = nullptr;
     uint32_t idleSince = 0;
+    bool chunked = false, chunksDone = false;
+    uint32_t chunkLeft = 0;
 #elif defined(ARCH_PORTDUINO)
     std::string body;
     size_t at = 0;
