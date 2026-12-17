@@ -198,7 +198,7 @@ uint32_t shadeTick = 0;
 std::string elevationFolder;
 // decoded at this size: 512 needs about 2 MB while it decodes, more than the M9 has to spare with the map open
 constexpr int c_heightPixels = 256;
-constexpr uint32_t c_shadeMagic = 0x31444853; // "SHD1"
+constexpr uint32_t c_shadeMagic = 0x32444853; // "SHD2"; those of "SHD1" came from wrongly scaled heights
 
 void clearHeights(void)
 {
@@ -272,34 +272,40 @@ bool makeShades(Shades &s, const std::vector<uint8_t> &webp)
         ILOG_WARN("elevation %u/%u/%u: no WebP of a square", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y);
         return false;
     }
-    const int size = std::min(w, c_heightPixels);
-    std::vector<uint16_t> heights;
+    // Decoded whole: the decoder's own scaling averages red, green and blue each on its own, and Terrarium's height
+    // is red and green together, so that gives heights off by 256 m where the green wraps. Pixels of a full decode
+    // are averaged here instead, as heights.
+    const int fold = std::max(1, w / c_heightPixels);
+    const int size = w / fold;
+    std::vector<uint16_t> heights((size_t)size * size);
     {
-        std::vector<uint8_t> rgb((size_t)size * size * 3);
+        std::vector<uint8_t> rgb((size_t)w * w * 3);
         WebPDecoderConfig config;
         if (!WebPInitDecoderConfig(&config))
             return false;
-        if (size != w) {
-            config.options.use_scaling = 1;
-            config.options.scaled_width = size;
-            config.options.scaled_height = size;
-        }
         config.output.colorspace = MODE_RGB;
         config.output.is_external_memory = 1;
         config.output.u.RGBA.rgba = rgb.data();
-        config.output.u.RGBA.stride = size * 3;
+        config.output.u.RGBA.stride = w * 3;
         config.output.u.RGBA.size = rgb.size();
         const bool decoded = WebPDecode(webp.data(), webp.size(), &config) == VP8_STATUS_OK;
         WebPFreeDecBuffer(&config.output);
         if (!decoded) {
-            ILOG_WARN("elevation %u/%u/%u: could not be decoded", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y);
+            ILOG_WARN("elevation %u/%u/%u: could not be decoded (%d px)", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y, w);
             return false;
         }
-        heights.resize((size_t)size * size);
-        for (size_t i = 0; i < heights.size(); i++) {
-            // Terrarium: red * 256 + green + blue / 256 - 32768 meters; here eighths of a meter above -1000 m
-            const int32_t eighths = ((int32_t)rgb[i * 3] * 256 + rgb[i * 3 + 1] - 32768 + 1000) * 8 + rgb[i * 3 + 2] / 32;
-            heights[i] = (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, eighths));
+        const int area = fold * fold;
+        for (int gy = 0; gy < size; gy++) {
+            for (int gx = 0; gx < size; gx++) {
+                // Terrarium: red * 256 + green + blue / 256 - 32768 meters; here eighths of a meter above -1000 m
+                int32_t sum = 0;
+                for (int dy = 0; dy < fold; dy++) {
+                    const uint8_t *px = rgb.data() + ((size_t)(gy * fold + dy) * w + (size_t)gx * fold) * 3;
+                    for (int dx = 0; dx < fold; dx++, px += 3)
+                        sum += ((int32_t)px[0] * 256 + px[1] - 32768 + 1000) * 8 + px[2] / 32;
+                }
+                heights[(size_t)gy * size + gx] = (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, sum / area));
+            }
         }
     }
     // meters across one elevation pixel, here
