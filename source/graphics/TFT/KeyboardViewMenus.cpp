@@ -72,6 +72,7 @@ void KeyboardView_320x240::openPicker(Setting what, const char *title, std::vect
     popup.values = std::move(codes);
     popup.current = current >= 0 && (size_t)current < popup.items.size() ? current : -1;
     popup.focus = popup.current >= 0 ? (size_t)popup.current : 0;
+    popup.progress = -1;
     menu = Menu::Pick;
     dirty = urgent = true;
 }
@@ -280,13 +281,22 @@ void KeyboardView_320x240::renderMenu(void)
         popup.focus = std::min(popup.focus, count ? count - 1 : 0);
         popup.top = scrollTop(popup.top, popup.focus, count, rows);
         const int32_t noteHeight = popup.note.empty() ? 0 : popup.note.size() > c_noteWrap ? 34 : 20;
-        const int32_t h = 26 + (int32_t)rows * c_pickHeight + 6 + noteHeight;
+        const int32_t barHeight = popup.progress >= 0 ? 10 : 0;
+        const int32_t h = 26 + barHeight + (int32_t)rows * c_pickHeight + 6 + noteHeight;
         lv_obj_t *panel = box(overlay, (c_width - c_pickWidth) / 2, (c_height - h) / 2, c_pickWidth, h, c_raised);
         outline(panel, c_scrollbar, 1, 6);
         label(panel, 10, 5, c_pickWidth - 20, font12, c_muted, popup.title.c_str());
+        if (barHeight) {
+            // how far a long job has come
+            const int32_t width = c_pickWidth - 20;
+            lv_obj_t *track = box(panel, 10, 23, width, 6, c_ground);
+            lv_obj_set_style_radius(track, 3, LV_PART_MAIN);
+            const int32_t filled = std::max<int32_t>(6, width * std::min<int32_t>(popup.progress, 1000) / 1000);
+            lv_obj_set_style_radius(box(track, 0, 0, filled, 6, c_blue), 3, LV_PART_MAIN);
+        }
         for (size_t i = popup.top; i < count && i < popup.top + rows; i++) {
             const bool focused = i == popup.focus;
-            lv_obj_t *row = plain(panel, 4, 24 + (int32_t)(i - popup.top) * c_pickHeight, c_pickWidth - 14, c_pickHeight);
+            lv_obj_t *row = plain(panel, 4, 24 + barHeight + (int32_t)(i - popup.top) * c_pickHeight, c_pickWidth - 14, c_pickHeight);
             if (focused) {
                 lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_PART_MAIN);
                 focusFrame(row, true, 4);
@@ -297,9 +307,9 @@ void KeyboardView_320x240::renderMenu(void)
             if ((int32_t)i == popup.current)
                 lv_obj_set_style_radius(box(row, c_pickWidth - 32, focused ? 7 : 9, 6, 6, c_blue), 3, LV_PART_MAIN);
         }
-        listScrollbar(panel, 24, popup.top, count, rows, c_pickHeight, c_pickWidth - 6);
+        listScrollbar(panel, 24 + barHeight, popup.top, count, rows, c_pickHeight, c_pickWidth - 6);
         if (noteHeight)
-            wrapped(panel, 10, 24 + (int32_t)rows * c_pickHeight + 5, c_pickWidth - 20, c_muted, popup.note.c_str());
+            wrapped(panel, 10, 24 + barHeight + (int32_t)rows * c_pickHeight + 5, c_pickWidth - 20, c_muted, popup.note.c_str());
         break;
     }
     case Menu::Edit: {

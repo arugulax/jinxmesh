@@ -75,4 +75,6 @@ bool openFreeMapTiles(std::string &tileUrl, std::string &error);
 std::string expandTile(const std::string &tileUrl, uint8_t z, uint32_t x, uint32_t y);
 Progress progress(void);
 std::string takeMessage(void);
+// the elevation file the last download brought, once; "" when none
+std::string takeElevation(void);
 } // namespace mapregions

@@ -426,6 +426,7 @@ struct Run {
 } run;
 Get get; // the connection of the download under way
 std::string lastMessage;
+std::string lastElevation; // the elevation file the last download brought
 std::vector<uint8_t> buffer;
 
 void finish(const std::string &message)
@@ -745,6 +746,8 @@ bool stepFile(uint32_t budgetMs)
                 return false;
             }
             store->rename((job.path + ".part").c_str(), job.path.c_str());
+            if (job.path.find("/elevation/") != std::string::npos)
+                lastElevation = job.path;
             run.paths.push_back(job.path);
             run.sums.push_back(job.sha256);
             run.started = false;
@@ -839,6 +842,7 @@ bool startContournado(const Area &area, std::string &error)
         return false;
     }
     run = Run();
+    lastElevation.clear();
     run.source = "contournado";
     run.area = area.code, run.name = area.name, run.version = area.made;
     run.west = area.west, run.south = area.south, run.east = area.east, run.north = area.north;
@@ -1005,6 +1009,13 @@ Progress progress(void)
         p.what = run.name + (run.source == "openfreemap" ? ": OpenFreeMap" : run.job < run.jobs.size() ? ": " + run.jobs[run.job].label : "");
     p.message = lastMessage;
     return p;
+}
+
+std::string takeElevation(void)
+{
+    std::string e;
+    e.swap(lastElevation);
+    return e;
 }
 
 std::string takeMessage(void)

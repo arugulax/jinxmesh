@@ -216,17 +216,29 @@ uint32_t fnv(const uint8_t *data, size_t length)
     return h;
 }
 
-std::string shadePath(uint8_t z, uint32_t x, uint32_t y)
+std::string shadePath(const std::string &folder, uint8_t z, uint32_t x, uint32_t y)
 {
-    return elevationFolder + "/shade/" + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ".bin";
+    return folder + "/shade/" + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ".bin";
+}
+
+// one decode at a time: it takes about 2 MB of PSRAM (the map's and the one made ahead)
+std::mutex shadeWork;
+
+// whether the card holds the shades of this elevation tile already (only its head is read)
+bool hasShades(const std::string &folder, uint8_t z, uint32_t x, uint32_t y, uint32_t hash)
+{
+    auto file = store ? store->open(shadePath(folder, z, x, y).c_str(), OpenMode::Read) : nullptr;
+    uint32_t head[3];
+    return file && file->readAt(0, (uint8_t *)head, sizeof(head)) && head[0] == c_shadeMagic && head[1] == hash &&
+           head[2] >= 64 && head[2] <= 1024 && file->size() == sizeof(head) + (uint64_t)head[2] * head[2];
 }
 
 // from the card, made from this very elevation tile (its hash)
-bool readShades(Shades &s, uint32_t hash)
+bool readShades(const std::string &folder, Shades &s, uint32_t hash)
 {
-    if (!store || elevationFolder.empty())
+    if (!store || folder.empty())
         return false;
-    auto file = store->open(shadePath(s.z, s.x, s.y).c_str(), OpenMode::Read);
+    auto file = store->open(shadePath(folder, s.z, s.x, s.y).c_str(), OpenMode::Read);
     if (!file)
         return false;
     uint32_t head[3];
@@ -242,26 +254,26 @@ bool readShades(Shades &s, uint32_t hash)
     return true;
 }
 
-void writeShades(const Shades &s, uint32_t hash)
+bool writeShades(const std::string &base, const Shades &s, uint32_t hash)
 {
-    if (!store || elevationFolder.empty())
-        return;
-    std::string folder = elevationFolder + "/shade";
+    if (!store || base.empty())
+        return false;
+    std::string folder = base + "/shade";
     store->mkdir(folder.c_str());
     for (uint32_t part : {(uint32_t)s.z, s.x}) {
         folder += "/" + std::to_string(part);
         store->mkdir(folder.c_str());
     }
-    const std::string path = shadePath(s.z, s.x, s.y), part = path + ".part";
+    const std::string path = shadePath(base, s.z, s.x, s.y), part = path + ".part";
     {
         auto file = store->open(part.c_str(), OpenMode::Write);
         const uint32_t head[3] = {c_shadeMagic, hash, (uint32_t)s.size};
         if (!file || file->write(head, sizeof(head)) != (int32_t)sizeof(head) ||
             file->write(s.grid.data(), (uint32_t)s.grid.size()) != (int32_t)s.grid.size())
-            return;
+            return false;
     }
     store->remove(path.c_str());
-    store->rename(part.c_str(), path.c_str());
+    return store->rename(part.c_str(), path.c_str());
 }
 
 // the elevation tile decoded and shaded: the light from the north-west, 45 degrees up
@@ -358,16 +370,19 @@ const Shades *shadesOf(uint8_t ez, uint32_t ex, uint32_t ey)
         return nullptr;
     const uint32_t start = lv_tick_get();
     const uint32_t hash = fnv(webp.data(), webp.size());
-    if (readShades(s, hash)) {
+    if (readShades(elevationFolder, s, hash)) {
         s.none = false;
         ILOG_DEBUG("shades %u/%u/%u from the card in %u ms", (unsigned)ez, (unsigned)ex, (unsigned)ey, (unsigned)lv_tick_elaps(start));
         return &s;
     }
-    if (!makeShades(s, webp))
-        return nullptr;
+    {
+        std::lock_guard<std::mutex> guard(shadeWork);
+        if (!makeShades(s, webp))
+            return nullptr;
+    }
     s.none = false;
     const uint32_t made = lv_tick_elaps(start);
-    writeShades(s, hash);
+    writeShades(elevationFolder, s, hash);
     ILOG_DEBUG("shades %u/%u/%u: %d px made in %u ms, kept in %u ms", (unsigned)ez, (unsigned)ex, (unsigned)ey, s.size,
                (unsigned)made, (unsigned)(lv_tick_elaps(start) - made));
     return &s;
@@ -1127,4 +1142,189 @@ bool VectorTileService::fetchTile(const char *name)
     store->rename(part.c_str(), path.c_str());
     ILOG_DEBUG("OpenFreeMap tile %u/%u/%u fetched, %u bytes", (unsigned)cz, (unsigned)cx, (unsigned)cy, (unsigned)body.size());
     return true;
+}
+
+// -------- the hillshade made ahead, for a whole elevation archive --------
+
+#ifdef ARDUINO_ARCH_ESP32
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#else
+#include <chrono>
+#include <thread>
+#endif
+#include <atomic>
+
+namespace
+{
+struct ShadeRun {
+    std::vector<std::string> archives;
+    std::atomic<bool> running{false}, stop{false}, paused{false};
+    std::atomic<uint32_t> done{0}, made{0}, total{0}, busyMs{0}, failed{0};
+    std::string name;
+} shadeRun;
+
+void napMs(uint32_t ms)
+{
+#ifdef ARDUINO_ARCH_ESP32
+    vTaskDelay(pdMS_TO_TICKS(ms));
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+}
+
+// the tiles of zoom z over a box of degrees
+void tileRange(uint8_t z, double west, double south, double east, double north, uint32_t &x0, uint32_t &y0, uint32_t &x1, uint32_t &y1)
+{
+    const double n = (double)(1u << z);
+    auto col = [&](double lon) { return (uint32_t)std::max(0.0, std::min(n - 1, std::floor((lon + 180.0) / 360.0 * n))); };
+    auto row = [&](double lat) {
+        lat = std::max(-85.0511, std::min(85.0511, lat));
+        const double r = lat * M_PI / 180.0;
+        return (uint32_t)std::max(0.0, std::min(n - 1, std::floor((1.0 - std::log(std::tan(r) + 1.0 / std::cos(r)) / M_PI) / 2.0 * n)));
+    };
+    x0 = col(west), x1 = col(east), y0 = row(north), y1 = row(south);
+}
+
+constexpr uint8_t c_shadeFirstZoom = 6; // above it a screen needs only a handful, made on the way
+
+void shadeWorker(void)
+{
+    for (const std::string &path : shadeRun.archives) {
+        auto file = store ? store->open(path.c_str(), OpenMode::Read) : nullptr;
+        if (!file)
+            continue;
+        IFile *raw = file.get();
+        MvtArchive archive;
+        if (!archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); },
+                          pmtiles::TILETYPE_WEBP))
+            continue;
+        const std::string folder = path.substr(0, path.rfind('/'));
+        int32_t s, w, n, e;
+        archive.bounds(s, w, n, e);
+        for (uint8_t z = std::max(c_shadeFirstZoom, archive.minZoom()); z <= archive.maxZoom() && !shadeRun.stop; z++) {
+            uint32_t x0, y0, x1, y1;
+            tileRange(z, w * 1e-7, s * 1e-7, e * 1e-7, n * 1e-7, x0, y0, x1, y1);
+            for (uint32_t y = y0; y <= y1 && !shadeRun.stop; y++) {
+                for (uint32_t x = x0; x <= x1 && !shadeRun.stop; x++) {
+                    while (shadeRun.paused && !shadeRun.stop)
+                        napMs(200);
+                    const uint32_t start = lv_tick_get();
+                    std::vector<uint8_t> webp;
+                    if (archive.tile(z, x, y, webp) && !webp.empty()) {
+                        const uint32_t hash = fnv(webp.data(), webp.size());
+                        if (!hasShades(folder, z, x, y, hash)) {
+                            Shades made;
+                            made.z = z, made.x = x, made.y = y;
+                            bool ok;
+                            {
+                                std::lock_guard<std::mutex> guard(shadeWork);
+                                ok = makeShades(made, webp);
+                            }
+                            if (ok && writeShades(folder, made, hash))
+                                shadeRun.made++;
+                            else
+                                shadeRun.failed++;
+                        }
+                    }
+                    shadeRun.done++;
+                    shadeRun.busyMs += lv_tick_elaps(start);
+                    napMs(5); // the tasks below this one run (the watchdog looks at them)
+                }
+            }
+        }
+    }
+    ILOG_INFO("hillshade made ahead: %u of %u tiles, %u new, %u failed, %u s", (unsigned)shadeRun.done.load(),
+              (unsigned)shadeRun.total.load(), (unsigned)shadeRun.made.load(), (unsigned)shadeRun.failed.load(),
+              (unsigned)(shadeRun.busyMs / 1000));
+    shadeRun.running = false;
+}
+
+#ifdef ARDUINO_ARCH_ESP32
+void shadeTask(void *)
+{
+    shadeWorker();
+    vTaskDelete(nullptr);
+}
+#endif
+} // namespace
+
+uint32_t VectorTileService::shadeTiles(double west, double south, double east, double north, uint8_t deepest)
+{
+    uint32_t count = 0;
+    for (uint8_t z = c_shadeFirstZoom; z <= deepest; z++) {
+        uint32_t x0, y0, x1, y1;
+        tileRange(z, west, south, east, north, x0, y0, x1, y1);
+        count += (x1 - x0 + 1) * (y1 - y0 + 1);
+    }
+    return count;
+}
+
+uint32_t VectorTileService::shadeTilesOf(const std::vector<std::string> &archives)
+{
+    uint32_t total = 0;
+    for (const std::string &path : archives) {
+        auto file = store->open(path.c_str(), OpenMode::Read);
+        if (!file)
+            continue;
+        IFile *raw = file.get();
+        MvtArchive archive;
+        if (!archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); },
+                          pmtiles::TILETYPE_WEBP))
+            continue;
+        int32_t s, w, n, e;
+        archive.bounds(s, w, n, e);
+        total += shadeTiles(w * 1e-7, s * 1e-7, e * 1e-7, n * 1e-7, archive.maxZoom());
+    }
+    return total;
+}
+
+bool VectorTileService::startShading(const std::vector<std::string> &archives, const std::string &name)
+{
+    if (shadeRun.running || !store || archives.empty())
+        return false;
+    const uint32_t total = shadeTilesOf(archives);
+    if (!total)
+        return false;
+    shadeRun.archives = archives;
+    shadeRun.name = name;
+    shadeRun.stop = false;
+    shadeRun.done = 0, shadeRun.made = 0, shadeRun.failed = 0, shadeRun.busyMs = 0;
+    shadeRun.total = total;
+    shadeRun.running = true;
+#ifdef ARDUINO_ARCH_ESP32
+    if (xTaskCreatePinnedToCore(shadeTask, "hillshade", 8192, nullptr, 1, nullptr, 0) != pdPASS) {
+        shadeRun.running = false;
+        return false;
+    }
+#else
+    std::thread(shadeWorker).detach();
+#endif
+    return true;
+}
+
+void VectorTileService::pauseShading(bool paused)
+{
+    shadeRun.paused = paused;
+}
+
+void VectorTileService::stopShading(void)
+{
+    shadeRun.stop = true;
+}
+
+VectorTileService::ShadeProgress VectorTileService::shadingProgress(void)
+{
+    ShadeProgress p;
+    p.running = shadeRun.running;
+    p.paused = shadeRun.paused;
+    p.done = shadeRun.done;
+    p.total = shadeRun.total;
+    p.name = shadeRun.name;
+    const uint32_t done = p.done, busy = shadeRun.busyMs;
+    // the time left at the pace so far; before a few tiles, a guess
+    p.secondsLeft = p.total > done ? (uint32_t)(done >= 4 ? (uint64_t)busy * (p.total - done) / done / 1000
+                                                           : (uint64_t)(p.total - done) * c_shadeGuessMs / 1000)
+                                   : 0;
+    return p;
 }
