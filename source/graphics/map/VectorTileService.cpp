@@ -6,6 +6,9 @@
 #include <map>
 #include <mutex>
 #include "src/webp/decode.h"
+#ifdef ARDUINO_ARCH_ESP32
+#include "esp_heap_caps.h"
+#endif
 #include <memory>
 #include <algorithm>
 #include <cmath>
@@ -276,6 +279,16 @@ bool writeShades(const std::string &base, const Shades &s, uint32_t hash)
     return store->rename(part.c_str(), path.c_str());
 }
 
+// the largest piece of memory to be had, for the log
+size_t largestBlock(void)
+{
+#ifdef ARDUINO_ARCH_ESP32
+    return heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    return 0;
+#endif
+}
+
 // the elevation tile decoded and shaded: the light from the north-west, 45 degrees up
 bool makeShades(Shades &s, const std::vector<uint8_t> &webp)
 {
@@ -290,35 +303,60 @@ bool makeShades(Shades &s, const std::vector<uint8_t> &webp)
     const int fold = std::max(1, w / c_heightPixels);
     const int size = w / fold;
     std::vector<uint16_t> heights((size_t)size * size);
-    {
-        std::vector<uint8_t> rgb((size_t)w * w * 3);
-        WebPDecoderConfig config;
-        if (!WebPInitDecoderConfig(&config))
-            return false;
-        config.output.colorspace = MODE_RGB;
-        config.output.is_external_memory = 1;
-        config.output.u.RGBA.rgba = rgb.data();
-        config.output.u.RGBA.stride = w * 3;
-        config.output.u.RGBA.size = rgb.size();
-        const bool decoded = WebPDecode(webp.data(), webp.size(), &config) == VP8_STATUS_OK;
-        WebPFreeDecBuffer(&config.output);
-        if (!decoded) {
-            ILOG_WARN("elevation %u/%u/%u: could not be decoded (%d px)", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y, w);
-            return false;
-        }
-        const int area = fold * fold;
-        for (int gy = 0; gy < size; gy++) {
-            for (int gx = 0; gx < size; gx++) {
-                // Terrarium: red * 256 + green + blue / 256 - 32768 meters; here eighths of a meter above -1000 m
-                int32_t sum = 0;
-                for (int dy = 0; dy < fold; dy++) {
-                    const uint8_t *px = rgb.data() + ((size_t)(gy * fold + dy) * w + (size_t)gx * fold) * 3;
-                    for (int dx = 0; dx < fold; dx++, px += 3)
-                        sum += ((int32_t)px[0] * 256 + px[1] - 32768 + 1000) * 8 + px[2] / 32;
+    // Whole if the memory is there (about 2 MB in one piece: the decoder's 1 MB and the pixels), else in quarters
+    // (the decoder's 1 MB and a quarter of the pixels), each a full decode, so four times as slow.
+    bool decoded = false;
+    for (int split = 1; split <= 2 && !decoded; split++) {
+        const int piece = w / split;
+        uint8_t *rgb = (uint8_t *)malloc((size_t)piece * piece * 3); // malloc: a vector that cannot be had aborts
+        if (!rgb)
+            continue;
+        decoded = true;
+        for (int py = 0; py < split && decoded; py++) {
+            for (int px = 0; px < split && decoded; px++) {
+                WebPDecoderConfig config;
+                if (!WebPInitDecoderConfig(&config)) {
+                    decoded = false;
+                    break;
                 }
-                heights[(size_t)gy * size + gx] = (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, sum / area));
+                if (split > 1) {
+                    config.options.use_cropping = 1;
+                    config.options.crop_left = px * piece, config.options.crop_top = py * piece;
+                    config.options.crop_width = config.options.crop_height = piece;
+                }
+                config.output.colorspace = MODE_RGB;
+                config.output.is_external_memory = 1;
+                config.output.u.RGBA.rgba = rgb;
+                config.output.u.RGBA.stride = piece * 3;
+                config.output.u.RGBA.size = (size_t)piece * piece * 3;
+                decoded = WebPDecode(webp.data(), webp.size(), &config) == VP8_STATUS_OK;
+                WebPFreeDecBuffer(&config.output);
+                if (!decoded)
+                    break;
+                // Terrarium: red * 256 + green + blue / 256 - 32768 meters; here eighths of a meter above -1000 m
+                const int cells = piece / fold, area = fold * fold;
+                for (int cy = 0; cy < cells; cy++) {
+                    for (int cx = 0; cx < cells; cx++) {
+                        int32_t sum = 0;
+                        for (int dy = 0; dy < fold; dy++) {
+                            const uint8_t *p = rgb + ((size_t)(cy * fold + dy) * piece + (size_t)cx * fold) * 3;
+                            for (int dx = 0; dx < fold; dx++, p += 3)
+                                sum += ((int32_t)p[0] * 256 + p[1] - 32768 + 1000) * 8 + p[2] / 32;
+                        }
+                        heights[(size_t)(py * cells + cy) * size + px * cells + cx] =
+                            (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, sum / area));
+                    }
+                }
             }
         }
+        free(rgb);
+        if (!decoded || split > 1)
+            ILOG_INFO("elevation %u/%u/%u: %s %s; largest free block %u KB", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y,
+                      split > 1 ? "in quarters" : "whole", decoded ? "decoded" : "failed", (unsigned)(largestBlock() / 1024));
+    }
+    if (!decoded) {
+        ILOG_WARN("elevation %u/%u/%u: could not be decoded (%d px)", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y, w);
+        return false;
     }
     // meters across one elevation pixel, here
     const double n = M_PI * (1.0 - 2.0 * (s.y + 0.5) / (double)(1u << s.z));
@@ -1216,8 +1254,11 @@ void shadeWorker(void)
                         if (!hasShades(folder, z, x, y, hash)) {
                             Shades made;
                             made.z = z, made.x = x, made.y = y;
-                            bool ok;
-                            {
+                            bool ok = false;
+                            // a second try after a pause: memory short now may be there then
+                            for (int attempt = 0; attempt < 2 && !ok && !shadeRun.stop; attempt++) {
+                                if (attempt)
+                                    napMs(2000);
                                 std::lock_guard<std::mutex> guard(shadeWork);
                                 ok = makeShades(made, webp);
                             }
