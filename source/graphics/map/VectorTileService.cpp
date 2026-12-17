@@ -181,42 +181,104 @@ std::string cachePath(uint8_t z, uint32_t x, uint32_t y)
 // the cached tile, unpacked; an empty file is a tile with nothing in it (sea, nothing mapped)
 bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out);
 
-// The heights of the elevation tile decoded last, eighths of a meter above -1000 m; tiles on screen share it.
-struct Heights {
+// Hillshade. Each elevation tile is turned once into a grid of shades, one a pixel (-90 darker .. +35 lighter),
+// kept in memory and on the card beside the elevation archives (<maps>/elevation/shade/z/x/y.bin); a map tile then
+// only blends those into its pixels. A decode of an elevation tile takes over half a second on the M9, reading the
+// shades back from the card a few tens of milliseconds.
+struct Shades {
     uint8_t z = 0xFF;
     uint32_t x = 0, y = 0;
-    int size = 0; // pixels across
-    std::vector<uint16_t> grid;
+    int size = 0; // across
+    std::vector<int8_t> grid;
     bool none = false; // there is no such tile
-} heights;
+    uint32_t used = 0;
+};
+Shades shadeCache[6];
+uint32_t shadeTick = 0;
+std::string elevationFolder;
+// decoded at this size: 512 needs about 2 MB while it decodes, more than the M9 has to spare with the map open
+constexpr int c_heightPixels = 256;
+constexpr uint32_t c_shadeMagic = 0x31444853; // "SHD1"
 
-bool heightsOf(uint8_t ez, uint32_t ex, uint32_t ey)
+void clearHeights(void)
 {
-    if (heights.z == ez && heights.x == ex && heights.y == ey)
-        return !heights.none;
-    heights.z = ez, heights.x = ex, heights.y = ey;
-    heights.none = true;
-    std::vector<uint16_t>().swap(heights.grid); // its memory back before the next one is decoded
-    uint8_t tz;
-    uint32_t tx, ty;
-    std::vector<uint8_t> webp;
-    if (!elevationTiles.tile(ez, ex, ey, webp, tz, tx, ty) || tz != ez)
+    for (Shades &s : shadeCache) {
+        s.z = 0xFF;
+        std::vector<int8_t>().swap(s.grid);
+    }
+}
+
+uint32_t fnv(const uint8_t *data, size_t length)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < length; i++)
+        h = (h ^ data[i]) * 16777619u;
+    return h;
+}
+
+std::string shadePath(uint8_t z, uint32_t x, uint32_t y)
+{
+    return elevationFolder + "/shade/" + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ".bin";
+}
+
+// from the card, made from this very elevation tile (its hash)
+bool readShades(Shades &s, uint32_t hash)
+{
+    if (!store || elevationFolder.empty())
         return false;
-    const uint32_t start = lv_tick_get();
-    int w = 0, h = 0;
-    if (!WebPGetInfo(webp.data(), webp.size(), &w, &h) || w != h || w < 64 || w > 1024) {
-        ILOG_WARN("elevation %u/%u/%u: no WebP of a square", (unsigned)ez, (unsigned)ex, (unsigned)ey);
+    auto file = store->open(shadePath(s.z, s.x, s.y).c_str(), OpenMode::Read);
+    if (!file)
+        return false;
+    uint32_t head[3];
+    if (!file->readAt(0, (uint8_t *)head, sizeof(head)) || head[0] != c_shadeMagic || head[1] != hash || head[2] < 64 ||
+        head[2] > 1024 || file->size() != sizeof(head) + (uint64_t)head[2] * head[2])
+        return false;
+    s.grid.resize((size_t)head[2] * head[2]);
+    if (!file->readAt(sizeof(head), (uint8_t *)s.grid.data(), (uint32_t)s.grid.size())) {
+        std::vector<int8_t>().swap(s.grid);
         return false;
     }
-    // the full size, or half of it when memory is short (the decoder needs about 4 bytes a pixel besides)
-    std::vector<uint8_t> rgb;
-    bool decoded = false;
-    for (int size = w; size >= w / 2 && !decoded; size /= 2) {
-        std::vector<uint8_t>().swap(rgb);
-        rgb.resize((size_t)size * size * 3);
+    s.size = (int)head[2];
+    return true;
+}
+
+void writeShades(const Shades &s, uint32_t hash)
+{
+    if (!store || elevationFolder.empty())
+        return;
+    std::string folder = elevationFolder + "/shade";
+    store->mkdir(folder.c_str());
+    for (uint32_t part : {(uint32_t)s.z, s.x}) {
+        folder += "/" + std::to_string(part);
+        store->mkdir(folder.c_str());
+    }
+    const std::string path = shadePath(s.z, s.x, s.y), part = path + ".part";
+    {
+        auto file = store->open(part.c_str(), OpenMode::Write);
+        const uint32_t head[3] = {c_shadeMagic, hash, (uint32_t)s.size};
+        if (!file || file->write(head, sizeof(head)) != (int32_t)sizeof(head) ||
+            file->write(s.grid.data(), (uint32_t)s.grid.size()) != (int32_t)s.grid.size())
+            return;
+    }
+    store->remove(path.c_str());
+    store->rename(part.c_str(), path.c_str());
+}
+
+// the elevation tile decoded and shaded: the light from the north-west, 45 degrees up
+bool makeShades(Shades &s, const std::vector<uint8_t> &webp)
+{
+    int w = 0, h = 0;
+    if (!WebPGetInfo(webp.data(), webp.size(), &w, &h) || w != h || w < 64 || w > 1024) {
+        ILOG_WARN("elevation %u/%u/%u: no WebP of a square", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y);
+        return false;
+    }
+    const int size = std::min(w, c_heightPixels);
+    std::vector<uint16_t> heights;
+    {
+        std::vector<uint8_t> rgb((size_t)size * size * 3);
         WebPDecoderConfig config;
         if (!WebPInitDecoderConfig(&config))
-            break;
+            return false;
         if (size != w) {
             config.options.use_scaling = 1;
             config.options.scaled_width = size;
@@ -227,30 +289,87 @@ bool heightsOf(uint8_t ez, uint32_t ex, uint32_t ey)
         config.output.u.RGBA.rgba = rgb.data();
         config.output.u.RGBA.stride = size * 3;
         config.output.u.RGBA.size = rgb.size();
-        decoded = WebPDecode(webp.data(), webp.size(), &config) == VP8_STATUS_OK;
+        const bool decoded = WebPDecode(webp.data(), webp.size(), &config) == VP8_STATUS_OK;
         WebPFreeDecBuffer(&config.output);
-        if (decoded)
-            w = h = size;
-        else
-            ILOG_WARN("elevation %u/%u/%u: %d px could not be decoded", (unsigned)ez, (unsigned)ex, (unsigned)ey, size);
+        if (!decoded) {
+            ILOG_WARN("elevation %u/%u/%u: could not be decoded", (unsigned)s.z, (unsigned)s.x, (unsigned)s.y);
+            return false;
+        }
+        heights.resize((size_t)size * size);
+        for (size_t i = 0; i < heights.size(); i++) {
+            // Terrarium: red * 256 + green + blue / 256 - 32768 meters; here eighths of a meter above -1000 m
+            const int32_t eighths = ((int32_t)rgb[i * 3] * 256 + rgb[i * 3 + 1] - 32768 + 1000) * 8 + rgb[i * 3 + 2] / 32;
+            heights[i] = (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, eighths));
+        }
     }
-    if (!decoded)
-        return false;
-    heights.grid.resize((size_t)w * h);
-    for (size_t i = 0; i < heights.grid.size(); i++) {
-        // Terrarium: red * 256 + green + blue / 256 - 32768 meters
-        const int32_t eighths = ((int32_t)rgb[i * 3] * 256 + rgb[i * 3 + 1] - 32768 + 1000) * 8 + rgb[i * 3 + 2] / 32;
-        heights.grid[i] = (uint16_t)std::max<int32_t>(0, std::min<int32_t>(65535, eighths));
+    // meters across one elevation pixel, here
+    const double n = M_PI * (1.0 - 2.0 * (s.y + 0.5) / (double)(1u << s.z));
+    const float meters = (float)(40075016.686 * cos(atan(sinh(n))) / ((double)(1u << s.z) * size));
+    const float scale = 1.0f / (8.0f * 2.0f * meters);
+    s.grid.resize((size_t)size * size);
+    // L = (-0.5, -0.5, 0.7071) with x east, y south; the ground's normal (-dz/dx, -dz/dy, 1). Their cosine, less
+    // that of flat ground, is how much lighter or darker. Central differences, held to the tile at its edges.
+    for (int gy = 0; gy < size; gy++) {
+        const uint16_t *up = heights.data() + (size_t)std::max(gy - 1, 0) * size;
+        const uint16_t *down = heights.data() + (size_t)std::min(gy + 1, size - 1) * size;
+        const uint16_t *row = heights.data() + (size_t)gy * size;
+        int8_t *out = s.grid.data() + (size_t)gy * size;
+        for (int gx = 0; gx < size; gx++) {
+            const int l = gx > 0 ? gx - 1 : 0, r = gx + 1 < size ? gx + 1 : size - 1;
+            const float p = (float)((int)row[r] - (int)row[l]) * scale * (2.0f / (r - l));
+            const float q = (float)((int)down[gx] - (int)up[gx]) * scale * (2.0f / ((gy + 1 < size ? gy + 1 : gy) - (gy > 0 ? gy - 1 : gy)));
+            const float shade = (0.5f * p + 0.5f * q + 0.70711f) / sqrtf(1.0f + p * p + q * q) - 0.70711f;
+            const int strength = (int)(shade * 120.0f);
+            out[gx] = (int8_t)(strength < -90 ? -90 : strength > 100 ? 100 : strength);
+        }
     }
-    heights.size = w;
-    heights.none = false;
-    ILOG_INFO("elevation %u/%u/%u: %d px in %u ms", (unsigned)ez, (unsigned)ex, (unsigned)ey, w, (unsigned)lv_tick_elaps(start));
+    s.size = size;
     return true;
 }
 
+// the shades of an elevation tile: from memory, the card, or made
+const Shades *shadesOf(uint8_t ez, uint32_t ex, uint32_t ey)
+{
+    for (Shades &s : shadeCache) {
+        if (s.z == ez && s.x == ex && s.y == ey) {
+            s.used = ++shadeTick;
+            return s.none ? nullptr : &s;
+        }
+    }
+    Shades *slot = &shadeCache[0];
+    for (Shades &s : shadeCache)
+        if (s.used < slot->used)
+            slot = &s;
+    Shades &s = *slot;
+    s.z = ez, s.x = ex, s.y = ey;
+    s.used = ++shadeTick;
+    s.none = true;
+    std::vector<int8_t>().swap(s.grid);
+    uint8_t tz;
+    uint32_t tx, ty;
+    std::vector<uint8_t> webp;
+    if (!elevationTiles.tile(ez, ex, ey, webp, tz, tx, ty) || tz != ez)
+        return nullptr;
+    const uint32_t start = lv_tick_get();
+    const uint32_t hash = fnv(webp.data(), webp.size());
+    if (readShades(s, hash)) {
+        s.none = false;
+        ILOG_DEBUG("shades %u/%u/%u from the card in %u ms", (unsigned)ez, (unsigned)ex, (unsigned)ey, (unsigned)lv_tick_elaps(start));
+        return &s;
+    }
+    if (!makeShades(s, webp))
+        return nullptr;
+    s.none = false;
+    const uint32_t made = lv_tick_elaps(start);
+    writeShades(s, hash);
+    ILOG_DEBUG("shades %u/%u/%u: %d px made in %u ms, kept in %u ms", (unsigned)ez, (unsigned)ex, (unsigned)ey, s.size,
+               (unsigned)made, (unsigned)(lv_tick_elaps(start) - made));
+    return &s;
+}
+
 /**
- * Shading of the land into a tile, from Contournado's elevation: light from the northwest, 45 degrees up.
- * Slopes that face away get darker, those that face the light a little lighter. False: no elevation here.
+ * Shading of the land into a tile already filled with its ground color: the shades of the elevation tile, between
+ * its pixels (bilinear, in fixed point), darken or lighten each pixel.
  */
 bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
 {
@@ -260,50 +379,43 @@ bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
     const uint8_t ez = std::min<uint8_t>(z, deepest);
     const int shift = z - ez;
     const uint32_t ex = x >> shift, ey = y >> shift;
-    if (!heightsOf(ez, ex, ey))
+    const Shades *found = shadesOf(ez, ex, ey);
+    if (!found)
         return false;
-    const int size = heights.size;
-    // in floats and without angles: the M9's processor does floats in hardware, doubles and trigonometry not
-    const float part = (float)size / (float)(1u << shift);
-    const float left = (float)(x - ((uint64_t)ex << shift)) * part, top = (float)(y - ((uint64_t)ey << shift)) * part;
-    const float step = part / VectorMap::c_tile;
-    // meters across one elevation pixel, here
-    const double n = M_PI * (1.0 - 2.0 * (ey + 0.5) / (double)(1u << ez));
-    const float meters = (float)(40075016.686 * cos(atan(sinh(n))) / ((double)(1u << ez) * size));
-    const uint16_t *grid = heights.grid.data();
-    const float last = (float)size - 1.001f;
-    auto at = [&](float gx, float gy) {
-        // bilinear, held to the tile; heights in eighths of a meter
-        gx = gx < 0 ? 0 : gx > last ? last : gx;
-        gy = gy < 0 ? 0 : gy > last ? last : gy;
-        const int ix = (int)gx, iy = (int)gy;
-        const float fx = gx - ix, fy = gy - iy;
-        const uint16_t *row = grid + (size_t)iy * size + ix;
-        const float a = row[0], b = row[1], c = row[size], d = row[size + 1];
-        return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
-    };
-    // The light from the north-west, 45 degrees up: L = (-0.5, -0.5, 0.7071) with x east, y south, and the
-    // ground's normal (-dz/dx, -dz/dy, 1). Their cosine, less that of flat ground, is how much lighter or darker.
-    const float reach = step > 1.0f ? step : 1.0f; // the slope over at least one elevation pixel
-    const float scale = 1.0f / (8.0f * 2.0f * reach * meters);
+    const Shades &s = *found;
+    const int size = s.size;
+    const int8_t *grid = s.grid.data();
+    // positions in the grid in 1/65536 of a pixel; a pixel's middle, less half a grid pixel for the bilinear
+    const int64_t part = ((int64_t)size << 16) >> shift; // this tile's width in the grid
+    const int64_t step = part / VectorMap::c_tile;
+    const int64_t left = (int64_t)(x - ((uint64_t)ex << shift)) * part + step / 2 - 32768;
+    const int64_t top = (int64_t)(y - ((uint64_t)ey << shift)) * part + step / 2 - 32768;
+    const int32_t most = (size - 1) << 16;
     for (int py = 0; py < VectorMap::c_tile; py++) {
-        const float gy = top + (py + 0.5f) * step;
+        int32_t gy = (int32_t)std::max<int64_t>(0, std::min<int64_t>(most, top + py * step));
+        const int iy = gy >> 16, iy2 = iy + 1 < size ? iy + 1 : iy;
+        const int fy = (gy >> 8) & 0xFF;
+        const int8_t *row = grid + (size_t)iy * size, *row2 = grid + (size_t)iy2 * size;
         uint16_t *out = pixels + py * VectorMap::c_tile;
-        for (int px = 0; px < VectorMap::c_tile; px++) {
-            const float gx = left + (px + 0.5f) * step;
-            const float p = (at(gx + reach, gy) - at(gx - reach, gy)) * scale;
-            const float q = (at(gx, gy + reach) - at(gx, gy - reach)) * scale;
-            const float shade = (0.5f * p + 0.5f * q + 0.70711f) / sqrtf(1.0f + p * p + q * q) - 0.70711f;
-            int strength = (int)(shade * 120.0f); // about -85 .. +35
+        int64_t gx64 = left;
+        for (int px = 0; px < VectorMap::c_tile; px++, gx64 += step) {
+            const int32_t gx = (int32_t)(gx64 < 0 ? 0 : gx64 > most ? most : gx64);
+            const int ix = gx >> 16, ix2 = ix + 1 < size ? ix + 1 : ix;
+            const int fx = (gx >> 8) & 0xFF;
+            const int a = row[ix], b = row[ix2], c = row2[ix], d = row2[ix2];
+            const int topMix = a * 256 + (b - a) * fx, bottomMix = c * 256 + (d - c) * fx;
+            const int strength = (topMix * 256 + (bottomMix - topMix) * fy) >> 16;
+            if (!strength)
+                continue;
             uint16_t &pixel = out[px];
-            int r = (pixel >> 11) & 0x1F, g = (pixel >> 5) & 0x3F, b = pixel & 0x1F;
+            int r = (pixel >> 11) & 0x1F, g = (pixel >> 5) & 0x3F, bl = pixel & 0x1F;
             if (strength < 0) {
-                const int keep = 128 + (strength < -90 ? -90 : strength);
-                r = r * keep >> 7, g = g * keep >> 7, b = b * keep >> 7;
-            } else if (strength > 0) {
-                r += (31 - r) * strength >> 7, g += (63 - g) * strength >> 7, b += (31 - b) * strength >> 7;
+                const int keep = 128 + strength;
+                r = r * keep >> 7, g = g * keep >> 7, bl = bl * keep >> 7;
+            } else {
+                r += (31 - r) * strength >> 7, g += (63 - g) * strength >> 7, bl += (31 - bl) * strength >> 7;
             }
-            pixel = (uint16_t)(r << 11 | g << 5 | b);
+            pixel = (uint16_t)(r << 11 | g << 5 | bl);
         }
     }
     return true;
@@ -563,8 +675,9 @@ bool VectorTileService::use(const std::string &folder)
         contourTiles.load(contoursFolder);
     else
         contourTiles.close();
-    heights.z = 0xFF;
-    if (!elevationTiles.load((parent.empty() ? std::string() : parent) + "/elevation"))
+    clearHeights();
+    elevationFolder = (parent.empty() ? std::string() : parent) + "/elevation";
+    if (!elevationTiles.load(elevationFolder))
         elevationTiles.close();
     onlineFolder = last == "openfreemap" ? folder : std::string();
     if (catalog.empty()) {

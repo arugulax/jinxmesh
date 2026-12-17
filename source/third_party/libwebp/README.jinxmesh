@@ -1,1 +1,3 @@
 libwebp v1.5.0 (decoder only), https://github.com/webmproject/libwebp, BSD-3-Clause (COPYING)
+
+Changed here: src/utils/utils.c allocates from PSRAM on the ESP32 (WEBP_MALLOC and friends).

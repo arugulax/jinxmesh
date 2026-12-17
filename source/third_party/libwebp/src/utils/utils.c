@@ -16,6 +16,19 @@
 #include <stdlib.h>
 #include <string.h>  // for memcpy()
 
+// JinxMesh: on the ESP32 the decoder's memory comes from PSRAM, also its many small blocks, which would otherwise
+// take the internal RAM that Wi-Fi needs (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL keeps blocks under 1 KB inside).
+#if defined(ESP_PLATFORM) || defined(ARDUINO_ARCH_ESP32)
+#include "esp_heap_caps.h"
+#define WEBP_MALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define WEBP_CALLOC(n, s) heap_caps_calloc((n), (s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define WEBP_FREE(p) heap_caps_free(p)
+#else
+#define WEBP_MALLOC(n) malloc(n)
+#define WEBP_CALLOC(n, s) calloc((n), (s))
+#define WEBP_FREE(p) free(p)
+#endif
+
 #include "src/utils/palette.h"
 #include "src/webp/encode.h"
 
@@ -196,7 +209,7 @@ void* WebPSafeMalloc(uint64_t nmemb, size_t size) {
   Increment(&num_malloc_calls);
   if (!CheckSizeArgumentsOverflow(nmemb, size)) return NULL;
   assert(nmemb * size > 0);
-  ptr = malloc((size_t)(nmemb * size));
+  ptr = WEBP_MALLOC((size_t)(nmemb * size));
   AddMem(ptr, (size_t)(nmemb * size));
   return ptr;
 }
@@ -206,7 +219,7 @@ void* WebPSafeCalloc(uint64_t nmemb, size_t size) {
   Increment(&num_calloc_calls);
   if (!CheckSizeArgumentsOverflow(nmemb, size)) return NULL;
   assert(nmemb * size > 0);
-  ptr = calloc((size_t)nmemb, size);
+  ptr = WEBP_CALLOC((size_t)nmemb, size);
   AddMem(ptr, (size_t)(nmemb * size));
   return ptr;
 }
@@ -216,7 +229,7 @@ void WebPSafeFree(void* const ptr) {
     Increment(&num_free_calls);
     SubMem(ptr);
   }
-  free(ptr);
+  WEBP_FREE(ptr);
 }
 
 // Public API functions.
