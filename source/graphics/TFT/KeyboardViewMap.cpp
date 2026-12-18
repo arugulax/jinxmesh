@@ -60,9 +60,11 @@ constexpr double c_crumbSpacing = 25.0;    // m between two points of the trail
 constexpr uint32_t c_keepLocal = UINT32_MAX;
 constexpr size_t c_maxHeard = MAX_NUM_NODES_VIEW + 64; // nodes whose channels are remembered
 constexpr uint32_t c_addOsm = UINT32_MAX;
+constexpr uint32_t c_addOfm = UINT32_MAX - 1;
 constexpr uint32_t c_noExpiry = INT32_MAX; // what the phone apps send for a waypoint that stays
 const char *const c_mapFolder = "/maps";
 const char *const c_osmStyle = "osm";
+const char *const c_ofmStyle = "openfreemap"; // vector tiles from OpenFreeMap, also with nothing downloaded
 const char *const c_osmTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
 StorageTileService *tileStore = nullptr; // owned by the tile service of the map
@@ -716,6 +718,10 @@ void KeyboardView_320x240::openMapStyles(void)
         items.push_back("OpenStreetMap (online)");
         values.push_back(c_addOsm);
     }
+    if (!styles.count(c_ofmStyle)) {
+        items.push_back("OpenFreeMap (online)");
+        values.push_back(c_addOfm);
+    }
     const std::string title = shownStyle.empty() ? std::string("Map style") : "Map style: " + shownStyle;
     openPicker(Setting::MapStyle, title.c_str(), std::move(items), std::move(values), current, "Folders below /maps on the SD card");
 }
@@ -1092,6 +1098,13 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
                 return true;
             }
             style = c_osmStyle;
+        } else if (value == c_addOfm) {
+            const std::string folder = std::string(c_mapFolder) + "/" + c_ofmStyle;
+            if (!storage->exists(folder.c_str()) && !storage->mkdir(folder.c_str())) {
+                toast("Could not write to the SD card");
+                return true;
+            }
+            style = c_ofmStyle;
         } else if (value < mapStyles.size()) {
             style = mapStyles[value];
         } else {

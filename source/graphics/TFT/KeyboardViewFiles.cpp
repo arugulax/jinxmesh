@@ -1,5 +1,6 @@
 #if HAS_TFT && defined(USE_KEYBOARD_VIEW)
 
+#include "graphics/map/MapRegions.h"
 #include "comms/UploadServer.h"
 #include "graphics/common/ViewController.h"
 #include "graphics/driver/DisplayDriver.h"
@@ -123,6 +124,14 @@ void KeyboardView_320x240::applyWifi(void)
     if (wifiStarted && (!want || prefs.ssid != activeSsid || prefs.password != activePassword)) {
         if (uploading)
             toggleUpload();
+        // the tile fetchers hold open connections whose buffers belong to the Wi-Fi driver: closed after it is
+        // gone, they crash. So they go first.
+        if (mapregions::progress().running)
+            mapregions::cancel();
+        if (wifiUp) {
+            wifiUp = false;
+            applyTileDownload();
+        }
         MDNS.end();
         WiFi.disconnect(true);
         wifiStarted = false;
