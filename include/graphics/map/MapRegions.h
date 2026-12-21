@@ -6,12 +6,12 @@
 
 /**
  * Maps of a region fetched over Wi-Fi straight from their sources, and the list of those on the card:
- *  - Contournado (contournado.com): contour lines and elevation (for the hillshade) of a state or province, as
- *    the files of its release, checked against their SHA-256;
+ *  - Contournado (contournado.com): contour lines and elevation of a state or province, and its hillshade where
+ *    Contournado has made it, as the files of its releases, checked against their SHA-256;
  *  - OpenFreeMap (openfreemap.org): the map of a state in parts, each part one download within OpenFreeMap's
  *    terms for offline use (at most 3,000 tiles and 50 MB, one request at a time, our own User-Agent), each
  *    started by the user.
- * Files go below /maps: contours/, elevation/, openfreemap/. The list of what is there: /maps/regions.json.
+ * Files go below /maps: contours/, elevation/, hillshade/, openfreemap/. The list of what is there: /maps/regions.json.
  * All of it runs on the UI task: step() moves a download on by a few milliseconds' worth at a time.
  */
 namespace mapregions
@@ -27,7 +27,7 @@ struct Area {
     std::string code, name, made;
     double west = 0, south = 0, east = 0, north = 0;
     std::vector<File> files;
-    uint64_t mapBytes(void) const; // the contour lines and elevation, the files the device uses
+    uint64_t mapBytes(void) const; // the contour lines, elevation and hillshade, the files the device uses
 };
 struct Installed {
     std::string source; // "contournado" or "openfreemap"

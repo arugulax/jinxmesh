@@ -23,6 +23,8 @@ namespace mapregions
 namespace
 {
 const char *const c_catalog = "https://github.com/Contournado/contournado/releases/download/catalog/countries.json";
+// Contournado's hillshade layer of a country, where it has one: the areas cut the way the contour lines are
+const char *const c_hillshadeCatalog = "https://github.com/Contournado/contournado/releases/download/%s-hillshade-v1/%s-hillshade.json";
 const char *const c_ofmTileJson = "https://tiles.openfreemap.org/planet/latest";
 const char *const c_userAgent = "JinxMesh/2.8 (offline map download; https://github.com/arugulax/jinxmesh)";
 const char *const c_list = "/maps/regions.json";
@@ -752,6 +754,9 @@ bool stepFile(uint32_t budgetMs)
             run.sums.push_back(job.sha256);
             run.started = false;
             if (++run.job >= run.jobs.size()) {
+                for (const std::string &p : run.paths)
+                    if (p.find("/hillshade/") != std::string::npos)
+                        lastElevation.clear(); // the hillshade came ready-made: nothing to prepare
                 saveRegion(false);
                 finish(run.name + ": contour lines and hillshade ready");
                 return false;
@@ -826,6 +831,29 @@ bool areas(const Country &country, std::vector<Area> &out, std::string &error)
             area.files.push_back({f["name"].str(), f["url"].str(), f["sha256"].str(), f["what"].str(), (uint64_t)f["bytes"].num()});
         out.push_back(std::move(area));
     }
+    // the hillshade of each area, from the pieces of the same code (us-vt) or cut from it again (us-vt-1, us-vt-2)
+    char url[160];
+    snprintf(url, sizeof(url), c_hillshadeCatalog, country.code.c_str(), country.code.c_str());
+    std::string shades, ignored;
+    minijson::Value hill;
+    if (get.text(url, shades, 512 * 1024, ignored) && minijson::parse(shades, hill)) {
+        for (const minijson::Value &h : hill["areas"].items) {
+            const std::string code = h["code"].str();
+            for (Area &area : out) {
+                const bool same = code == area.code;
+                bool cut = code.size() > area.code.size() + 1 && code.compare(0, area.code.size() + 1, area.code + "-") == 0;
+                for (size_t i = area.code.size() + 1; cut && i < code.size(); i++)
+                    cut = code[i] >= '0' && code[i] <= '9';
+                if (!same && !cut)
+                    continue;
+                for (const minijson::Value &f : h["files"].items) {
+                    const std::string name = f["name"].str();
+                    if (name.size() > 18 && name.compare(name.size() - 18, 18, "-hillshade.pmtiles") == 0)
+                        area.files.push_back({name, f["url"].str(), f["sha256"].str(), f["what"].str(), (uint64_t)f["bytes"].num()});
+                }
+            }
+        }
+    }
     std::sort(out.begin(), out.end(), [](const Area &a, const Area &b) { return a.name < b.name; });
     return !out.empty();
 }
@@ -846,22 +874,38 @@ bool startContournado(const Area &area, std::string &error)
     run.source = "contournado";
     run.area = area.code, run.name = area.name, run.version = area.made;
     run.west = area.west, run.south = area.south, run.east = area.east, run.north = area.north;
+    // what an earlier download of the area brought and is still on the card, unchanged, is not fetched again
+    std::vector<Installed> list = readList();
+    const Installed *had = findIn(list, "contournado", area.code);
+    bool any = false;
     for (const File &f : area.files) {
         const bool contours = f.name.find("-contours.pmtiles") != std::string::npos;
         const bool elevation = f.name.find("-elevation.pmtiles") != std::string::npos;
-        if (!contours && !elevation)
+        const bool hillshade = f.name.find("-hillshade.pmtiles") != std::string::npos;
+        if (!contours && !elevation && !hillshade)
             continue;
+        any = true;
         Job job;
         job.url = f.url;
         job.sha256 = f.sha256;
         job.bytes = f.bytes;
-        job.path = std::string(contours ? "/maps/contours/" : "/maps/elevation/") + f.name;
-        job.label = contours ? "the contour lines" : "the elevation";
+        job.path = std::string(contours ? "/maps/contours/" : elevation ? "/maps/elevation/" : "/maps/hillshade/") + f.name;
+        job.label = contours ? "the contour lines" : elevation ? "the elevation" : "the hillshade";
+        if (had && !f.sha256.empty() && std::find(had->sha256.begin(), had->sha256.end(), f.sha256) != had->sha256.end() &&
+            store->exists(job.path.c_str())) {
+            run.paths.push_back(job.path);
+            run.sums.push_back(job.sha256);
+            continue;
+        }
         run.jobs.push_back(job);
         run.total += f.bytes;
     }
-    if (run.jobs.empty()) {
+    if (!any) {
         error = "Contournado has no map files for " + area.name;
+        return false;
+    }
+    if (run.jobs.empty()) {
+        error = area.name + ": the newest maps are on the card";
         return false;
     }
     if (!enoughRoom(run.total, error))
