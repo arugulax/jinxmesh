@@ -769,7 +769,11 @@ bool stepFile(uint32_t budgetMs)
         }
         run.sha.update(buffer.data(), (size_t)n);
         run.written += (uint64_t)n;
+        const uint64_t before = run.done;
         run.done += (uint64_t)n;
+        if (run.total && before * 20 / run.total != run.done * 20 / run.total)
+            ILOG_INFO("map download: %s, %s, %u%% of %u MB", run.name.c_str(), job.label.c_str(), (unsigned)(run.done * 100 / run.total),
+                      (unsigned)(run.total >> 20));
     }
     return true;
 }

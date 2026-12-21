@@ -143,6 +143,9 @@ void KeyboardView_320x240::applyWifi(void)
         WiFi.setHostname(c_hostName);
         WiFi.setAutoReconnect(true);
         WiFi.begin(prefs.ssid.c_str(), prefs.password.empty() ? nullptr : prefs.password.c_str());
+        // no modem sleep: the driver's sleep between beacons crashed on the M9 with little internal memory left
+        // (StoreProhibited in esp_timer, from pm_sleep), and a download is faster awake
+        WiFi.setSleep(false);
         activeSsid = prefs.ssid;
         activePassword = prefs.password;
         wifiStarted = true;

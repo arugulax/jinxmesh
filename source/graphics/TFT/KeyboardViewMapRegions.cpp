@@ -132,7 +132,8 @@ void KeyboardView_320x240::openMapRegions(void)
     }
     if (p.running) {
         char text[96];
-        snprintf(text, sizeof(text), "Stop: %s, %s of %s", p.what.c_str(), megabytes(p.done).c_str(), megabytes(p.total).c_str());
+        snprintf(text, sizeof(text), "Stop: %s, %s of %s (%u%%)", p.what.c_str(), megabytes(p.done).c_str(), megabytes(p.total).c_str(),
+                 (unsigned)(p.total ? p.done * 100 / p.total : 0));
         if (p.what.find("OpenFreeMap") != std::string::npos)
             snprintf(text, sizeof(text), "Stop: %s, tile %u of %u", p.what.c_str(), (unsigned)p.done, (unsigned)p.total);
         items.push_back(text);
@@ -285,11 +286,21 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         if (areaChosen >= areaList.size())
             return true;
         const mapregions::Area &a = areaList[areaChosen];
+        bool readyShading = false; // Contournado made the hillshade itself: nothing to prepare
+        for (const mapregions::File &f : a.files)
+            readyShading = readyShading || f.name.find("-hillshade.pmtiles") != std::string::npos;
+        std::string error;
+        if (value == 0 && readyShading) {
+            if (mapregions::startContournado(a, error))
+                toast((a.name + ": downloading").c_str());
+            else
+                toast(error.c_str(), 4000);
+            return true;
+        }
         if (value == 0) {
             askShading(a.name, VectorTileService::shadeTiles(a.west, a.south, a.east, a.north), true);
             return true;
         }
-        std::string error;
         if (mapregions::startOpenFreeMap(a, error))
             toast((a.name + ": downloading").c_str());
         else
