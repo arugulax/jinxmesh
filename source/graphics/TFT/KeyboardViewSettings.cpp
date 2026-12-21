@@ -842,15 +842,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         // is left for a firmware that cannot be asked.
         const std::string publicName = presetName(lora);
         const bool radio = !mcBuild() && !rnsBuild();
-        uint32_t publicSlot = 5381;
-        for (char c : publicName)
-            publicSlot += (publicSlot << 5) + (unsigned char)c;
-        publicSlot = publicSlot % count + 1;
-        if (radio && jinxmesh_slot_resolve) {
-            automatic = lora;
-            automatic.channel_num = 0;
-            publicSlot = jinxmesh_slot_resolve(&automatic, "");
-        }
+        const uint32_t publicSlot = publicSlotOf();
         // First the two a user most often wants: the public slot, then the one that follows the channel name
         // (named for what it does: with a primary channel of another name it is not the public slot).
         snprintf(buf, sizeof(buf), "%u · %.3f MHz · %s", (unsigned)publicSlot, slotCenter(lora, publicSlot, radio),
@@ -1109,6 +1101,7 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
         break;
     case Setting::Preset: {
         const float bandwidthBefore = bandwidthOf(lora);
+        const bool wasPublic = lora.channel_num != 0 && lora.channel_num == publicSlotOf();
         if (value == c_customPreset) {
             lora.use_preset = false;
             if (!lora.bandwidth) {
@@ -1120,9 +1113,10 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             lora.use_preset = true;
             lora.modem_preset = (meshtastic_Config_LoRaConfig_ModemPreset)value;
         }
-        // slots are counted in the bandwidth: a chosen slot stays only while the bandwidth does
+        // slots are counted in the bandwidth: a chosen slot stays only while the bandwidth does, except the public
+        // one: a unit on the public mesh with a primary channel of its own name stays on the public mesh
         if (bandwidthOf(lora) != bandwidthBefore)
-            lora.channel_num = 0;
+            lora.channel_num = wasPublic ? publicSlotOf() : 0;
         sendLora();
         snprintf(buf, sizeof(buf), "%s · slot %u · %.3f MHz", presetName(lora).c_str(), (unsigned)activeSlot(),
                  slotFrequency(activeSlot()));
@@ -1697,6 +1691,22 @@ uint32_t KeyboardView_320x240::slotCount(void) const
  * Slot in use: the configured one, else the one the firmware derives from the primary channel name (or, in
  * the regions that have one, the region's fixed default slot).
  */
+uint32_t KeyboardView_320x240::publicSlotOf(void) const
+{
+    const uint32_t count = slotCount();
+    if (count == 0)
+        return 0;
+    if (jinxmesh_slot_resolve && !mcBuild() && !rnsBuild()) {
+        meshtastic_Config_LoRaConfig automatic = lora;
+        automatic.channel_num = 0;
+        return jinxmesh_slot_resolve(&automatic, "");
+    }
+    uint32_t hash = 5381;
+    for (char c : presetName(lora))
+        hash += (hash << 5) + (unsigned char)c;
+    return hash % count + 1;
+}
+
 uint32_t KeyboardView_320x240::activeSlot(void) const
 {
     if (jinxmesh_slot_resolve && !mcBuild() && !rnsBuild())

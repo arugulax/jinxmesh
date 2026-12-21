@@ -61,7 +61,7 @@ class MvtSet
             probe.bounds(item.south, item.west, item.north, item.east);
             item.minZoom = probe.minZoom();
             item.maxZoom = probe.maxZoom();
-            ILOG_INFO("%s %s, zoom %u to %u", type == pmtiles::TILETYPE_MVT ? "vector tiles" : "elevation", name.c_str(), item.minZoom, item.maxZoom);
+            ILOG_INFO("%s %s, zoom %u to %u", type == pmtiles::TILETYPE_MVT ? "vector tiles" : "WebP tiles", name.c_str(), item.minZoom, item.maxZoom);
             items.push_back(item);
         }
         return !items.empty();
@@ -160,6 +160,7 @@ class MvtSet
 MvtSet baseTiles;    // OpenFreeMap: the map style itself
 MvtSet contourTiles; // Contournado: contour lines over any style, from <maps>/contours
 MvtSet elevationTiles(pmtiles::TILETYPE_WEBP); // Contournado: elevation (Terrarium), from <maps>/elevation
+MvtSet hillshadeTiles(pmtiles::TILETYPE_WEBP);  // Contournado: hillshade made ahead (transparent WebP), <maps>/hillshade
 std::vector<uint8_t> mvtBytes;
 
 // -------- the OpenFreeMap style online --------
@@ -203,11 +204,24 @@ std::string elevationFolder;
 constexpr int c_heightPixels = 256;
 constexpr uint32_t c_shadeMagic = 0x32444853; // "SHD2"; those of "SHD1" came from wrongly scaled heights
 
+// Contournado's hillshade layer, when it is on the card: each tile a transparent WebP (black shadows, white
+// highlights, the alpha how much), turned into the same grid of shades, kept for the tile asked under its key.
+struct HillTile {
+    uint8_t z = 0xFF; // the key: the tile asked for, at most the deepest zoom of the archives
+    uint32_t x = 0, y = 0;
+    Shades s;         // z/x/y in it: the tile it came from, maybe a parent
+};
+HillTile hillCache[6];
+
 void clearHeights(void)
 {
     for (Shades &s : shadeCache) {
         s.z = 0xFF;
         std::vector<int8_t>().swap(s.grid);
+    }
+    for (HillTile &h : hillCache) {
+        h.z = 0xFF;
+        std::vector<int8_t>().swap(h.s.grid);
     }
 }
 
@@ -426,21 +440,68 @@ const Shades *shadesOf(uint8_t ez, uint32_t ex, uint32_t ey)
     return &s;
 }
 
+// the shades of the hillshade layer's tile over z/x/y: the deepest one its archives have here; null when none has one
+const Shades *hillshadeOf(uint8_t z, uint32_t x, uint32_t y)
+{
+    if (!hillshadeTiles.inUse())
+        return nullptr;
+    const uint8_t kz = std::min<uint8_t>(z, hillshadeTiles.maxZoom());
+    const uint32_t kx = x >> (z - kz), ky = y >> (z - kz);
+    for (HillTile &h : hillCache) {
+        if (h.z == kz && h.x == kx && h.y == ky) {
+            h.s.used = ++shadeTick;
+            return h.s.none ? nullptr : &h.s;
+        }
+    }
+    HillTile *slot = &hillCache[0];
+    for (HillTile &h : hillCache)
+        if (h.s.used < slot->s.used)
+            slot = &h;
+    HillTile &h = *slot;
+    h.z = kz, h.x = kx, h.y = ky;
+    h.s.used = ++shadeTick;
+    h.s.none = true;
+    std::vector<int8_t>().swap(h.s.grid);
+    std::vector<uint8_t> webp;
+    uint8_t tz;
+    uint32_t tx, ty;
+    if (!hillshadeTiles.tile(kz, kx, ky, webp, tz, tx, ty))
+        return nullptr;
+    const uint32_t start = lv_tick_get();
+    int w = 0, hgt = 0;
+    uint8_t *rgba = WebPDecodeRGBA(webp.data(), webp.size(), &w, &hgt);
+    if (!rgba || w != hgt || w < 16) {
+        if (rgba)
+            WebPFree(rgba);
+        ILOG_WARN("hillshade %u/%u/%u: could not be decoded", (unsigned)tz, (unsigned)tx, (unsigned)ty);
+        return nullptr;
+    }
+    h.s.grid.resize((size_t)w * w);
+    for (size_t i = 0; i < h.s.grid.size(); i++) {
+        const int alpha = rgba[i * 4 + 3] >> 1;
+        h.s.grid[i] = (int8_t)(rgba[i * 4] > 127 ? alpha : -alpha);
+    }
+    WebPFree(rgba);
+    h.s.z = tz, h.s.x = tx, h.s.y = ty, h.s.size = w, h.s.none = false;
+    ILOG_DEBUG("hillshade %u/%u/%u decoded in %u ms", (unsigned)tz, (unsigned)tx, (unsigned)ty, (unsigned)lv_tick_elaps(start));
+    return &h.s;
+}
+
 /**
- * Shading of the land into a tile already filled with its ground color: the shades of the elevation tile, between
- * its pixels (bilinear, in fixed point), darken or lighten each pixel.
+ * Shading of the land into a tile already filled with its ground color: the shades of the hillshade layer or of the
+ * elevation tile, between its pixels (bilinear, in fixed point), darken or lighten each pixel.
  */
 bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
 {
-    if (!elevationTiles.inUse())
-        return false;
-    const uint8_t deepest = elevationTiles.maxZoom();
-    const uint8_t ez = std::min<uint8_t>(z, deepest);
-    const int shift = z - ez;
-    const uint32_t ex = x >> shift, ey = y >> shift;
-    const Shades *found = shadesOf(ez, ex, ey);
+    const Shades *found = hillshadeOf(z, x, y);
+    if (!found && elevationTiles.inUse()) {
+        const uint8_t ez = std::min<uint8_t>(z, elevationTiles.maxZoom());
+        found = shadesOf(ez, x >> (z - ez), y >> (z - ez));
+    }
     if (!found)
         return false;
+    const int shift = z - found->z;
+    const uint32_t ex = found->x, ey = found->y;
     const Shades &s = *found;
     const int size = s.size;
     const int8_t *grid = s.grid.data();
@@ -738,6 +799,8 @@ bool VectorTileService::use(const std::string &folder)
     elevationFolder = (parent.empty() ? std::string() : parent) + "/elevation";
     if (!elevationTiles.load(elevationFolder))
         elevationTiles.close();
+    if (!hillshadeTiles.load((parent.empty() ? std::string() : parent) + "/hillshade"))
+        hillshadeTiles.close();
     onlineFolder = last == "openfreemap" ? folder : std::string();
     if (catalog.empty()) {
         // no maps of our own: vector tiles (OpenFreeMap)?
@@ -986,8 +1049,11 @@ bool VectorTileService::overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_
     if (contourTiles.inUse()) {
         // Contournado's lines, when they are on the card
         if (dsc->data && dsc->header.cf == LV_COLOR_FORMAT_RGB565 && dsc->header.w == VectorMap::c_tile && dsc->header.h == VectorMap::c_tile &&
-            (!dsc->header.stride || dsc->header.stride == VectorMap::c_tile * 2))
-            return drawContours(z, x, y, (uint16_t *)dsc->data);
+            (!dsc->header.stride || dsc->header.stride == VectorMap::c_tile * 2)) {
+            // the hillshade over picture tiles only from the layer made ahead: making it here would hold up every tile
+            bool drawn = shownLayers.hillshade && hillshadeTiles.inUse() && drawHillshade(z, x, y, (uint16_t *)dsc->data);
+            return drawContours(z, x, y, (uint16_t *)dsc->data) || drawn;
+        }
         return false;
     }
     if (catalog.empty() || !dsc || !dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 ||

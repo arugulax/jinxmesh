@@ -598,6 +598,8 @@ class KeyboardView_320x240 : public MeshtasticView
                                meshtastic_Config_LoRaConfig_ModemPreset preset) const;
     virtual uint32_t slotCount(void) const;
     virtual uint32_t activeSlot(void) const;
+    // the slot of the public mesh of the preset in use: where a primary channel without a name of its own lands
+    virtual uint32_t publicSlotOf(void) const;
     virtual float slotFrequency(uint32_t slot) const;
     virtual void toggleGps(void);
     virtual void setSounds(uint8_t notify, bool system);
