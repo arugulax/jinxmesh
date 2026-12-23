@@ -229,7 +229,6 @@ class KeyboardView_320x240 : public MeshtasticView
         MapCountry,
         MapArea,
         MapAreaSource,
-        MapShadeAsk,
         // Home tiles and apps
         HomeMenu,
         TilePick,
@@ -1053,7 +1052,6 @@ class KeyboardView_320x240 : public MeshtasticView
     void openRegionCountries(void);
     bool regionsPick(Setting what, uint32_t value, uint32_t target);
     void regionsTask(void);
-    void askShading(const std::string &name, uint32_t tiles, bool download);
     std::string mapRegionsSummary(void) const;
     // the Maps tile: how many regions, or how far a download is
     void mapRegionsTile(std::string &value, std::string &sub, bool &accent);

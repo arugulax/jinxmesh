@@ -22,9 +22,6 @@ size_t areaChosen = 0;
 int regionCount = -1; // regions on the card, for the tile; -1: not read yet
 bool wasRunning = false;
 bool wasShading = false;
-bool shadeAfter = false;      // the hillshade is made once the download is done
-std::string shadeName;        // of the region it is made for
-std::vector<std::string> shadeArchives; // the card's elevation files, for "Prepare hillshade"
 uint32_t shownAt = 0;         // when the list was last brought up to date
 
 // "about 25 min", "1 h 10 min", "under a minute"
@@ -66,10 +63,7 @@ uint32_t partsOf(uint32_t tiles)
 }
 } // namespace
 
-constexpr uint32_t c_regionDownload = 0xFFFF0001, c_regionStop = 0xFFFF0002, c_regionShade = 0xFFFF0003,
-                   c_shadeStop = 0xFFFF0004;
-// the answers to "prepare the hillshade?"
-constexpr uint32_t c_askDownloadOnly = 0, c_askDownloadShade = 1, c_askShadeNow = 2, c_askNotNow = 3;
+constexpr uint32_t c_regionDownload = 0xFFFF0001, c_regionStop = 0xFFFF0002, c_shadeStop = 0xFFFF0004;
 
 std::string KeyboardView_320x240::mapRegionsSummary(void) const
 {
@@ -118,14 +112,6 @@ void KeyboardView_320x240::openMapRegions(void)
     std::vector<uint32_t> values;
     const mapregions::Progress p = mapregions::progress();
     const VectorTileService::ShadeProgress shading = VectorTileService::shadingProgress();
-    // the card's elevation files, for "Prepare hillshade"
-    shadeArchives.clear();
-    if (storage)
-        storage->list("/maps/elevation", [&](const char *name, bool isDir) {
-            const size_t length = strlen(name);
-            if (!isDir && length > 8 && strcmp(name + length - 8, ".pmtiles") == 0 && name[0] != '.')
-                shadeArchives.push_back(std::string("/maps/elevation/") + name);
-        });
     if (shading.running) {
         items.push_back(shadeLine(shading));
         values.push_back(c_shadeStop);
@@ -141,10 +127,6 @@ void KeyboardView_320x240::openMapRegions(void)
     } else {
         items.push_back("Download a region");
         values.push_back(c_regionDownload);
-    }
-    if (!shading.running && !shadeArchives.empty()) {
-        items.push_back("Prepare hillshade");
-        values.push_back(c_regionShade);
     }
     for (size_t i = 0; i < regionList.size(); i++) {
         const mapregions::Installed &r = regionList[i];
@@ -167,21 +149,6 @@ void KeyboardView_320x240::openMapRegions(void)
     else if (p.running && p.total)
         popup.progress = (int32_t)(p.done * 1000 / p.total);
     shownAt = lv_tick_get();
-}
-
-// "prepare the hillshade?": what it takes, before it starts
-void KeyboardView_320x240::askShading(const std::string &name, uint32_t tiles, bool download)
-{
-    const uint32_t seconds = (uint32_t)((uint64_t)tiles * VectorTileService::c_shadeGuessMs / 1000);
-    const std::string cost = "About " + timeLeft(seconds) + " and " + megabytes((uint64_t)tiles * VectorTileService::c_shadeBytes) +
-                             " of the card. It pauses while the map shows.";
-    shadeName = name;
-    if (download)
-        openPicker(Setting::MapShadeAsk, (name + ": prepare the hillshade?").c_str(),
-                   {"Download, then prepare it", "Download only"}, {c_askDownloadShade, c_askDownloadOnly}, -1, cost.c_str());
-    else
-        openPicker(Setting::MapShadeAsk, "Prepare the hillshade?", {"Prepare it now", "Not now"}, {c_askShadeNow, c_askNotNow}, -1,
-                   cost.c_str());
 }
 
 void KeyboardView_320x240::openRegionCountries(void)
@@ -213,8 +180,6 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         } else if (value == c_shadeStop) {
             VectorTileService::stopShading();
             toast("Hillshade stopped; what is made stays");
-        } else if (value == c_regionShade) {
-            askShading("the card's regions", VectorTileService::shadeTilesOf(shadeArchives), false);
         } else if (value < regionList.size()) {
             const mapregions::Installed &r = regionList[value];
             std::vector<std::string> items;
@@ -286,41 +251,9 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         if (areaChosen >= areaList.size())
             return true;
         const mapregions::Area &a = areaList[areaChosen];
-        bool readyShading = false; // Contournado made the hillshade itself: nothing to prepare
-        for (const mapregions::File &f : a.files)
-            readyShading = readyShading || f.name.find("-hillshade.pmtiles") != std::string::npos;
+        // Contournado brings the hillshade made; where it has none yet, the map shades from the elevation
         std::string error;
-        if (value == 0 && readyShading) {
-            if (mapregions::startContournado(a, error))
-                toast((a.name + ": downloading").c_str());
-            else
-                toast(error.c_str(), 4000);
-            return true;
-        }
-        if (value == 0) {
-            askShading(a.name, VectorTileService::shadeTiles(a.west, a.south, a.east, a.north), true);
-            return true;
-        }
-        if (mapregions::startOpenFreeMap(a, error))
-            toast((a.name + ": downloading").c_str());
-        else
-            toast(error.c_str(), 4000);
-        return true;
-    }
-    case Setting::MapShadeAsk: {
-        if (value == c_askShadeNow) {
-            if (VectorTileService::startShading(shadeArchives, shadeName))
-                toast("Hillshade: preparing");
-            else
-                toast("Hillshade: nothing to prepare", 3000);
-            return true;
-        }
-        if (value == c_askNotNow || areaChosen >= areaList.size())
-            return true;
-        const mapregions::Area &a = areaList[areaChosen];
-        std::string error;
-        shadeAfter = value == c_askDownloadShade;
-        if (mapregions::startContournado(a, error))
+        if (value == 0 ? mapregions::startContournado(a, error) : mapregions::startOpenFreeMap(a, error))
             toast((a.name + ": downloading").c_str());
         else
             toast(error.c_str(), 4000);
@@ -351,12 +284,7 @@ void KeyboardView_320x240::regionsTask(void)
         if (mapShown)
             selectMapStyle(MapTileSettings::getTileStyle());
     }
-    const std::string elevation = mapregions::takeElevation();
-    if (shadeAfter && !running) {
-        shadeAfter = false;
-        if (!elevation.empty() && VectorTileService::startShading({elevation}, shadeName))
-            toast((shadeName + ": preparing the hillshade").c_str(), 4000);
-    }
+    mapregions::takeElevation(); // nothing is prepared from it any more
     const VectorTileService::ShadeProgress shading = VectorTileService::shadingProgress();
     if (wasShading && !shading.running)
         toast((shading.name + ": hillshade " + (shading.done >= shading.total ? "ready" : "stopped")).c_str(), 4000);
