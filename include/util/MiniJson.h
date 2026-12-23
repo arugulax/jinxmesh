@@ -49,6 +49,10 @@ class Parser
 
   private:
     const char *p, *end;
+    // a text of many tiny values ("[0,0,0,...") would make a tree many times its size: no list read here
+    // comes near this many values
+    static constexpr size_t c_mostValues = 20000;
+    size_t values = 0;
     void space(void)
     {
         while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t'))
@@ -110,7 +114,7 @@ class Parser
     }
     bool value(Value &out, int depth)
     {
-        if (depth > 32)
+        if (depth > 32 || ++values > c_mostValues)
             return false;
         space();
         if (p >= end)

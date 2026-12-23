@@ -10,6 +10,7 @@
 #include "esp_heap_caps.h"
 #endif
 #include <memory>
+#include <new>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -604,7 +605,11 @@ void closeAll(void)
     }
     catalog.clear();
     baseTiles.close();
-    onlineFolder.clear();
+    {
+        // fetchTile() reads it on the loader's task
+        std::lock_guard<std::mutex> guard(fetchLock);
+        onlineFolder.clear();
+    }
     overlayOnly = false;
     borderCell = -1;
     borderHasBefore = false;
@@ -801,7 +806,10 @@ bool VectorTileService::use(const std::string &folder)
         elevationTiles.close();
     if (!hillshadeTiles.load((parent.empty() ? std::string() : parent) + "/hillshade"))
         hillshadeTiles.close();
-    onlineFolder = last == "openfreemap" ? folder : std::string();
+    {
+        std::lock_guard<std::mutex> guard(fetchLock);
+        onlineFolder = last == "openfreemap" ? folder : std::string();
+    }
     if (catalog.empty()) {
         // no maps of our own: vector tiles (OpenFreeMap)?
         if (!baseTiles.load(folder)) {
@@ -1179,7 +1187,12 @@ bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
     const uint64_t size = file->size();
     if (size > 4u * 1024 * 1024)
         return false;
-    out.resize((size_t)size);
+    // the size is the file's: when the memory is not there for it, that is no tile, rather than an abort
+    try {
+        out.resize((size_t)size);
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
     if (size && !file->readAt(0, out.data(), (uint32_t)size))
         return false;
     if (out.size() > 2 && out[0] == 0x1f && out[1] == 0x8b) {
@@ -1187,8 +1200,14 @@ bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
         uint8_t *plain = decompressGzip(out.data(), out.size(), plainSize);
         if (!plain)
             return false;
-        out.assign(plain, plain + plainSize);
+        bool kept = true;
+        try {
+            out.assign(plain, plain + plainSize);
+        } catch (const std::bad_alloc &) {
+            kept = false;
+        }
         lv_free(plain);
+        return kept;
     }
     return true;
 }
@@ -1212,11 +1231,18 @@ bool VectorTileService::lastTilePartial(void)
 bool VectorTileService::fetchTile(const char *name)
 {
     uint32_t z, x, y;
-    if (!onlineOn || onlineFolder.empty() || !store || !parseZXY(name, z, x, y) || z > 24)
+    // This runs on the loader's task while the screen's task may switch the style: the folder as it is now, taken
+    // once under the lock, serves all of it. The tile belongs to that folder whatever the style is afterwards.
+    std::string base;
+    {
+        std::lock_guard<std::mutex> guard(fetchLock);
+        base = onlineFolder;
+    }
+    if (!onlineOn || base.empty() || !store || !parseZXY(name, z, x, y) || z > 24)
         return false;
     const uint8_t cz = (uint8_t)std::min<uint32_t>(z, c_onlineMaxZoom);
     const uint32_t cx = x >> (z - cz), cy = y >> (z - cz);
-    const std::string path = cachePath(cz, cx, cy);
+    const std::string path = base + "/cache/" + std::to_string(cz) + "/" + std::to_string(cx) + "/" + std::to_string(cy) + ".pbf";
     if (store->exists(path.c_str()))
         return true; // another tile of the screen brought it
     std::string url, error, body;
@@ -1231,7 +1257,7 @@ bool VectorTileService::fetchTile(const char *name)
     if (gone)
         body.clear();
     // z/x/y below the folder, each made once
-    std::string folder = onlineFolder + "/cache";
+    std::string folder = base + "/cache";
     store->mkdir(folder.c_str());
     for (uint32_t part : {(uint32_t)cz, cx}) {
         folder += "/" + std::to_string(part);

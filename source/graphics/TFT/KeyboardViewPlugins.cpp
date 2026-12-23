@@ -16,6 +16,7 @@ extern "C" {
 #include "../../../lua/lauxlib.h"
 #include "../../../lua/lua.h"
 #include "../../../lua/lualib.h"
+void jinx_lua_hooks_on(lua_State *L); // KeyboardViewLua.c
 }
 
 #if defined(ARCH_ESP32)
@@ -45,6 +46,9 @@ using namespace kbview;
  * call is caught, so an error closes the plugin with its message and nothing else; a call that runs longer
  * than c_budget instructions is an error; and it gets no more than c_memory bytes. What it can reach is the
  * table jinx, described in docs/PLUGINS.md of the JinxMesh repository. It can look at the mesh, not send.
+ *
+ * For the budget to hold, a few functions of Lua are stood in for: making a coroutine counts as a thousand
+ * instructions, setmetatable() takes no __gc, and the message function of an xpcall() is called once at most.
  */
 
 namespace
@@ -59,6 +63,9 @@ constexpr size_t c_drawMax = 500;         // things a plugin may draw in one pas
 constexpr size_t c_storeMax = 2048;       // bytes a plugin may keep
 constexpr size_t c_pluginsMax = 32;       // plugins listed
 constexpr uint32_t c_tickMin = 50;        // ms, the shortest tick
+constexpr int32_t c_tickMax = 86400000;   // ms, the longest
+constexpr int32_t c_coordMax = 10000;     // pixels: as far off as a plugin may place or size anything
+constexpr size_t c_textMax = 200;         // bytes of one text on the screen
 const char *const c_folder = "/plugins";
 
 // the plugin that runs and what it needs while it does; there is only ever one
@@ -104,8 +111,54 @@ void *allocate(void *, void *ptr, size_t oldSize, size_t newSize)
 
 void budgetHook(lua_State *L, lua_Debug *)
 {
-    if (++run.looks > c_budget)
+    // a thread that was stopped in an earlier call counts as the others do again
+    if (run.looks <= c_budget && lua_gethookcount(L) != c_hookEvery)
+        lua_sethook(L, budgetHook, LUA_MASKCOUNT, c_hookEvery);
+    if (++run.looks > c_budget) {
+        // pcall() catches this error like any other, and the plugin could go on. So from here on the thread
+        // makes it again with every instruction: whatever catches it gets no further, and the call ends.
+        // That holds for the __close functions of a coroutine this ends too, with the hook left on for them.
+        lua_sethook(L, budgetHook, LUA_MASKCOUNT, 1);
+        jinx_lua_hooks_on(L);
         luaL_error(L, "took too long");
+    }
+}
+
+// The message of the error that is on top of the stack. Not lua_tostring() for all of them: of a number that
+// makes a string, which needs memory, and out where this is asked nothing catches the error when there is none.
+const char *errorText(lua_State *L)
+{
+    static char number[32];
+    if (lua_type(L, -1) == LUA_TSTRING)
+        return lua_tostring(L, -1);
+    if (lua_type(L, -1) != LUA_TNUMBER)
+        return nullptr;
+    if (lua_isinteger(L, -1))
+        snprintf(number, sizeof(number), "%ld", (long)lua_tointeger(L, -1));
+    else
+        snprintf(number, sizeof(number), "%.7g", (double)lua_tonumber(L, -1));
+    return number;
+}
+
+// An LVGL line keeps a pointer to its points. The lines of the plugin that are still on the screen let go of
+// theirs here, before the points are freed: the screen may be drawn once more before the view makes it anew.
+void releaseLines(lv_obj_t *parent)
+{
+    if (!parent || run.lines.empty())
+        return;
+    const uint32_t count = lv_obj_get_child_count(parent);
+    for (uint32_t i = 0; i < count; i++) {
+        lv_obj_t *child = lv_obj_get_child(parent, (int32_t)i);
+        if (!lv_obj_check_type(child, &lv_line_class))
+            continue;
+        const lv_point_precise_t *points = lv_line_get_points(child);
+        for (const auto &line : run.lines) {
+            if (line.data() == points) {
+                lv_line_set_points(child, nullptr, 0);
+                break;
+            }
+        }
+    }
 }
 
 // what a file says about itself in its first lines: "-- <key>: <value>"
@@ -176,9 +229,19 @@ const lv_font_t *fontOf(lua_Integer size)
     return size >= 20 ? font20 : size >= 16 ? font16 : size >= 14 ? font14 : font12;
 }
 
-int32_t intArg(lua_State *L, int index)
+// A whole number of the script, kept between two bounds. Not a plain cast: the numbers of a script are floats,
+// and one that is no number at all (0/0), or too large for the type, has no defined value as an integer.
+int32_t intArg(lua_State *L, int index, int32_t low = -c_coordMax, int32_t high = c_coordMax)
 {
-    return (int32_t)luaL_checknumber(L, index);
+    const lua_Number value = luaL_checknumber(L, index);
+    if (!(value > (lua_Number)low))
+        return low; // also what is not a number
+    return value < (lua_Number)high ? (int32_t)value : high;
+}
+
+int32_t intOpt(lua_State *L, int index, int32_t fallback)
+{
+    return lua_isnoneornil(L, index) ? fallback : intArg(L, index);
 }
 
 } // namespace
@@ -216,18 +279,18 @@ struct PluginApi {
         lv_text_align_t align = LV_TEXT_ALIGN_LEFT;
         if (lua_istable(L, 4)) {
             if (lua_getfield(L, 4, "size") != LUA_TNIL)
-                size = (lua_Integer)luaL_checknumber(L, -1);
+                size = intArg(L, -1);
             lua_getfield(L, 4, "color");
             color = colorArg(L, -1, c_text);
             if (lua_getfield(L, 4, "width") != LUA_TNIL)
-                width = (int32_t)luaL_checknumber(L, -1);
+                width = intArg(L, -1);
             if (lua_getfield(L, 4, "align") == LUA_TSTRING) {
                 const char *name = lua_tostring(L, -1);
                 align = !strcmp(name, "center") ? LV_TEXT_ALIGN_CENTER : !strcmp(name, "right") ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT;
             }
             lua_pop(L, 4);
         }
-        label(parent, x, y, std::max<int32_t>(width, 0), fontOf(size), color, std::string(text, std::min<size_t>(length, 200)).c_str(), align);
+        label(parent, x, y, std::max<int32_t>(width, 0), fontOf(size), color, std::string(text, std::min(length, c_textMax)).c_str(), align);
         return 0;
     }
 
@@ -237,7 +300,7 @@ struct PluginApi {
         lv_obj_t *parent = canvas(L);
         lv_obj_t *obj = box(parent, intArg(L, 1), intArg(L, 2), std::max<int32_t>(intArg(L, 3), 1), std::max<int32_t>(intArg(L, 4), 1),
                             colorArg(L, 5, c_surface));
-        lv_obj_set_style_radius(obj, (int32_t)luaL_optnumber(L, 6, 0), LV_PART_MAIN);
+        lv_obj_set_style_radius(obj, intOpt(L, 6, 0), LV_PART_MAIN);
         return 0;
     }
 
@@ -246,7 +309,7 @@ struct PluginApi {
     {
         lv_obj_t *parent = canvas(L);
         lv_obj_t *obj = plain(parent, intArg(L, 1), intArg(L, 2), std::max<int32_t>(intArg(L, 3), 1), std::max<int32_t>(intArg(L, 4), 1));
-        outline(obj, colorArg(L, 5, c_border), 1, (int32_t)luaL_optnumber(L, 6, 0));
+        outline(obj, colorArg(L, 5, c_border), 1, intOpt(L, 6, 0));
         return 0;
     }
 
@@ -274,7 +337,7 @@ struct PluginApi {
         lv_obj_remove_style_all(line);
         lv_line_set_points(line, run.lines.back().data(), 2);
         lv_obj_set_style_line_color(line, lv_color_hex(colorArg(L, 5, c_text)), LV_PART_MAIN);
-        lv_obj_set_style_line_width(line, std::clamp<int32_t>((int32_t)luaL_optnumber(L, 6, 1), 1, 8), LV_PART_MAIN);
+        lv_obj_set_style_line_width(line, std::clamp<int32_t>(intOpt(L, 6, 1), 1, 8), LV_PART_MAIN);
         lv_obj_set_style_line_opa(line, LV_OPA_COVER, LV_PART_MAIN);
         return 0;
     }
@@ -283,7 +346,13 @@ struct PluginApi {
     static int uiRow(lua_State *L)
     {
         lv_obj_t *parent = canvas(L);
-        settingRow(parent, intArg(L, 1), lua_toboolean(L, 4), luaL_checkstring(L, 2), luaL_optstring(L, 3, ""), false);
+        const int32_t y = intArg(L, 1);
+        size_t titleLength = 0, valueLength = 0;
+        const char *title = luaL_checklstring(L, 2, &titleLength);
+        const char *value = luaL_optlstring(L, 3, "", &valueLength);
+        // cut as jinx.ui.text cuts: a label copies all of its text, and measures it
+        settingRow(parent, y, lua_toboolean(L, 4), std::string(title, std::min(titleLength, c_textMax)).c_str(),
+                   std::string(value, std::min(valueLength, c_textMax)).c_str(), false);
         lua_pushinteger(L, c_settingHeight);
         return 1;
     }
@@ -292,7 +361,10 @@ struct PluginApi {
     static int uiHint(lua_State *L)
     {
         lv_obj_t *parent = canvas(L);
-        label(parent, 0, lv_obj_get_height(parent) - 18, c_width, font12, c_focusHint, luaL_checkstring(L, 1), LV_TEXT_ALIGN_CENTER);
+        size_t length = 0;
+        const char *text = luaL_checklstring(L, 1, &length);
+        label(parent, 0, lv_obj_get_height(parent) - 18, c_width, font12, c_focusHint,
+              std::string(text, std::min(length, c_textMax)).c_str(), LV_TEXT_ALIGN_CENTER);
         return 0;
     }
 
@@ -339,7 +411,9 @@ struct PluginApi {
 
     static int sysToast(lua_State *L)
     {
-        view->toast(std::string(luaL_checkstring(L, 1)).substr(0, 60).c_str());
+        size_t length = 0;
+        const char *text = luaL_checklstring(L, 1, &length);
+        view->toast(std::string(text, std::min<size_t>(length, 60)).c_str());
         return 0;
     }
 
@@ -352,7 +426,7 @@ struct PluginApi {
     // jinx.sys.tick(ms): on_tick() every so often; 0 stops it
     static int sysTick(lua_State *L)
     {
-        const lua_Integer every = (lua_Integer)luaL_checknumber(L, 1);
+        const lua_Integer every = intArg(L, 1, 0, c_tickMax);
         run.tickEvery = every <= 0 ? 0 : (uint32_t)std::max<lua_Integer>(every, c_tickMin);
         run.tickLast = lv_tick_get();
         return 0;
@@ -361,7 +435,9 @@ struct PluginApi {
     // jinx.sys.title(text): what the top of the screen says
     static int sysTitle(lua_State *L)
     {
-        run.title = std::string(luaL_checkstring(L, 1)).substr(0, 24);
+        size_t length = 0;
+        const char *text = luaL_checklstring(L, 1, &length);
+        run.title = std::string(text, std::min<size_t>(length, 24)).c_str();
         return 0;
     }
 
@@ -549,13 +625,109 @@ struct PluginApi {
     static int print(lua_State *L)
     {
         const int count = lua_gettop(L);
-        for (int i = 1; i <= count; i++)
-            luaL_tolstring(L, i, nullptr); // the texts stay on the stack, above the arguments
-        std::string line;
-        for (int i = 1; i <= count; i++)
-            line += (i > 1 ? " " : "") + std::string(lua_tostring(L, count + i));
-        ILOG_INFO("plugin %s: %s", run.id.c_str(), line.substr(0, 160).c_str());
+        char line[161];
+        size_t used = 0;
+        for (int i = 1; i <= count; i++) {
+            // one text at a time, and off the stack again: a call can have more arguments than the stack has
+            // room for their texts as well
+            size_t length = 0;
+            const char *text = luaL_tolstring(L, i, &length);
+            if (i > 1 && used < sizeof(line) - 1)
+                line[used++] = ' ';
+            length = std::min(length, sizeof(line) - 1 - used);
+            memcpy(line + used, text, length);
+            used += length;
+            lua_pop(L, 1);
+        }
+        line[used] = '\0';
+        ILOG_INFO("plugin %s: %s", run.id.c_str(), line);
         return 0;
+    }
+
+    static int results(lua_State *L, int, lua_KContext)
+    {
+        return lua_gettop(L);
+    }
+
+    // hands a call on to the function of Lua that the one called stands in for, which it keeps with it; a
+    // coroutine may yield in there
+    static int original(lua_State *L)
+    {
+        lua_pushvalue(L, lua_upvalueindex(1));
+        lua_insert(L, 1);
+        lua_callk(L, lua_gettop(L) - 1, LUA_MULTRET, 0, results);
+        return results(L, LUA_OK, 0);
+    }
+
+    // coroutine.create and coroutine.wrap: a thread counts its instructions by itself, from zero. A plugin that
+    // kept making threads would never be looked at, so making one is a look at the budget.
+    static int newThread(lua_State *L)
+    {
+        if (++run.looks > c_budget)
+            return luaL_error(L, "took too long");
+        return original(L);
+    }
+
+    // setmetatable: not with __gc. Lua runs that with the hook turned off, so nothing would end it.
+    static int setMetatable(lua_State *L)
+    {
+        if (lua_istable(L, 2)) {
+            lua_pushliteral(L, "__gc");
+            if (lua_rawget(L, 2) != LUA_TNIL)
+                return luaL_error(L, "__gc is not for plugins");
+            lua_pop(L, 1);
+        }
+        return original(L);
+    }
+
+    // The message function of an xpcall(): the plugin's own, but not once the budget is spent, and not a second
+    // time. Lua calls it inside the failing call, so for an error of its own it would be called again, and
+    // again for the next: each call deeper on the stack of the display's task, which is not made for that.
+    static int message(lua_State *L)
+    {
+        if (run.looks > c_budget || lua_toboolean(L, lua_upvalueindex(2)))
+            return 1; // the message as it is
+        lua_pushboolean(L, true);
+        lua_replace(L, lua_upvalueindex(2));
+        lua_pushvalue(L, lua_upvalueindex(1));
+        lua_insert(L, 1);
+        lua_call(L, 1, 1);
+        return 1;
+    }
+
+    static int xpcall(lua_State *L)
+    {
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        lua_pushvalue(L, 2);
+        lua_pushboolean(L, false); // whether it was called
+        lua_pushcclosure(L, message, 2);
+        lua_replace(L, 2);
+        return original(L);
+    }
+
+    // What the view asks of a plugin, as one call that can fail: to look the function up can run code of the
+    // plugin (a metatable of its globals), and that and the text of an argument need memory. On the stack are
+    // the arguments and, last, the name; a text among the arguments comes as a pointer and is made a string
+    // here. Gives the function's result, and whether there was such a function.
+    static int call(lua_State *L)
+    {
+        const char *name = (const char *)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        const int arguments = lua_gettop(L);
+        for (int i = 1; i <= arguments; i++) {
+            if (lua_islightuserdata(L, i)) {
+                lua_pushstring(L, (const char *)lua_touserdata(L, i));
+                lua_replace(L, i);
+            }
+        }
+        if (lua_getglobal(L, name) != LUA_TFUNCTION) {
+            lua_pushboolean(L, false);
+            return 2;
+        }
+        lua_insert(L, 1);
+        lua_call(L, arguments, 1);
+        lua_pushboolean(L, true);
+        return 2;
     }
 
     static void table(lua_State *L, const char *name, const luaL_Reg *functions)
@@ -582,6 +754,20 @@ struct PluginApi {
         }
         lua_pushcfunction(L, print);
         lua_setglobal(L, "print");
+        // what would get past the budget
+        lua_getglobal(L, "setmetatable");
+        lua_pushcclosure(L, setMetatable, 1);
+        lua_setglobal(L, "setmetatable");
+        lua_getglobal(L, "xpcall");
+        lua_pushcclosure(L, xpcall, 1);
+        lua_setglobal(L, "xpcall");
+        lua_getglobal(L, LUA_COLIBNAME);
+        for (const char *name : {"create", "wrap"}) {
+            lua_getfield(L, -1, name);
+            lua_pushcclosure(L, newThread, 1);
+            lua_setfield(L, -2, name);
+        }
+        lua_pop(L, 1);
 
         static const luaL_Reg ui[] = {{"text", uiText},     {"rect", uiRect}, {"frame", uiFrame},   {"circle", uiCircle},
                                       {"line", uiLine},     {"row", uiRow},   {"hint", uiHint},     {"size", uiSize},
@@ -662,18 +848,19 @@ bool KeyboardView_320x240::pluginCall(const char *function, int arguments, bool 
     if (!L) {
         return false;
     }
-    if (lua_getglobal(L, function) != LUA_TFUNCTION) {
-        lua_pop(L, 1 + arguments);
-        return false;
-    }
-    lua_insert(L, -1 - arguments);
     run.looks = 0;
     PluginApi::view = this;
-    if (lua_pcall(L, arguments, wantResult ? 1 : 0, 0) != LUA_OK) {
-        pluginFailed(lua_tostring(L, -1));
+    // nothing out here may fail, for nothing would catch it: these three need no memory and run no code
+    lua_pushcfunction(L, PluginApi::call);
+    lua_insert(L, -1 - arguments);
+    lua_pushlightuserdata(L, (void *)function);
+    if (lua_pcall(L, arguments + 1, 2, 0) != LUA_OK) {
+        pluginFailed(errorText(L));
         return false;
     }
-    return true;
+    const bool found = lua_toboolean(L, -1);
+    lua_pop(L, found && wantResult ? 1 : 2);
+    return found;
 }
 
 /**
@@ -710,6 +897,7 @@ void KeyboardView_320x240::stopPlugin(bool orderly)
     }
     lua_close(run.lua);
     run.lua = nullptr;
+    releaseLines(content);
     run.lines.clear();
     run.store.clear();
     run.storeChanged = false;
@@ -785,17 +973,17 @@ void KeyboardView_320x240::openPlugin(size_t index)
     });
     run.looks = 0;
     if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        pluginFailed(lua_tostring(L, -1));
+        pluginFailed(errorText(L));
         return;
     }
     // text only: a file of compiled code is not checked by Lua and could do anything
     if (luaL_loadbufferx(L, source.data(), source.size(), ("=" + info.id).c_str(), "t") != LUA_OK) {
-        pluginFailed(lua_tostring(L, -1));
+        pluginFailed(errorText(L));
         return;
     }
     run.looks = 0;
     if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        pluginFailed(lua_tostring(L, -1));
+        pluginFailed(errorText(L));
         return;
     }
     pluginCall("on_open", 0, false);
@@ -851,7 +1039,7 @@ void KeyboardView_320x240::pluginKey(uint32_t key, bool held)
         text[0] = (char)key;
     else
         return;
-    lua_pushstring(run.lua, name);
+    lua_pushlightuserdata(run.lua, (void *)name); // made a string inside the call, where having no memory for it is caught
     pluginCall("on_key", 1, false);
     pluginAfter();
     dirty = true;

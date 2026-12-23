@@ -188,7 +188,9 @@ void KeyboardView_320x240::wifiTask(void)
     if (server) {
         server->poll(c_uploadBudget);
         // new town data is arriving: the old file must not be read on through a handle that is no longer its own
-        if (server->busy() && server->file() == "/geo/towns.bin" && towns.state() != TownIndex::State::Closed) {
+        // the card does not tell upper case from lower: any spelling of the name is that file
+        if (server->busy() && strcasecmp(server->file().c_str(), "/geo/towns.bin") == 0 &&
+            towns.state() != TownIndex::State::Closed) {
             towns.close();
             ownTownKnown = false;
             townCache.clear();
@@ -583,10 +585,13 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
     case Setting::FileMenu:
         if (value == 1 && target < fileNames.size() && ensureStorage()) {
             const std::string full = joined(filesPath, fileNames[target]);
-            if (server && server->busy() && server->file() == full) {
+            const bool part = full.size() > 5 && strcasecmp(full.c_str() + full.size() - 5, ".part") == 0;
+            if (server && server->busy() && strcasecmp(server->file().c_str(), full.c_str()) == 0) {
                 toast("This file is arriving right now"); // deleted under the upload it would damage the card's file system
+            } else if (part && mapregions::progress().running) {
+                toast("A download is writing this file"); // the same: a map download writes to a .part file it holds open
             } else {
-                if (full == "/geo/towns.bin")
+                if (strcasecmp(full.c_str(), "/geo/towns.bin") == 0)
                     towns.close(); // the town data is read through an open file
                 toast(storage->remove(full.c_str()) ? "Deleted" : "Could not delete it");
             }

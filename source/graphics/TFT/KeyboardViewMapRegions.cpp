@@ -230,13 +230,14 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         for (const mapregions::Area &a : areaList)
             items.push_back(a.name + ", " + megabytes(a.mapBytes()));
         openPicker(Setting::MapArea, countryList[value].name.c_str(), std::move(items), {}, -1,
-                   "Sizes: contours and hillshade");
+                   "Sizes: contour lines; the hillshade is looked up when you pick one");
         return true;
     }
     case Setting::MapArea: {
         if (value >= areaList.size())
             return true;
         areaChosen = value;
+        mapregions::hillshade(areaList[value]); // its pieces, where Contournado has made them
         const mapregions::Area &a = areaList[value];
         const uint32_t tiles = mapregions::openFreeMapTiles(a.west, a.south, a.east, a.north);
         char ofm[96];

@@ -71,4 +71,14 @@
 #include "../../../lua/ltablib.c"
 #include "../../../lua/lutf8lib.c"
 
+/*
+ * A hook that ends a call with an error leaves hooks off in the thread it was called in: for the message
+ * function of an xpcall(), and, when the error ends a coroutine, for the __close functions that it still owes.
+ * The hook that keeps the plugins' budget turns them on again before it fails, so that it sees those too.
+ */
+void jinx_lua_hooks_on(lua_State *L)
+{
+    L->allowhook = 1;
+}
+
 #endif

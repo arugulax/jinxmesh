@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 
 namespace
@@ -13,6 +14,11 @@ constexpr int c_size = VectorMap::c_tile;
 constexpr int c_extent = 4096;       // units across a cell
 constexpr uint8_t c_overZoom = 2;    // zooms past the last one of the finest level that are still drawn
 constexpr uint32_t c_maxCell = 3 << 19; // bytes; a cell larger than this is not one of ours
+// What a file may make of its bytes: a point of two bytes becomes many more in memory, so what is read is cut off
+// far above anything a map of ours holds, before a broken or hostile file takes all the memory there is.
+constexpr size_t c_maxCollected = 8192 * 4; // numbers collect() adds for one cell: four a stretch of a line
+constexpr size_t c_maxParts = 16384;        // parts (rings, lines) of one feature of a vector tile
+constexpr size_t c_maxRingPoints = 100000;  // and the points of all of them
 constexpr int c_nameReach = 110;     // pixels a name may reach from its place
 
 uint16_t rgb(uint32_t color)
@@ -656,7 +662,8 @@ uint32_t VectorMap::collect(uint8_t kind, double mx, double my, int dx, int dy, 
     if (!data)
         return weight;
     Reader in(data->data(), data->size());
-    while (in.more()) {
+    const size_t most = out.size() + c_maxCollected;
+    while (in.more() && out.size() < most) {
         const uint8_t found = in.byte();
         if (found != kind) {
             skip(in, found);
@@ -667,7 +674,7 @@ uint32_t VectorMap::collect(uint8_t kind, double mx, double my, int dx, int dy, 
             break;
         int32_t ux = 0, uy = 0;
         double beforeX = 0, beforeY = 0;
-        for (uint32_t i = 0; i < count && in.good(); i++) {
+        for (uint32_t i = 0; i < count && in.good() && out.size() < most; i++) {
             ux += in.zigzag();
             uy += in.zigzag();
             const double x = (cx + ux / (double)c_extent) / across, y = (cy + uy / (double)c_extent) / across;
@@ -717,7 +724,12 @@ const std::vector<uint8_t> *VectorMap::cell(uint8_t level, uint32_t x, uint32_t 
     oldest->data.clear();
     if (length == 0 || length > c_maxCell)
         return nullptr;
-    oldest->data.resize(length);
+    // the length is the file's: when the memory is not there for it, the cell is left out, rather than an abort
+    try {
+        oldest->data.resize(length);
+    } catch (const std::bad_alloc &) {
+        return nullptr;
+    }
     if (!reader(offset, oldest->data.data(), length)) {
         oldest->data.clear();
         return nullptr;
@@ -862,9 +874,12 @@ bool VectorMap::render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool
                             for (int col = -row; col <= row; col++)
                                 canvas.dot(at.x + col, at.y - 2 + row, ink);
                         char line[64];
+                        // snprintf tells the length asked for, which a long name takes past the buffer
                         int n = snprintf(line, sizeof(line), "%.*s", (int)length, text);
+                        n = std::max(0, std::min<int>(n, (int)sizeof(line) - 1));
                         if (number && z >= 14)
                             n += snprintf(line + n, sizeof(line) - n, " %u'", (unsigned)number);
+                        n = std::min<int>(n, (int)sizeof(line) - 1);
                         const int w = Canvas::textWidth(vectormapfont::small, line, (size_t)n);
                         canvas.text(vectormapfont::small, at.x - w / 2, at.y + 4, line, (size_t)n, ink, rim);
                     } else if (large) {
@@ -1178,16 +1193,24 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
         rings.clear();
         Reader g(f.geometry, f.geometryLength);
         int32_t cx = 0, cy = 0;
-        while (g.more()) {
+        size_t ringPoints = 0;
+        bool full = false; // more parts or points than a feature may have: what there is so far is drawn
+        while (g.more() && !full) {
             const uint32_t command = g.varint(), id = command & 7, count = command >> 3;
             if (id == 1 || id == 2) {
                 for (uint32_t i = 0; i < count && g.good(); i++) {
+                    if (ringPoints >= c_maxRingPoints || (id == 1 && rings.size() >= c_maxParts)) {
+                        full = true;
+                        break;
+                    }
                     cx += g.zigzag();
                     cy += g.zigzag();
                     if (id == 1)
                         rings.emplace_back();
-                    if (!rings.empty())
+                    if (!rings.empty()) {
                         rings.back().push_back(toFine(cx, cy));
+                        ringPoints++;
+                    }
                 }
             } else if (id != 7) {
                 break;
@@ -1229,7 +1252,9 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                        rim = rgb(palette.halo);
         const bool large = (f.kind == City || f.kind == Town) && z >= 10;
         char line[64];
+        // snprintf tells the length asked for, which a long name takes past the buffer
         int n = snprintf(line, sizeof(line), "%s", f.name.c_str());
+        n = std::max(0, std::min<int>(n, (int)sizeof(line) - 1));
         if (f.kind == Peak && f.number && z >= 14)
             n += snprintf(line + n, sizeof(line) - n, " %d'", (int)f.number);
         n = std::min<int>(n, (int)sizeof(line) - 1);

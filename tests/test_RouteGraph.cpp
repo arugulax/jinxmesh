@@ -179,3 +179,21 @@ TEST_CASE("RouteGraph refuses what is not road data and positions far from any w
     bytes[0] = 'X';
     CHECK(graph.open(reader(bytes)) == RouteGraph::State::NotRoadData);
 }
+
+TEST_CASE("RouteGraph gives up a file whose tables do not add up")
+{
+    const uint32_t offCells = 68, offVertices = offCells + 8 * 2;
+    // the edges of A run backwards
+    std::vector<uint8_t> bytes = village();
+    bytes[offVertices + 8] = 5;
+    RouteGraph graph;
+    REQUIRE(graph.open(reader(bytes)) == RouteGraph::State::Ok);
+    CHECK(graph.begin(A, C, RouteGraph::Mode::Car) == RouteGraph::Progress::NoWayNearStart);
+    // both cells claim all the vertices
+    bytes = village();
+    bytes[offCells + 4] = 4;
+    bytes[offCells + 8] = 0;
+    bytes[offCells + 12] = 4;
+    REQUIRE(graph.open(reader(bytes)) == RouteGraph::State::Ok);
+    CHECK(graph.begin(A, C, RouteGraph::Mode::Car) == RouteGraph::Progress::NoWayNearStart);
+}

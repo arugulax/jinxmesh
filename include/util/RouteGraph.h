@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,19 @@ class RouteGraph
         using value_type = T;
         Big() = default;
         template <class U> Big(const Big<U> &) {}
-        T *allocate(size_t n) { return static_cast<T *>(RouteGraph::bigAllocate(n * sizeof(T))); }
+        // a vector writes through what it is handed: no memory is told the way it expects
+        T *allocate(size_t n)
+        {
+            void *memory = RouteGraph::bigAllocate(n * sizeof(T));
+            if (!memory) {
+#if defined(__cpp_exceptions)
+                throw std::bad_alloc();
+#else
+                abort(); // a build without exceptions: as the standard allocator ends there
+#endif
+            }
+            return static_cast<T *>(memory);
+        }
         void deallocate(T *p, size_t) { RouteGraph::bigRelease(p); }
         template <class U> bool operator==(const Big<U> &) const { return true; }
         template <class U> bool operator!=(const Big<U> &) const { return false; }

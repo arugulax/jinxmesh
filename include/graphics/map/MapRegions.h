@@ -27,6 +27,7 @@ struct Area {
     std::string code, name, made;
     double west = 0, south = 0, east = 0, north = 0;
     std::vector<File> files;
+    bool shadeAsked = false;       // hillshade() was asked for this area's pieces
     uint64_t mapBytes(void) const; // the contour lines, elevation and hillshade, the files the device uses
 };
 struct Installed {
@@ -50,6 +51,8 @@ void setStorage(IStorage *storage);
 // sources; false and error set on failure (no Wi-Fi, no answer)
 bool countries(std::vector<Country> &out, std::string &error);
 bool areas(const Country &country, std::vector<Area> &out, std::string &error);
+// adds Contournado's hillshade pieces of an area to its files, where it has made them; asked once an area
+void hillshade(Area &area);
 // the regions on the card
 std::vector<Installed> installed(void);
 // starts the download of Contournado's files of an area (contour lines, elevation)

@@ -51,34 +51,62 @@ namespace
  */
 constexpr int c_tries = 4;
 
+/**
+ * The waits run inside a file call, with the bus held that the display and the radio share. A card that is
+ * pulled or dead fails every try of every call, and a screen that reads many files would hold the bus for
+ * seconds. So after a round that failed to its end, the calls of the next seconds get one try each.
+ */
+constexpr uint32_t c_gaveUpTime = 3000; // ms
+uint32_t gaveUpAt = 0;                  // millis() of the last round that failed to its end; 0: none
+
+int triesNow(void)
+{
+    return gaveUpAt && millis() - gaveUpAt < c_gaveUpTime ? 1 : c_tries;
+}
+
+void gaveUp(void)
+{
+    const uint32_t time = millis();
+    gaveUpAt = time ? time : 1;
+}
+
 DSTATUS retryStatus(uint8_t pdrv)
 {
+    const int tries = triesNow();
     DSTATUS status = ff_sd_status(pdrv);
-    for (int i = 1; i < c_tries && (status & STA_NOINIT); i++) {
+    for (int i = 1; i < tries && (status & STA_NOINIT); i++) {
         delay(20 * i);
         status = ff_sd_status(pdrv);
     }
+    if (tries > 1 && (status & STA_NOINIT))
+        gaveUp();
     return status;
 }
 
 DRESULT retryRead(uint8_t pdrv, uint8_t *buffer, uint32_t sector, unsigned count)
 {
+    const int tries = triesNow();
     DRESULT result = ff_sd_read(pdrv, buffer, sector, count);
-    for (int i = 1; i < c_tries && result == RES_ERROR; i++) {
+    for (int i = 1; i < tries && result == RES_ERROR; i++) {
         delay(20 * i);
         result = ff_sd_read(pdrv, buffer, sector, count);
     }
+    if (tries > 1 && result == RES_ERROR)
+        gaveUp();
     return result;
 }
 
 DRESULT retryWrite(uint8_t pdrv, const uint8_t *buffer, uint32_t sector, unsigned count)
 {
+    const int tries = triesNow();
     DRESULT result = ff_sd_write(pdrv, buffer, sector, count);
-    for (int i = 1; i < c_tries && result == RES_ERROR; i++) {
+    for (int i = 1; i < tries && result == RES_ERROR; i++) {
         ILOG_WARN("card write of %u sectors at %u failed, try %d", count, (unsigned)sector, i + 1);
         delay(20 * i);
         result = ff_sd_write(pdrv, buffer, sector, count);
     }
+    if (tries > 1 && result == RES_ERROR)
+        gaveUp();
     return result;
 }
 
@@ -87,6 +115,7 @@ void patientCard(uint8_t pdrv)
     static const ff_diskio_impl_t impl = {
         .init = &ff_sd_initialize, .status = &retryStatus, .read = &retryRead, .write = &retryWrite, .ioctl = &ff_sd_ioctl};
     if (pdrv != 0xFF) {
+        gaveUpAt = 0; // a card that was just mounted is a new start
         ff_diskio_register(pdrv, &impl);
         ILOG_INFO("card on drive %u: reads and writes are tried again when they fail", pdrv);
     }

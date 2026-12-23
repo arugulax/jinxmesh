@@ -381,6 +381,12 @@ void KeyboardView_320x240::handleTak(const meshtastic_MeshPacket &p)
 {
     if (!prefs.takMode || p.from == ownNode || p.decoded.payload.size < 2)
         return;
+    // With a channel chosen for the team, the team is whoever has that channel's key. A packet that came on
+    // another channel is not the team's: the public channel's key is everyone's, and a packet under it can
+    // name any node as its sender. One that was encrypted to this device alone is its sender's for certain.
+    if (prefs.takChannel < c_max_channels && channelInfo[prefs.takChannel].enabled && p.channel != prefs.takChannel &&
+        !(p.pki_encrypted && p.to == ownNode))
+        return;
     const uint8_t flags = p.decoded.payload.bytes[0];
     const uint8_t *body = p.decoded.payload.bytes + 1;
     size_t length = p.decoded.payload.size - 1;
@@ -594,6 +600,7 @@ void KeyboardView_320x240::demoTeam(void)
         meshtastic_MeshPacket mesh = meshtastic_MeshPacket_init_zero;
         mesh.from = from;
         mesh.to = UINT32_MAX;
+        mesh.channel = prefs.takChannel < c_max_channels ? prefs.takChannel : 0; // the team's channel, else the first
         mesh.rx_time = now() - 120;
         mesh.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
         mesh.decoded.portnum = meshtastic_PortNum_ATAK_PLUGIN_V2;
@@ -614,6 +621,7 @@ void KeyboardView_320x240::demoTeam(void)
         meshtastic_MeshPacket mesh = meshtastic_MeshPacket_init_zero;
         mesh.from = 0x4be6c36a;
         mesh.to = UINT32_MAX;
+        mesh.channel = prefs.takChannel < c_max_channels ? prefs.takChannel : 0; // the team's channel, else the first
         mesh.rx_time = now() - 300;
         mesh.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
         mesh.decoded.portnum = meshtastic_PortNum_ATAK_PLUGIN_V2;
@@ -1035,12 +1043,24 @@ void KeyboardView_320x240::handleInvite(const meshtastic_MeshPacket &p)
             return;
         team = false;
     }
+    // The question on the screen is about the invitation it names. One that comes in while it is open would be
+    // what "Join" takes without ever having been shown, so it is turned away; its sender can send it again.
+    if (menu == Menu::Pick && popup.what == Setting::TakJoin && takInvite.from) {
+        ILOG_WARN("channel of %08x ignored: another one is being answered", (unsigned)p.from);
+        return;
+    }
     takInvite.from = p.from;
     takInvite.team = team;
     takInvite.settings = settings;
-    playAlarm();
-    if (screenOff)
-        displaydriver->forceWakeup();
+    // any node whose key is known can send one, so how often it may sound and wake the screen is limited
+    static uint32_t sounded = 0; // the tick an invitation last sounded at; 0: never
+    const uint32_t tick = lv_tick_get() ? lv_tick_get() : 1;
+    if (!sounded || tick - sounded >= c_alarmAnyMs) {
+        sounded = tick;
+        playAlarm();
+        if (screenOff)
+            displaydriver->forceWakeup();
+    }
     // asked right away when nothing else is going on; in any case it waits on the Team screen
     toast(team ? ("Team invitation from " + chatName(p.from) + ": Apps, Team").c_str()
                : ("Channel from " + chatName(p.from) + ": Settings, Channels").c_str(),
@@ -1185,9 +1205,14 @@ void KeyboardView_320x240::loadTeamFile(void)
         if (line.rfind("name=", 0) == 0) {
             strncpy(settings.name, line.c_str() + 5, sizeof(settings.name) - 1);
         } else if (line.rfind("key=", 0) == 0) {
+            // A key of 32 bytes is 44 characters, and the decoder writes all it is given: a longer line is
+            // no key, and what was decoded goes to the channel only when it has the size of one.
+            uint8_t key[36];
             uint16_t size = 0;
-            if (base64ToPsk(line.substr(4), settings.psk.bytes, size))
+            if (line.size() - 4 <= 44 && base64ToPsk(line.substr(4), key, size) && (size == 16 || size == 32)) {
+                memcpy(settings.psk.bytes, key, size);
                 settings.psk.size = size;
+            }
         }
     }
     if (!settings.name[0] || (settings.psk.size != 16 && settings.psk.size != 32)) {

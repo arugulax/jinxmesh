@@ -3,6 +3,14 @@
 #include "util/ILog.h"
 #include "lvgl.h"
 #include <cstring>
+#include <new>
+
+namespace
+{
+// lengths come from the file: none of ours is near these, and a larger one is not asked of the memory
+constexpr uint32_t c_maxDirectory = 1024 * 1024;
+constexpr uint32_t c_maxTile = 4 * 1024 * 1024;
+} // namespace
 
 bool MvtArchive::open(Read reader, uint8_t type)
 {
@@ -43,8 +51,15 @@ bool MvtArchive::covers(double south, double west, double north, double east) co
 
 bool MvtArchive::directory(uint64_t offset, uint32_t length, pmtiles::directory &out)
 {
-    std::vector<uint8_t> raw(length);
-    if (!length || !read(offset, raw.data(), length))
+    if (!length || length > c_maxDirectory)
+        return false;
+    std::vector<uint8_t> raw;
+    try {
+        raw.resize(length);
+    } catch (const std::bad_alloc &) {
+        return false; // no memory for it now: no tile, rather than an abort
+    }
+    if (!read(offset, raw.data(), length))
         return false;
     if (header.internal_compression == pmtiles::COMPRESSION_GZIP) {
         size_t size = 0;
@@ -73,7 +88,14 @@ bool MvtArchive::tile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &o
             return false;
         if (entry.run_length > 0) {
             // the tile itself
-            std::vector<uint8_t> raw(entry.length);
+            if (entry.length > c_maxTile)
+                return false;
+            std::vector<uint8_t> raw;
+            try {
+                raw.resize(entry.length);
+            } catch (const std::bad_alloc &) {
+                return false; // no memory for it now: no tile, rather than an abort
+            }
             if (!read(header.tile_data_offset + entry.offset, raw.data(), entry.length))
                 return false;
             const bool gzipped = raw.size() > 2 && raw[0] == 0x1f && raw[1] == 0x8b;
@@ -85,9 +107,14 @@ bool MvtArchive::tile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &o
             uint8_t *plain = decompressGzip(raw.data(), raw.size(), size);
             if (!plain)
                 return false;
-            out.assign(plain, plain + size);
+            bool kept = true;
+            try {
+                out.assign(plain, plain + size);
+            } catch (const std::bad_alloc &) {
+                kept = false;
+            }
             lv_free(plain);
-            return true;
+            return kept;
         }
         // a leaf directory
         const uint64_t at = header.leaf_dirs_offset + entry.offset;

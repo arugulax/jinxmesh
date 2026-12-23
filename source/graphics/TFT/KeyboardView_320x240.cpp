@@ -1227,6 +1227,10 @@ void KeyboardView_320x240::updateNode(uint32_t nodeNum, uint8_t channel, const m
 void KeyboardView_320x240::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int32_t alt, uint32_t sats,
                                           uint32_t precision)
 {
+    // What is not on the globe is no position: the map's projection and the distances have no answer for it,
+    // and a packet can carry any number.
+    if (lat < -900000000 || lat > 900000000 || lon < -1800000000 || lon > 1800000000)
+        return;
     NodePosition position;
     position.known = true;
     position.latitude = lat;

@@ -103,6 +103,9 @@ bool parseCoordinates(const std::string &text, int32_t &latitude, int32_t &longi
     for (int i = 0; i < 2; i++)
         if (letter[i])
             value[i] = (letter[i] == 'S' || letter[i] == 'W') ? -fabs(value[i]) : fabs(value[i]);
+    // "-nan" is a number to strtod and passes every comparison
+    if (!std::isfinite(value[0]) || !std::isfinite(value[1]))
+        return false;
     if (fabs(value[0]) > 90.0 || fabs(value[1]) > 180.0 || (value[0] == 0.0 && value[1] == 0.0))
         return false;
     latitude = (int32_t)lround(value[0] * 1e7);
@@ -118,6 +121,24 @@ std::string fileName(const std::string &name)
         if (isalnum((unsigned char)c) || c == ' ' || c == '-' || c == '_')
             out += c;
     return trimmed(out.substr(0, 28));
+}
+
+/**
+ * The name of a stop as a line of a route file can hold it: no line end or other control character (a
+ * waypoint's name comes from the radio and may hold any), no comma, 24 letters.
+ */
+std::string stopName(const std::string &name)
+{
+    std::string out;
+    for (char c : name)
+        if ((unsigned char)c >= 0x20)
+            out += c == ',' ? ' ' : c;
+    out = trimmed(out);
+    // cut to the length, but never inside a character
+    size_t keep = std::min<size_t>(out.size(), 24);
+    while (keep > 0 && keep < out.size() && ((uint8_t)out[keep] & 0xC0) == 0x80)
+        keep--;
+    return trimmed(out.substr(0, keep));
 }
 
 std::string coordinateText(int32_t latitude, int32_t longitude)
@@ -660,10 +681,13 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
             return true;
         routeChosen = Stop{waypoints[value].latitude, waypoints[value].longitude, waypoints[value].name};
         if (planAdding) {
+            routeChosen.name = stopName(routeChosen.name);
+            if (routeChosen.name.empty())
+                routeChosen.name = "Stop " + std::to_string(planStops.size() + 1);
             if (planStops.size() < c_maxStops)
                 planStops.push_back(routeChosen);
-            if (!planName.empty())
-                planSave();
+            if (!planName.empty() && !planSave())
+                toast("It could not be saved: is the card in?");
             openPlan();
         } else {
             openPicker(Setting::RouteMode, routeChosen.name.c_str(), {"By road, driving", "On foot, roads and trails"}, {0, 1}, -1,
@@ -765,8 +789,8 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
         else if (value == 2 && target + 1 < planStops.size())
             std::swap(planStops[target], planStops[target + 1]);
         planRunning = false; // the order it was followed in is no more
-        if (!planName.empty())
-            planSave();
+        if (!planName.empty() && !planSave())
+            toast("It could not be saved: is the card in?");
         openPlan();
         return true;
     }
@@ -1085,16 +1109,28 @@ bool KeyboardView_320x240::planSave(void)
     storage->mkdir("/apps");
     storage->mkdir(c_planFolder);
     const std::string path = std::string(c_planFolder) + "/" + planName + ".txt";
-    std::unique_ptr<IFile> file = storage->open(path.c_str(), OpenMode::Write);
-    if (!file)
-        return false;
+    // written beside the route and put in its place once all of it is there: a card that fails or is pulled
+    // half way leaves the route as it was
+    const std::string part = path + ".part";
     bool good = true;
-    for (const Stop &stop : planStops) {
-        char line[96];
-        const int n = snprintf(line, sizeof(line), "%.6f,%.6f,%s\n", stop.latitude * 1e-7, stop.longitude * 1e-7, stop.name.c_str());
-        good = good && file->write(line, (uint32_t)n) == n;
+    {
+        std::unique_ptr<IFile> file = storage->open(part.c_str(), OpenMode::Write);
+        if (!file)
+            return false;
+        for (const Stop &stop : planStops) {
+            char line[96];
+            // snprintf tells the length the line would have had: never more than there is
+            const int n = std::min<int>(
+                snprintf(line, sizeof(line), "%.6f,%.6f,%s\n", stop.latitude * 1e-7, stop.longitude * 1e-7, stop.name.c_str()),
+                (int)sizeof(line) - 1);
+            good = good && n > 0 && file->write(line, (uint32_t)n) == n;
+        }
+    } // closed before it is moved
+    if (!good) {
+        storage->remove(part.c_str());
+        return false;
     }
-    return good;
+    return storage->rename(part.c_str(), path.c_str());
 }
 
 bool KeyboardView_320x240::planLoad(const std::string &name)
@@ -1156,8 +1192,8 @@ bool KeyboardView_320x240::routeEdit(Setting what, const std::string &text, uint
         routeChosen.name = name.empty() ? "Stop " + std::to_string(planStops.size() + 1) : name;
         if (planStops.size() < c_maxStops)
             planStops.push_back(routeChosen);
-        if (!planName.empty())
-            planSave();
+        if (!planName.empty() && !planSave())
+            toast("It could not be saved: is the card in?");
         openPlan();
         return true;
     }
@@ -1225,8 +1261,8 @@ void KeyboardView_320x240::routeCommand(const std::string &raw)
         break;
     case 'S':
         if (place(stop, after) && planStops.size() < c_maxStops) {
-            std::replace(after.begin(), after.end(), ',', ' ');
-            stop.name = after.empty() ? "Stop " + std::to_string(planStops.size() + 1) : after.substr(0, 24);
+            after = stopName(after);
+            stop.name = after.empty() ? "Stop " + std::to_string(planStops.size() + 1) : after;
             planStops.push_back(stop);
         } else {
             toast("The page sent a stop that is none: left out", 3000);

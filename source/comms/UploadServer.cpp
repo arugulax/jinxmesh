@@ -144,6 +144,9 @@ std::string cleanPath(const std::string &asked)
             continue;
         if (part == "..")
             return "";
+        // the card drops dots and blanks at the end of a name: the file written would not be the one the path names
+        if (part.back() == '.' || part.back() == ' ')
+            return "";
         for (unsigned char c : part) {
             if (c < 0x20 || c == 0x7F || strchr("\\:*?\"<>|", c))
                 return "";
@@ -303,13 +306,20 @@ struct UploadServer::Impl {
                 reply(403, wrongCodes >= c_wrongCodes ? "Too many wrong codes, start receiving again on the radio" : "Wrong code");
             close();
         } else if ((method == "PUT" || method == "POST") && target == "/upload") {
-            const std::string lengthText = headerValue(header, "content-length:");
-            const uint64_t waiting = lengthText.empty() ? 0 : strtoull(lengthText.c_str(), nullptr, 10);
-            const uint64_t left = waiting > rest.size() ? waiting - rest.size() : 0;
+            std::string lengthText = headerValue(header, "content-length:");
+            while (!lengthText.empty() && (lengthText.back() == ' ' || lengthText.back() == '\t'))
+                lengthText.pop_back();
             if (lengthText.empty()) {
                 refuse(411, "The upload has no length", 0);
                 return;
             }
+            // digits and nothing else: "abc" would count as 0 and empty the file, "-1" as more than any card holds
+            if (lengthText.size() > 15 || lengthText.find_first_not_of("0123456789") != std::string::npos) {
+                refuse(400, "The length of the upload is not a number", 0);
+                return;
+            }
+            const uint64_t waiting = strtoull(lengthText.c_str(), nullptr, 10);
+            const uint64_t left = waiting > rest.size() ? waiting - rest.size() : 0;
             if (!codeFits(parameter(query, "code"))) {
                 refuse(403, "Wrong code", left);
                 return;

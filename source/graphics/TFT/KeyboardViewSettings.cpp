@@ -721,8 +721,9 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         for (int i = 0; i < numRingtones; i++)
             add(ringtone[i].name, (uint32_t)i, alertTone == ringtone[i].rtttl);
         pickTones = ownTones();
+        // a file is only read while the tune in use is still looked for: not one when it is a tune from the list above
         for (size_t i = 0; i < pickTones.size(); i++)
-            add(pickTones[i], (uint32_t)(numRingtones + i), alertTone == tuneText(pickTones[i]));
+            add(pickTones[i], (uint32_t)(numRingtones + i), current < 0 && !alertTone.empty() && alertTone == tuneText(pickTones[i]));
         openPicker(Setting::AlertTone, "Notification tone", std::move(items), std::move(values), current,
                    "For a new message. You hear each as you move");
         break;
@@ -1813,6 +1814,16 @@ void KeyboardView_320x240::storeChannel(const meshtastic_Channel &ch)
         for (auto &[nodeNum, mask] : heardOn)
             mask = (uint8_t)((mask & ~bit) | (from >= 0 && (mask & (1u << from)) ? bit : 0));
         moved = true;
+        // a question that is open about this slot was asked of the channel before: a phone may have deleted that
+        // one and moved the next up, and the answer would delete, rename or hand out the wrong channel
+        if (menu != Menu::None && popup.target == (uint32_t)ch.index &&
+            (popup.what == Setting::ChannelMenu || popup.what == Setting::ChannelName || popup.what == Setting::ChannelKey ||
+             popup.what == Setting::ChannelKeyText || popup.what == Setting::ChannelDelete ||
+             popup.what == Setting::ChannelSendNode || popup.what == Setting::ChannelTone ||
+             popup.what == Setting::ChannelPosition)) {
+            closeMenu();
+            toast("That channel changed");
+        }
     }
     const meshtastic_ChannelSettings before = channelsStored[ch.index].settings;
     const bool sameKey =

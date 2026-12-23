@@ -49,14 +49,27 @@ void KeyboardView_320x240::handleStoreForward(const meshtastic_MeshPacket &p)
     pb_istream_t stream = pb_istream_from_buffer(p.decoded.payload.bytes, p.decoded.payload.size);
     if (!pb_decode(&stream, &meshtastic_StoreAndForward_msg, &sf))
         return;
+    // A server said that it is there. The list is kept short, the one heard longest ago making room: a packet
+    // says itself whom it is from, and an entry for every number ever claimed would use up the memory.
+    const auto heard = [this](uint32_t from) {
+        if (sfServers.size() >= 32 && sfServers.find(from) == sfServers.end()) {
+            auto oldest = sfServers.begin();
+            for (auto it = sfServers.begin(); it != sfServers.end(); ++it) {
+                if (it->second < oldest->second)
+                    oldest = it;
+            }
+            sfServers.erase(oldest);
+        }
+        sfServers[from] = now();
+    };
     switch (sf.rr) {
     case meshtastic_StoreAndForward_RequestResponse_ROUTER_HEARTBEAT:
     case meshtastic_StoreAndForward_RequestResponse_ROUTER_PONG:
     case meshtastic_StoreAndForward_RequestResponse_ROUTER_STATS:
-        sfServers[p.from] = now(); // a server said that it is there
+        heard(p.from);
         break;
     case meshtastic_StoreAndForward_RequestResponse_ROUTER_HISTORY:
-        sfServers[p.from] = now();
+        heard(p.from);
         if (sf.which_variant == meshtastic_StoreAndForward_history_tag) {
             const uint32_t count = sf.variant.history.history_messages;
             sfExpected = count;

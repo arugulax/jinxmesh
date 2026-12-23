@@ -472,6 +472,7 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
     case Setting::RnsTcpPassphrase:
         // never shown again: typed anew each time
         openEditor(row.id, "Passphrase", "", 64, "None", "Empty takes it away. It is not shown again. After a restart");
+        popup.secret = true; // stars while it is typed, as for the Wi-Fi password
         return true;
     case Setting::RnsServer:
         if (have)

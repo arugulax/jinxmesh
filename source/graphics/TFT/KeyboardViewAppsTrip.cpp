@@ -92,6 +92,9 @@ std::string quoted(const std::string &text)
 {
     std::string out = "\"";
     for (const char c : text) {
+        // a spreadsheet runs a cell that starts like a formula, and a name comes from the radio: it stays text
+        if (out.size() == 1 && (c == '=' || c == '+' || c == '-' || c == '@'))
+            out += '\'';
         if (c == '"')
             out += '"';
         if ((unsigned char)c >= 0x20)

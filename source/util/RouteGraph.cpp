@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
 
 namespace
 {
@@ -13,6 +14,7 @@ constexpr double c_unit = 0.0111319;        // meters in 1e-7 degrees of latitud
 constexpr uint32_t c_weight = 10;           // of the straight-line bound, in eighths: 10 is 1.25
 constexpr uint32_t c_maxShape = 4096;       // points of one shape; the builder's are far shorter
 constexpr uint32_t c_maxName = 80;
+constexpr uint32_t c_maxDegree = 256;       // edges of one vertex; the builder's crossings have a handful
 constexpr double c_bearingBase = 12.0;      // meters of a way its direction is taken over
 constexpr float c_footSpeed = 1.25f;        // m/s
 
@@ -28,6 +30,13 @@ void (*releaser)(void *) = nullptr;
 uint32_t u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+// The edges of a vertex run from its first to that of the vertex after it. A file where that is not a short run
+// forwards is not ours, and walking it could take forever.
+bool soundRun(uint32_t first, uint32_t next)
+{
+    return next >= first && next - first <= c_maxDegree;
 }
 
 double metersBetween(RouteGraph::Point a, RouteGraph::Point b)
@@ -283,7 +292,7 @@ bool RouteGraph::shape(uint32_t from, const Edge &e, std::vector<Point> &out)
 bool RouteGraph::reverseOf(uint32_t from, const Edge &e, Edge &out)
 {
     Vertex v, next;
-    if (!vertex(e.target, v) || !vertex(e.target + 1, next))
+    if (!vertex(e.target, v) || !vertex(e.target + 1, next) || !soundRun(v.firstEdge, next.firstEdge))
         return false;
     for (uint32_t i = v.firstEdge; i < next.firstEdge; i++) {
         if (edge(i, out) && out.target == from && out.shape == e.shape && out.reversed() != e.reversed())
@@ -315,6 +324,9 @@ bool RouteGraph::snap(Point at, Mode mode, Snap &out)
     const double cellMeters = header.cell * c_unit * std::min(1.0, k); // the short side
     double best = 1e18;
     std::vector<Point> points;
+    // Cells share no vertices and vertices no edges: a file that has more of them looked at than it holds is not
+    // ours, and is given up before it holds the screen for good.
+    uint32_t seenVertices = 0, seenEdges = 0;
     for (uint32_t ring = 0; ring <= c_maxRings; ring++) {
         // a way through a cell has a vertex within one cell of it: one ring more than the best find is far away
         if (out.found && best < ((double)ring - 1.0) * cellMeters)
@@ -328,12 +340,15 @@ bool RouteGraph::snap(Point at, Mode mode, Snap &out)
                 if (!read(header.offCells + 8 * (uint32_t)(y * header.columns + x), raw, sizeof(raw)))
                     return false;
                 const uint32_t first = u32(raw), count = u32(raw + 4);
-                if (first > header.vertices || count > header.vertices - first)
+                if (first > header.vertices || count > header.vertices - first || count > header.vertices - seenVertices)
                     return false;
+                seenVertices += count;
                 for (uint32_t v = first; v < first + count; v++) {
                     Vertex here, next;
-                    if (!vertex(v, here) || !vertex(v + 1, next))
+                    if (!vertex(v, here) || !vertex(v + 1, next) || !soundRun(here.firstEdge, next.firstEdge) ||
+                        next.firstEdge - here.firstEdge > header.edges - seenEdges)
                         return false;
+                    seenEdges += next.firstEdge - here.firstEdge;
                     for (uint32_t i = here.firstEdge; i < next.firstEdge; i++) {
                         Edge e;
                         if (!edge(i, e))
@@ -609,7 +624,7 @@ RouteGraph::Progress RouteGraph::work(uint32_t milliseconds, uint32_t (*clock)(v
             }
         }
         Vertex here, next;
-        if (!vertex(top.vertex, here) || !vertex(top.vertex + 1, next))
+        if (!vertex(top.vertex, here) || !vertex(top.vertex + 1, next) || !soundRun(here.firstEdge, next.firstEdge))
             return fail(Progress::ReadError);
         for (uint32_t i = here.firstEdge; i < next.firstEdge; i++) {
             Edge e;
@@ -716,7 +731,7 @@ bool RouteGraph::result(Route &out)
         }
         for (size_t i = 0; ok && i + 1 < chain.size(); i++) {
             Vertex here, next;
-            ok = vertex(chain[i], here) && vertex(chain[i] + 1, next);
+            ok = vertex(chain[i], here) && vertex(chain[i] + 1, next) && soundRun(here.firstEdge, next.firstEdge);
             Edge pick{};
             uint32_t least = UINT32_MAX;
             for (uint32_t n = here.firstEdge; ok && n < next.firstEdge; n++) {
@@ -765,8 +780,16 @@ bool RouteGraph::result(Route &out)
     size_t total = 0;
     for (const Leg &leg : legs)
         total += leg.points.size();
-    out.points.reserve(total);
-    out.along.reserve(total);
+    // room for all of it at once, and for the two points of a route that is one spot: nothing below asks again.
+    // When the memory is not there, there is no route, rather than a crash.
+    try {
+        out.points.reserve(std::max<size_t>(total, 2));
+        out.along.reserve(std::max<size_t>(total, 2));
+    } catch (const std::bad_alloc &) {
+        out = Route();
+        search.progress = Progress::NoMemory;
+        return false;
+    }
     float seconds = 0;
     float arriving = 0;
     std::string stepName;

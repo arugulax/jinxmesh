@@ -23,8 +23,9 @@ namespace mapregions
 namespace
 {
 const char *const c_catalog = "https://github.com/Contournado/contournado/releases/download/catalog/countries.json";
-// Contournado's hillshade layer of a country, where it has one: the areas cut the way the contour lines are
-const char *const c_hillshadeCatalog = "https://github.com/Contournado/contournado/releases/download/%s-hillshade-v1/%s-hillshade.json";
+// Contournado's hillshade of one area, where it has made it: the pieces the area is cut into. One short list an
+// area, since the list of a whole country grows past what is read here.
+const char *const c_hillshadeList = "https://github.com/Contournado/contournado/releases/download/%s-hillshade-v1/%s-hillshade-list.json";
 const char *const c_ofmTileJson = "https://tiles.openfreemap.org/planet/latest";
 const char *const c_userAgent = "JinxMesh/2.8 (offline map download; https://github.com/arugulax/jinxmesh)";
 const char *const c_list = "/maps/regions.json";
@@ -44,6 +45,11 @@ class Get
     bool begin(const std::string &url, std::string &error)
     {
         end();
+        // the addresses of files and lists come out of other lists: nothing but https is asked for
+        if (url.compare(0, 8, "https://") != 0) {
+            error = "Not an https address";
+            return false;
+        }
 #if defined(ARDUINO_ARCH_ESP32)
         if (WiFi.status() != WL_CONNECTED) {
             error = "No Wi-Fi";
@@ -84,7 +90,15 @@ class Get
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
         curl_easy_setopt(curl, CURLOPT_USERAGENT, c_userAgent);
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https"); // a redirect does not leave https either
+#else
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        // as on the device: an answer that stands still for 20 s is given up
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *to) {
             ((std::string *)to)->append(p, s * n);
             return s * n;
@@ -153,10 +167,9 @@ class Get
     }
     bool failed(void) const { return broken; }
 #if defined(ARDUINO_ARCH_ESP32)
-    // one byte of the raw answer, waiting (asleep) up to 20 s; -1: none
-    int rawByte(void)
+    // one byte of the raw answer, waiting (asleep) until 20 s after since; -1: none
+    int rawByte(uint32_t since)
     {
-        const uint32_t since = millis();
         while (stream->available() <= 0) {
             if (!http.connected() || millis() - since > 20000)
                 return -1;
@@ -170,23 +183,43 @@ class Get
         if (chunksDone)
             return -1;
         if (chunkLeft == 0) {
+            // the size of the next chunk, after the one empty line that ends the chunk before. All of it within
+            // 20 s and no longer than such a line is: a server that sends empty lines or bytes without end
+            // does not keep this waiting
             char line[20];
-            size_t n = 0;
+            size_t n = 0, seen = 0;
+            bool blank = false;
+            const uint32_t since = millis();
             for (;;) {
-                const int c = rawByte();
-                if (c < 0) {
+                const int c = rawByte(since);
+                if (c < 0 || ++seen > 64) {
                     broken = true;
                     return -1;
                 }
-                if (c == '\n')
-                    break;
+                if (c == '\n') {
+                    if (n || blank)
+                        break;
+                    blank = true; // the end of the chunk before
+                    continue;
+                }
                 if (c != '\r' && n + 1 < sizeof(line))
                     line[n++] = (char)c;
             }
-            line[n] = 0;
-            if (n == 0) // the end of the chunk before
-                return 0;
-            chunkLeft = strtoul(line, nullptr, 16);
+            // hex digits, then nothing or an extension (";..."); anything else is not a size, and is not taken
+            // for the end of the answer
+            size_t digits = 0;
+            for (; digits < n && !(chunkLeft >> 28); digits++) {
+                const char c = line[digits];
+                const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                if (digit < 0)
+                    break;
+                chunkLeft = chunkLeft << 4 | (uint32_t)digit;
+            }
+            if (digits == 0 || (digits < n && line[digits] != ';' && line[digits] != ' ')) {
+                chunkLeft = 0;
+                broken = true;
+                return -1;
+            }
             if (chunkLeft == 0) {
                 chunksDone = true;
                 return -1;
@@ -238,7 +271,15 @@ class Get
             return false;
 
         uint8_t buffer[1024];
+        // a small answer is here within the minute; one that trickles in byte by byte would hold the caller
+        // (the display's task, for a list or a part's tile) as long as the server likes
+        const uint32_t since = lv_tick_get();
         for (;;) {
+            if (lv_tick_elaps(since) > 60000) {
+                error = "Too slow";
+                end();
+                return false;
+            }
             const int32_t n = read(buffer, sizeof(buffer));
             if (n < 0)
                 break;
@@ -287,12 +328,60 @@ std::string quoted(const std::string &text)
     return out + "\"";
 }
 
+// a count or size out of a list; what is not one (negative, not a number, beyond any file) counts as 0
+uint64_t whole(double v, uint64_t most)
+{
+    return v >= 0 && v <= (double)most ? (uint64_t)v : 0;
+}
+
+// a longitude or latitude out of a list; what is not one counts as 0
+double latLon(double v, double most)
+{
+    return v >= -most && v <= most ? v : 0;
+}
+
+// a name out of a list that becomes a file's name on the card: letters, digits, '-', '_' and '.', and nothing
+// that leads out of the folder it is meant for
+bool plainName(const std::string &name)
+{
+    if (name.empty() || name.size() > 64 || name[0] == '.' || name.find("..") != std::string::npos)
+        return false;
+    for (char c : name)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+            return false;
+    return true;
+}
+
+bool endsWith(const std::string &text, const char *end)
+{
+    const size_t n = strlen(end);
+    return text.size() > n && text.compare(text.size() - n, n, end) == 0;
+}
+
+// a SHA-256 as the lists give it: 64 hex digits, here in lower case as Sha256 writes them
+bool checksum(std::string &sum)
+{
+    if (sum.size() != 64)
+        return false;
+    for (char &c : sum) {
+        if (c >= 'A' && c <= 'F')
+            c = (char)(c - 'A' + 'a');
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+    }
+    return true;
+}
+
+constexpr uint64_t c_mostFileBytes = 1ull << 40; // no map file is near this; sums of such sizes do not wrap
+
 std::vector<Installed> readList(void)
 {
     std::vector<Installed> out;
     if (!store)
         return out;
     auto file = store->open(c_list, OpenMode::Read);
+    if (!file) // the card was pulled or the power went between the old list's end and the new one's arrival
+        file = store->open((std::string(c_list) + ".new").c_str(), OpenMode::Read);
     if (!file)
         return out;
     std::string text;
@@ -309,10 +398,11 @@ std::vector<Installed> readList(void)
         one.area = r["area"].str();
         one.name = r["name"].str();
         one.version = r["version"].str();
-        one.bytes = (uint64_t)r["bytes"].num();
-        one.west = r["west"].num(), one.south = r["south"].num(), one.east = r["east"].num(), one.north = r["north"].num();
-        one.nextTile = (uint32_t)r["nextTile"].num();
-        one.tiles = (uint32_t)r["tiles"].num();
+        one.bytes = whole(r["bytes"].num(), 1ull << 50);
+        one.west = latLon(r["west"].num(), 180), one.south = latLon(r["south"].num(), 90);
+        one.east = latLon(r["east"].num(), 180), one.north = latLon(r["north"].num(), 90);
+        one.nextTile = (uint32_t)whole(r["nextTile"].num(), UINT32_MAX);
+        one.tiles = (uint32_t)whole(r["tiles"].num(), UINT32_MAX);
         for (const minijson::Value &p : r["paths"].items)
             one.paths.push_back(p.str());
         for (const minijson::Value &p : r["sha256"].items)
@@ -344,6 +434,21 @@ bool writeList(const std::vector<Installed> &list)
     }
     text += "]}\n";
     store->mkdir("/maps");
+    // written beside the old list and then put in its place: a card that is full, or pulled half way, leaves
+    // the old list whole and not a cut one that reads as "no regions"
+    const std::string fresh = std::string(c_list) + ".new";
+    {
+        auto file = store->open(fresh.c_str(), OpenMode::Write);
+        if (!file || file->write(text.data(), (uint32_t)text.size()) != (int32_t)text.size()) {
+            file.reset();
+            store->remove(fresh.c_str());
+            return false;
+        }
+    }
+    if (store->rename(fresh.c_str(), c_list))
+        return true;
+    // a card that cannot rename: the list is written where it lies
+    store->remove(fresh.c_str());
     auto file = store->open(c_list, OpenMode::Write);
     return file && file->write(text.data(), (uint32_t)text.size()) == (int32_t)text.size();
 }
@@ -372,6 +477,11 @@ struct Ranges {
                 return (uint32_t)std::max(0.0, std::min(n - 1, floor((1.0 - asinh(tan(r)) / M_PI) / 2.0 * n)));
             };
             x0[z] = tx(west), x1[z] = tx(east), y0[z] = ty(north), y1[z] = ty(south);
+            // bounds the wrong way round are one column or one row, not a count that wraps around
+            if (x1[z] < x0[z])
+                x1[z] = x0[z];
+            if (y1[z] < y0[z])
+                y1[z] = y0[z];
             before[z + 1] = before[z] + (z < c_ofmMinZoom ? 0 : (x1[z] - x0[z] + 1) * (y1[z] - y0[z] + 1));
         }
     }
@@ -534,7 +644,7 @@ bool closePart(void)
     return run.out->seek(0) && run.out->write(h, sizeof(h)) == (int32_t)sizeof(h);
 }
 
-void saveRegion(bool partDone)
+bool saveRegion(bool partDone)
 {
     std::vector<Installed> list = readList();
     Installed *r = findIn(list, run.source, run.area);
@@ -564,13 +674,14 @@ void saveRegion(bool partDone)
         if (f)
             r->bytes += f->size();
     }
-    writeList(list);
+    return writeList(list);
 }
 
-bool enoughRoom(uint64_t bytes, std::string &error)
+// freed: what goes from the card before the download begins
+bool enoughRoom(uint64_t bytes, std::string &error, uint64_t freed = 0)
 {
     StorageInfo info;
-    if (store && store->info(info) && info.statsValid && info.free && info.free < bytes + bytes / 20 + 1000000) {
+    if (store && store->info(info) && info.statsValid && info.free && info.free + freed < bytes + bytes / 20 + 1000000) {
         char text[96];
         snprintf(text, sizeof(text), "Not enough room on the card: %.0f MB needed, %.0f MB free", bytes / 1e6, info.free / 1e6);
         error = text;
@@ -598,6 +709,18 @@ bool ofmTemplate(std::string &tileUrl, std::string &version, std::string &error)
     return !tileUrl.empty();
 }
 
+// an area's code and bounds come out of a list: the code becomes a file's name (and has to fit it), the bounds
+// a count of tiles
+bool partUsable(const std::string &area, const std::string &name, double west, double south, double east, double north,
+                std::string &error)
+{
+    if (plainName(area) && area.size() <= 30 && west >= -180 && west < east && east <= 180 && south >= -90 && south < north &&
+        north <= 90)
+        return true;
+    error = name + ": the list's code or bounds of this area cannot be used";
+    return false;
+}
+
 bool startPart(const std::string &area, const std::string &name, double west, double south, double east, double north,
                uint32_t first, std::string &error)
 {
@@ -605,6 +728,8 @@ bool startPart(const std::string &area, const std::string &name, double west, do
         error = "A download runs already";
         return false;
     }
+    if (!partUsable(area, name, west, south, east, north, error))
+        return false;
     std::string tileUrl, version;
     if (!ofmTemplate(tileUrl, version, error))
         return false;
@@ -657,8 +782,10 @@ bool stepTile(void)
             return false;
         }
         run.out.reset();
-        store->rename((run.partPath + ".part").c_str(), run.partPath.c_str());
-        saveRegion(true);
+        if (!store->rename((run.partPath + ".part").c_str(), run.partPath.c_str()) || !saveRegion(true)) {
+            fail("the part could not be written");
+            return false;
+        }
         const bool all = job.last >= run.areaTiles;
         char text[120];
         const unsigned parts = (run.areaTiles + c_partTiles - 1) / c_partTiles;
@@ -739,15 +866,19 @@ bool stepFile(uint32_t budgetMs)
             const bool broken = get.failed();
             get.end();
             run.out.reset();
-            if (broken || (job.bytes && run.written != job.bytes)) {
+            // no file goes in place without its size and checksum (startContournado takes none that has neither)
+            if (broken || run.written != job.bytes) {
                 fail(job.label + " was cut off");
                 return false;
             }
-            if (!job.sha256.empty() && run.sha.hex() != job.sha256) {
+            if (run.sha.hex() != job.sha256) {
                 fail(job.label + " does not match its checksum");
                 return false;
             }
-            store->rename((job.path + ".part").c_str(), job.path.c_str());
+            if (!store->rename((job.path + ".part").c_str(), job.path.c_str())) {
+                fail(job.label + " could not be put in its place on the card");
+                return false;
+            }
             if (job.path.find("/elevation/") != std::string::npos)
                 lastElevation = job.path;
             run.paths.push_back(job.path);
@@ -757,11 +888,19 @@ bool stepFile(uint32_t budgetMs)
                 for (const std::string &p : run.paths)
                     if (p.find("/hillshade/") != std::string::npos)
                         lastElevation.clear(); // the hillshade came ready-made: nothing to prepare
-                saveRegion(false);
+                if (!saveRegion(false)) {
+                    fail("the list of regions could not be written");
+                    return false;
+                }
                 finish(run.name + ": contour lines and hillshade ready");
                 return false;
             }
             return true;
+        }
+        // more than the list says is not the file: it stops here and not when the card is full
+        if (run.written + (uint64_t)n > job.bytes) {
+            fail(job.label + " is longer than its list says");
+            return false;
         }
         if (run.out->write(buffer.data(), (uint32_t)n) != n) {
             fail("the card is full or failed");
@@ -830,36 +969,49 @@ bool areas(const Country &country, std::vector<Area> &out, std::string &error)
         area.name = a["name"].str();
         area.made = a["made"].str();
         const minijson::Value &b = a["bounds"];
-        area.west = b.at(0).num(), area.south = b.at(1).num(), area.east = b.at(2).num(), area.north = b.at(3).num();
-        for (const minijson::Value &f : a["files"].items)
-            area.files.push_back({f["name"].str(), f["url"].str(), f["sha256"].str(), f["what"].str(), (uint64_t)f["bytes"].num()});
+        area.west = latLon(b.at(0).num(), 180), area.south = latLon(b.at(1).num(), 90);
+        area.east = latLon(b.at(2).num(), 180), area.north = latLon(b.at(3).num(), 90);
+        for (const minijson::Value &f : a["files"].items) {
+            File file = {f["name"].str(), f["url"].str(), f["sha256"].str(), f["what"].str(), whole(f["bytes"].num(), c_mostFileBytes)};
+            checksum(file.sha256); // in lower case; startContournado refuses a file without one
+            area.files.push_back(std::move(file));
+        }
         out.push_back(std::move(area));
     }
-    // the hillshade of each area, from the pieces of the same code (us-vt) or cut from it again (us-vt-1, us-vt-2)
-    char url[160];
-    snprintf(url, sizeof(url), c_hillshadeCatalog, country.code.c_str(), country.code.c_str());
-    std::string shades, ignored;
-    minijson::Value hill;
-    if (get.text(url, shades, 512 * 1024, ignored) && minijson::parse(shades, hill)) {
-        for (const minijson::Value &h : hill["areas"].items) {
-            const std::string code = h["code"].str();
-            for (Area &area : out) {
-                const bool same = code == area.code;
-                bool cut = code.size() > area.code.size() + 1 && code.compare(0, area.code.size() + 1, area.code + "-") == 0;
-                for (size_t i = area.code.size() + 1; cut && i < code.size(); i++)
-                    cut = code[i] >= '0' && code[i] <= '9';
-                if (!same && !cut)
-                    continue;
-                for (const minijson::Value &f : h["files"].items) {
-                    const std::string name = f["name"].str();
-                    if (name.size() > 18 && name.compare(name.size() - 18, 18, "-hillshade.pmtiles") == 0)
-                        area.files.push_back({name, f["url"].str(), f["sha256"].str(), f["what"].str(), (uint64_t)f["bytes"].num()});
-                }
-            }
-        }
-    }
+    // the first list is done with: its text and tree make room for the next
+    root = minijson::Value();
+    std::string().swap(text);
     std::sort(out.begin(), out.end(), [](const Area &a, const Area &b) { return a.name < b.name; });
     return !out.empty();
+}
+
+void hillshade(Area &area)
+{
+    if (area.shadeAsked)
+        return;
+    area.shadeAsked = true;
+    // the country is the start of the code (us-vt); both become part of an address
+    const std::string country = area.code.substr(0, area.code.find('-'));
+    if (!plainName(area.code) || !plainName(country) || area.code.size() > 30)
+        return;
+    char url[200];
+    snprintf(url, sizeof(url), c_hillshadeList, country.c_str(), area.code.c_str());
+    Get get;
+    std::string text, ignored;
+    minijson::Value root;
+    // none yet for this area is no error: its contour lines come without
+    if (!get.text(url, text, 512 * 1024, ignored) || !minijson::parse(text, root))
+        return;
+    for (const minijson::Value &piece : root["areas"].items) {
+        for (const minijson::Value &f : piece["files"].items) {
+            const std::string name = f["name"].str();
+            if (!endsWith(name, "-hillshade.pmtiles"))
+                continue;
+            File file = {name, f["url"].str(), f["sha256"].str(), f["what"].str(), whole(f["bytes"].num(), c_mostFileBytes)};
+            checksum(file.sha256);
+            area.files.push_back(std::move(file));
+        }
+    }
 }
 
 std::vector<Installed> installed(void)
@@ -883,19 +1035,25 @@ bool startContournado(const Area &area, std::string &error)
     const Installed *had = findIn(list, "contournado", area.code);
     bool any = false;
     for (const File &f : area.files) {
-        const bool contours = f.name.find("-contours.pmtiles") != std::string::npos;
-        const bool elevation = f.name.find("-elevation.pmtiles") != std::string::npos;
-        const bool hillshade = f.name.find("-hillshade.pmtiles") != std::string::npos;
+        const bool contours = endsWith(f.name, "-contours.pmtiles");
+        const bool elevation = endsWith(f.name, "-elevation.pmtiles");
+        const bool hillshade = endsWith(f.name, "-hillshade.pmtiles");
         if (!contours && !elevation && !hillshade)
             continue;
-        any = true;
+        // the name becomes a file on the card, and the size and checksum are all that says the file is the
+        // one meant: a list that is wrong in any of them is not followed
         Job job;
-        job.url = f.url;
         job.sha256 = f.sha256;
+        if (!plainName(f.name) || f.bytes == 0 || f.bytes > c_mostFileBytes || !checksum(job.sha256)) {
+            error = area.name + ": Contournado's list has no usable name, size or checksum for a file";
+            return false;
+        }
+        any = true;
+        job.url = f.url;
         job.bytes = f.bytes;
         job.path = std::string(contours ? "/maps/contours/" : elevation ? "/maps/elevation/" : "/maps/hillshade/") + f.name;
         job.label = contours ? "the contour lines" : elevation ? "the elevation" : "the hillshade";
-        if (had && !f.sha256.empty() && std::find(had->sha256.begin(), had->sha256.end(), f.sha256) != had->sha256.end() &&
+        if (had && std::find(had->sha256.begin(), had->sha256.end(), job.sha256) != had->sha256.end() &&
             store->exists(job.path.c_str())) {
             run.paths.push_back(job.path);
             run.sums.push_back(job.sha256);
@@ -946,7 +1104,15 @@ bool update(const Installed &region, std::string &error)
             return false;
         }
         if (version != region.version) {
-            // a newer map: its parts come again from the first, each started by the user
+            // a newer map: its parts come again from the first, each started by the user. The old one goes
+            // only when the new one can begin: no other download under way, and room once the old is gone
+            if (run.active) {
+                error = "A download runs already";
+                return false;
+            }
+            if (!partUsable(region.area, region.name, region.west, region.south, region.east, region.north, error) ||
+                !enoughRoom(c_partBytes, error, region.bytes))
+                return false;
             Installed fresh = region;
             remove(region);
             fresh.nextTile = 0;
@@ -965,9 +1131,10 @@ bool update(const Installed &region, std::string &error)
         std::vector<Area> list;
         if (!areas(c, list, error))
             return false;
-        for (const Area &a : list) {
+        for (Area &a : list) {
             if (a.code != region.area)
                 continue;
+            hillshade(a);
             bool changed = false;
             for (const File &f : a.files)
                 if (f.name.size() > 8 && f.name.compare(f.name.size() - 8, 8, ".pmtiles") == 0 &&
@@ -1021,8 +1188,10 @@ bool remove(const Installed &region)
 {
     if (!store)
         return false;
+    // the paths are read from the list on the card: only map files below /maps are deleted on its word
     for (const std::string &p : region.paths)
-        store->remove(p.c_str());
+        if (p.compare(0, 6, "/maps/") == 0 && p.find("..") == std::string::npos && endsWith(p, ".pmtiles"))
+            store->remove(p.c_str());
     std::vector<Installed> list = readList();
     list.erase(std::remove_if(list.begin(), list.end(),
                               [&](const Installed &r) { return r.source == region.source && r.area == region.area; }),

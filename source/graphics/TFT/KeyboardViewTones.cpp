@@ -41,7 +41,9 @@ const char *kept(char *buffer, const std::string &text)
 {
     if (text.empty())
         return nullptr;
-    snprintf(buffer, c_tuneBytes, "%s", text.c_str());
+    // the same tune again is left as it lies: the radio may be playing from this buffer right now
+    if (text.compare(0, c_tuneBytes - 1, buffer) != 0)
+        snprintf(buffer, c_tuneBytes, "%s", text.c_str());
     return buffer;
 }
 } // namespace
@@ -81,6 +83,41 @@ std::vector<std::string> KeyboardView_320x240::ownTones(void)
     return names;
 }
 
+namespace
+{
+/**
+ * The defaults of a tune (d=4,o=5,b=100) as the player reads them: each of the three at most once, in that
+ * order, with a value it can play. The player divides by the length and the tempo and reads on past what it
+ * does not know, so a file with b=0 or with something else here is no tune.
+ */
+bool soundDefaults(const std::string &defaults)
+{
+    size_t i = 0;
+    for (const char key : {'d', 'o', 'b'}) {
+        if (i >= defaults.size() || defaults[i] != key)
+            continue;
+        if (i + 1 >= defaults.size() || defaults[i + 1] != '=')
+            return false;
+        i += 2;
+        uint32_t value = 0;
+        size_t digits = 0;
+        for (; i < defaults.size() && defaults[i] >= '0' && defaults[i] <= '9' && digits < 4; i++, digits++)
+            value = value * 10 + (uint32_t)(defaults[i] - '0');
+        if (!digits)
+            return false;
+        if (key == 'd' ? !(value == 1 || value == 2 || value == 4 || value == 8 || value == 16 || value == 32)
+                       : key == 'o' ? (value < 3 || value > 7) : (value < 10 || value > 900))
+            return false;
+        if (i < defaults.size()) {
+            if (defaults[i] != ',')
+                return false;
+            i++;
+        }
+    }
+    return i == defaults.size();
+}
+} // namespace
+
 /**
  * A tune by its name as RTTTL text: one of Ringtones.h, or else the user's own. Empty when there is none.
  */
@@ -101,7 +138,10 @@ std::string KeyboardView_320x240::tuneText(const std::string &name)
     // editors leave line ends and blanks; the player wants none
     text.erase(std::remove_if(text.begin(), text.end(), [](char c) { return (uint8_t)c <= ' '; }), text.end());
     // name, defaults, notes
-    return std::count(text.begin(), text.end(), ':') == 2 ? text : "";
+    if (std::count(text.begin(), text.end(), ':') != 2)
+        return "";
+    const size_t first = text.find(':'), second = text.find(':', first + 1);
+    return soundDefaults(text.substr(first + 1, second - first - 1)) ? text : "";
 }
 
 void KeyboardView_320x240::applyTones(void)
