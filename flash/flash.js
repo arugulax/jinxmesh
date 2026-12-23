@@ -214,7 +214,7 @@ async function flash(full) {
   if (!full && several && !confirm(`An update is only right when the M9 already runs ${line.title}. Coming from another firmware, use the first install.\n\nUpdate?`)) return;
   if (busy) return;
   setBusy(true);
-  let transport = null;
+  let transport = null, writing = false;
   try {
     await chain;
     await link.stop(); // esptool takes the port for itself
@@ -223,6 +223,8 @@ async function flash(full) {
     if (!response.ok) throw new Error(`the firmware file could not be downloaded (${response.status})`);
     const image = new Uint8Array(await response.arrayBuffer());
     if (image.length !== part.bytes || SparkMD5.ArrayBuffer.hash(image.buffer) !== part.md5) throw new Error("the downloaded firmware file is damaged; reload the page and try again");
+    // the file must fit its place: an image (it starts with 0xE9) for the start of the memory, or for where the app lies
+    if (parseInt(part.offset, 16) !== (full ? 0 : 0x10000) || image[0] !== 0xe9) throw new Error("the firmware file is not what this page expects. Nothing was written.");
 
     progress("flash-progress", 0, 1, "Connecting to the M9");
     transport = new Transport(port, false);
@@ -262,6 +264,7 @@ async function flash(full) {
     } else if (!full && before && was === null)
       log("This site's list of builds does not know the build on the M9. If it is newer than the one offered here, this update is a step back.", "dim");
     const started = performance.now();
+    writing = true;
     await loader.writeFlash({
       fileArray: [{ data: image, address: parseInt(part.offset, 16) }],
       flashMode: "keep",
@@ -275,6 +278,7 @@ async function flash(full) {
       // esptool-js compares this with the MD5 the chip computes over what it wrote
       calculateMD5Hash: (data) => SparkMD5.ArrayBuffer.hash(data.slice().buffer),
     });
+    writing = false;
     await loader.after("hard_reset");
     progress("flash-progress", 1, 1, "Done");
     log(`Wrote and verified ${size(image.length)} in ${duration((performance.now() - started) / 1000)}. The M9 restarts.`, "ok");
@@ -283,6 +287,10 @@ async function flash(full) {
   } catch (e) {
     progress("flash-progress", 0, 1, "Failed");
     log("Flashing failed: " + e.message, "err");
+    // a write that stopped midway leaves no firmware that starts; the chip's own loader is not touched, so the way back is to write again
+    if (writing)
+      log(full ? "The install did not finish, so the M9 may be erased and hold no firmware that starts. It is not harmed: connect it again and run the first install again."
+               : "The update did not finish, so the M9 may not start. It is not harmed and its settings were not touched: connect it again and run the update again.", "err");
     if (/connect|stream stopped|timeout/i.test(e.message)) log('Unplug the cable, plug it in again, press "Choose another port" to pick it anew, and try right away. Use a port on the computer itself, not a hub.', "err");
     if (/already open/i.test(e.message)) log("Another program or tab holds the port. Close it and try again.", "err");
   } finally {
@@ -359,6 +367,7 @@ async function readRegion(loader, from, bytes, onBytes) {
 // the data partitions of the device: its settings in the wide sense (NVS, and the file system with the configuration)
 async function settingsParts(loader) {
   const table = await loader.readFlash(0x8000, 0xc00);
+  const flash = await flashBytes(loader);
   const parts = [];
   for (let at = 0; at + 32 <= table.length && table[at] === 0xaa && table[at + 1] === 0x50; at += 32) {
     const view = new DataView(table.buffer, table.byteOffset + at, 32);
@@ -368,6 +377,8 @@ async function settingsParts(loader) {
     if (type === 1 && [0x02, 0x81, 0x82, 0x83].includes(subtype)) parts.push({ label, offset: view.getUint32(4, true), size: view.getUint32(8, true) });
   }
   if (!parts.length) throw new Error("no partition with settings was found on the M9");
+  // a damaged table can name a partition far beyond the memory; reading that would never end
+  if (parts.some((p) => p.offset + p.size > flash)) throw new Error("the M9's partition table names a partition beyond the end of its memory; it is damaged");
   return parts;
 }
 
@@ -628,6 +639,11 @@ async function fetchPiece(map, piece, onBytes) {
     if (done) break;
     chunks.push(value);
     got += value.length;
+    if (got > piece.bytes) {
+      // more than the list says: not this file, and it is not kept
+      await reader.cancel().catch(() => {});
+      throw new Error(`${piece.file} arrived damaged; try again`);
+    }
     onBytes(got);
   }
   const blob = new Blob(chunks);
@@ -1063,6 +1079,11 @@ async function sendServerFile() {
         if (done) break;
         chunks.push(value);
         got += value.length;
+        if (got > entry.bytes) {
+          // more than the list says: not this file, and it is not kept
+          await reader.cancel().catch(() => {});
+          throw new Error(`${entry.file} is larger than the ${entry.bytes} bytes the list gives`);
+        }
         progress("file-progress", got, entry.bytes, `Downloading ${entry.file}: ${size(got)} of ${size(entry.bytes)}`);
       }
       const whole = new Blob(chunks);
@@ -1824,8 +1845,24 @@ async function regionJson(url) {
   return response.json();
 }
 
+// The list comes from elsewhere: a link in it is only followed, or shown to click, when it is an https address.
+function httpsUrl(url) {
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+// An area of the list is only offered when it is whole: without four bounds the count of its tiles is no number,
+// and the download of a map part would never end.
+function areaOk(a) {
+  return !!a && typeof a.name === "string" && typeof a.code === "string" && Array.isArray(a.files) &&
+    Array.isArray(a.bounds) && a.bounds.length === 4 && a.bounds.every(Number.isFinite);
+}
+
 function areaMapFiles(area) {
-  return area.files.filter((f) => /-(contours|elevation)\.pmtiles$/.test(f.name));
+  return area.files.filter((f) => f && /-(contours|elevation)\.pmtiles$/.test(f.name) && httpsUrl(f.url));
 }
 
 // ---------------------------------------------------------------- the tiles of an area, as on the M9
@@ -1969,14 +2006,23 @@ async function fetchMapPart(area, first, onTiles) {
 
 // ---------------------------------------------------------------- the list on the card
 
+// Only a card without the file gives an empty list (or firmware from before the file could be read). Any other
+// failure stops the job: the list is written back afterwards, and an empty one would drop the other regions.
 async function cardRegions(line) {
+  let bytes;
   try {
-    const bytes = await readFile(line, "/maps/regions.json", 256 * 1024);
-    const read = JSON.parse(new TextDecoder().decode(bytes));
-    return Array.isArray(read.regions) ? read.regions : [];
-  } catch {
-    return [];
+    bytes = await readFile(line, "/maps/regions.json", 256 * 1024);
+  } catch (e) {
+    if (/no such file|unknown request/.test(e.message)) return [];
+    throw new Error(`the list of regions on the card could not be read (${e.message}). Nothing was sent.`);
   }
+  let read;
+  try {
+    read = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error("the list of regions on the card, /maps/regions.json, is damaged. Nothing was sent. Try again; if it stays so, delete that file under \"Files on the M9's card\", and the list starts anew.");
+  }
+  return read && Array.isArray(read.regions) ? read.regions.filter((r) => r && typeof r === "object") : [];
 }
 
 async function saveCardRegions(line, regions) {
@@ -1990,6 +2036,7 @@ function regionEntry(regions, source, area) {
     r = { source, area: area.code, paths: [], sha256: [], nextTile: 0, tiles: 0, bytes: 0 };
     regions.push(r);
   }
+  if (!Array.isArray(r.paths)) r.paths = []; // a list from the card may lack it
   const [west, south, east, north] = area.bounds;
   Object.assign(r, { name: area.name, west, south, east, north });
   return r;
@@ -2036,7 +2083,7 @@ async function loadRegionAreas() {
   select.append(new Option("Loading...", ""));
   try {
     const list = await regionJson(country.url);
-    regionAreas = (list.areas || []).sort((a, b) => a.name.localeCompare(b.name));
+    regionAreas = (list.areas || []).filter(areaOk).sort((a, b) => a.name.localeCompare(b.name));
     select.textContent = "";
     select.append(new Option(`Choose a ${(list.areas_are || "region").replace(/s and .*|s$/, "")}`, ""));
     regionAreas.forEach((a, i) => {
@@ -2099,6 +2146,11 @@ async function fetchChecked(file, onBytes) {
     if (done) break;
     chunks.push(value);
     got += value.length;
+    if (got > file.bytes) {
+      // more than the list says: not this file, and it is not kept
+      await reader.cancel().catch(() => {});
+      throw new Error(`${file.name} arrived damaged; try again`);
+    }
     onBytes(got);
   }
   const blob = new Blob(chunks);
@@ -2154,7 +2206,8 @@ async function sendMapPart() {
       await withFiles(async (line) => {
         const regions = await cardRegions(line);
         const had = regions.find((r) => r.source === "openfreemap" && r.area === area.code);
-        const first = had ? had.nextTile || 0 : 0;
+        // the count comes from the card: anything but a whole number from 0 up starts the map over
+        const first = had && Number.isInteger(had.nextTile) && had.nextTile > 0 ? had.nextTile : 0;
         const total = tileRanges(area).count;
         if (first >= total) {
           log(`${area.name}: the whole OpenFreeMap map is on the M9 already. Its Maps and regions screen updates it.`, "ok");
