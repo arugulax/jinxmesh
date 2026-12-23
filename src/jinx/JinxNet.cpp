@@ -83,14 +83,19 @@ static bool saveNetwork(uint8_t network)
 {
 #ifdef FSCom
     concurrency::LockGuard g(spiLock);
-    FSCom.remove(c_choiceFile);
-    File f = FSCom.open(c_choiceFile, FILE_O_WRITE);
+    // written beside the old choice and renamed over it: a failed write or a power cut keeps the old one
+    const std::string fresh = std::string(c_choiceFile) + ".tmp";
+    File f = FSCom.open(fresh.c_str(), FILE_O_WRITE);
     if (!f)
         return false;
     const char *name = c_names[network];
     const bool ok = f.write((const uint8_t *)name, strlen(name)) == strlen(name);
     f.close();
-    return ok;
+    if (!ok || !FSCom.rename(fresh.c_str(), c_choiceFile)) {
+        FSCom.remove(fresh.c_str());
+        return false;
+    }
+    return true;
 #else
     return false;
 #endif

@@ -366,5 +366,8 @@ void SerialConsole::log_to_serial(const char *logLevel, const char *format, va_l
 /// Hand console bytes outside of frames to the file transfer, which starts on its request line.
 bool SerialConsole::strayByte(uint8_t c)
 {
+    // as for the client API (handleToRadio()): a serial port that is turned off in the settings gives no files either
+    if (!config.has_lora || !config.security.serial_enabled)
+        return false;
     return jinxFilesByte(c);
 }

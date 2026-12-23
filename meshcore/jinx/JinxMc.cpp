@@ -30,6 +30,7 @@
 #include "sleep.h"
 
 #include <SHA256.h>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -129,6 +130,10 @@ bool started = false;
 uint32_t newNameTokens = kNewNamesBurst;
 uint32_t newNameRefillMs = 0;
 uint32_t advertsSeen = 0;
+/* The view runs in a task of its own and calls in here (the jinxmesh_mc_* functions) while the firmware's loop
+ * runs MeshCore: whoever is in holds this. The same task may take it again: a packet handed to the firmware can
+ * come back as one to send. Taken before the bus's lock, never after it. */
+std::recursive_mutex mcLock;
 
 // ---------------------------------------------------------------------------------------------------------
 // Small files
@@ -165,6 +170,10 @@ bool writeFile(const char *path, const uint8_t *data, size_t length)
         FSCom.remove(temporary.c_str());
         return false;
     }
+    /* Over the old file in one step where the file system can do that: then the power may go at any moment and
+     * either the old file or the new one is there. Where it cannot, the old one is taken away first. */
+    if (FSCom.rename(temporary.c_str(), path))
+        return true;
     FSCom.remove(path);
     return FSCom.rename(temporary.c_str(), path);
 #else
@@ -528,6 +537,11 @@ void loadContacts()
                 file.read((uint8_t *)&contact, sizeof(contact)) != sizeof(contact))
                 break;
             contact.name[jinxmc::NAME_LIMIT] = '\0';
+            /* A file that was cut or changed: a record without a key, the same key a second time, or a node
+             * number that is this device's, nobody's or taken is left out. The contact is back with its next
+             * advert. */
+            if (!anyByte(contact.key, jinxmc::KEY_LEN) || peerByKey(contact.key) || !numberFree(num))
+                continue;
             if (!jinxmc::addContact(contact))
                 continue;
             Peer peer = {};
@@ -957,9 +971,16 @@ void onChannelMessage(uint8_t channel, const char *text, uint32_t, uint8_t hops)
             hops, false, 0);
 }
 
+bool datagramPort(meshtastic_PortNum port);
+
 void onChannelData(uint8_t channel, const uint8_t *data, size_t length, uint8_t hops)
 {
     if (length <= kChannelHeader || !channelPrivate[channel])
+        return;
+    /* Only the ports this firmware sends datagrams on: who sent it is not proven, and nothing that claims
+     * another port (admin, node information, routing) is to reach the firmware's modules under someone's name. */
+    const meshtastic_PortNum port = (meshtastic_PortNum)(data[4] | (data[5] << 8));
+    if (!datagramPort(port))
         return;
     jinxmc::Status status = {};
     jinxmc::status(status);
@@ -992,8 +1013,7 @@ void onChannelData(uint8_t channel, const uint8_t *data, size_t length, uint8_t 
     const uint32_t from = sender->num;
     uint32_t id;
     memcpy(&id, data + 6, 4);
-    deliver(from, NODENUM_BROADCAST, channel, (meshtastic_PortNum)(data[4] | (data[5] << 8)), data + kChannelHeader,
-            length - kChannelHeader, hops, false, id);
+    deliver(from, NODENUM_BROADCAST, channel, port, data + kChannelHeader, length - kChannelHeader, hops, false, id);
 }
 
 void onData(const uint8_t from[jinxmc::KEY_LEN], const uint8_t *data, size_t length, uint8_t hops)
@@ -1002,8 +1022,12 @@ void onData(const uint8_t from[jinxmc::KEY_LEN], const uint8_t *data, size_t len
     if (!peer || length <= kDirectHeader)
         return;
     mark(*peer, kMarkJinx);
-    deliver(peer->num, nodeDB->getNodeNum(), 0, (meshtastic_PortNum)(data[0] | (data[1] << 8)), data + kDirectHeader,
-            length - kDirectHeader, hops, true, 0);
+    /* Only the ports this firmware sends datagrams on: any contact can send one, and no other port is to reach
+     * the firmware's modules this way. */
+    const meshtastic_PortNum port = (meshtastic_PortNum)(data[0] | (data[1] << 8));
+    if (!datagramPort(port))
+        return;
+    deliver(peer->num, nodeDB->getNodeNum(), 0, port, data + kDirectHeader, length - kDirectHeader, hops, true, 0);
 }
 
 void routingToView(uint32_t from, uint32_t requestId, meshtastic_Routing_Error error)
@@ -1106,7 +1130,11 @@ bool startMeshCore()
         LOG_WARN("MeshCore: no region chosen yet, the radio stays off until one is");
     const bool ok = jinxmc::start(mcConfig, events, have ? key : nullptr, inUse, &created);
     if (ok && (created || !have)) {
-        if (!writeFile(kIdentityFile, inUse, sizeof(inUse)))
+        /* Never over an identity that is there after all (the read a moment ago failed, the file did not):
+         * the new one is for this start only. */
+        if (readFile(kIdentityFile, key, sizeof(key)) == sizeof(key))
+            LOG_ERROR("MeshCore: the kept identity was not read at first and is not replaced; it is in use from the next start");
+        else if (!writeFile(kIdentityFile, inUse, sizeof(inUse)))
             LOG_ERROR("MeshCore: the new identity could not be stored; the device will be someone else at the next start");
     }
     memset(key, 0, sizeof(key));
@@ -1145,6 +1173,7 @@ class McThread : public concurrency::OSThread
     /* Before the power goes: the clock and the contacts as they are now. */
     int beforeStop(void *)
     {
+        std::lock_guard<std::recursive_mutex> guard(mcLock);
         if (started && jinxmc::running()) {
             saveClock();
             if (contactsDirty || jinxmc::contactsChanged())
@@ -1157,6 +1186,7 @@ class McThread : public concurrency::OSThread
 
     int32_t runOnce() override
     {
+        std::lock_guard<std::recursive_mutex> guard(mcLock);
         if (!started) {
             started = true;
             if (!startMeshCore())
@@ -1246,6 +1276,7 @@ void jinxBackendSetup()
 
 uint8_t jinxBackendQueueFree()
 {
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     jinxmc::Status status = {};
     jinxmc::status(status);
     return status.queued >= 8 ? 0 : (uint8_t)(8 - status.queued);
@@ -1255,6 +1286,7 @@ bool jinxBackendRouterSend(const meshtastic_MeshPacket *p, bool fromUser)
 {
     if (p->which_payload_variant != meshtastic_MeshPacket_decoded_tag)
         return true;
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     if (!jinxmc::running())
         return !fromUser;
     const meshtastic_PortNum port = p->decoded.portnum;
@@ -1393,6 +1425,7 @@ extern "C" int jinxmesh_mc_status(jinxmesh_mc_status_t *out)
 {
     if (!out)
         return 0;
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     memset(out, 0, sizeof(*out));
     jinxmc::Status status = {};
     jinxmc::status(status);
@@ -1433,6 +1466,7 @@ extern "C" int jinxmesh_mc_channel_name(uint8_t index, char name[33])
 {
     if (index >= jinxmc::CHANNELS || !name)
         return 0;
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     const meshtastic_Channel &channel = channels.getByIndex(index);
     if (channel.role == meshtastic_Channel_Role_DISABLED)
         return 0;
@@ -1474,6 +1508,7 @@ extern "C" int jinxmesh_mc_channel_url(uint8_t index, char *url, size_t capacity
 {
     if (index >= jinxmc::CHANNELS)
         return 0;
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     jinxmc::Channel made;
     bool isPrivate = false;
     channelOf(index, made, isPrivate);
@@ -1505,6 +1540,7 @@ extern "C" int jinxmesh_mc_contact_url(uint32_t node, char *url, size_t capacity
     char key[65];
     std::string name;
     unsigned type = jinxmc::CHAT;
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     if (node == 0 || node == nodeDB->getNodeNum()) {
         jinxmc::Status status = {};
         jinxmc::status(status);
@@ -1525,6 +1561,7 @@ extern "C" int jinxmesh_mc_contact_url(uint32_t node, char *url, size_t capacity
 
 extern "C" int jinxmesh_mc_advert(int flood)
 {
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     if (!jinxmc::running())
         return 0;
     jinxmc::advert(flood != 0);
@@ -1533,6 +1570,7 @@ extern "C" int jinxmesh_mc_advert(int flood)
 
 extern "C" int jinxmesh_mc_contact(uint32_t node, char key[65], uint8_t *type, uint8_t *path_hops)
 {
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     const Peer *peer = peerByNum(node);
     if (!peer || !hasKey(*peer))
         return 0;
@@ -1549,12 +1587,14 @@ extern "C" int jinxmesh_mc_contact(uint32_t node, char key[65], uint8_t *type, u
 
 extern "C" int jinxmesh_mc_reset_path(uint32_t node)
 {
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     const Peer *peer = peerByNum(node);
     return peer && hasKey(*peer) && jinxmc::resetPath(peer->key) ? 1 : 0;
 }
 
 extern "C" int jinxmesh_mc_forget(uint32_t node)
 {
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     for (size_t i = 0; i < peers.size(); i++) {
         if (peers[i].num != node)
             continue;
@@ -1569,6 +1609,7 @@ extern "C" int jinxmesh_mc_forget(uint32_t node)
 
 extern "C" int jinxmesh_mc_set(const char *key, const char *value)
 {
+    std::lock_guard<std::recursive_mutex> guard(mcLock);
     const bool wasChosen = regionChosen;
     if (!key || !value || !applySetting(key, value))
         return 0;

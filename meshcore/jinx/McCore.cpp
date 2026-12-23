@@ -42,6 +42,8 @@ constexpr uint32_t kLastWaitMs = 8 * 1000;
 /* MeshCore's mark on a contact that is not to give way to a new one (its apps' "favourite"). */
 constexpr uint8_t kContactKept = 0x01;
 constexpr uint32_t kFirstAdvertMs = 15 * 1000;
+/* So many datagrams that were handed on are remembered, to tell a try that is made again. */
+constexpr size_t kSeenDataMax = 16;
 
 Config cfg = {};
 Events ev = {};
@@ -242,6 +244,12 @@ struct LateAck {
     unsigned long until;
 };
 
+struct SeenData {
+    bool used;
+    uint32_t timestamp; // the sender's
+    uint32_t hash;      // over the start of the sender's key and the datagram
+};
+
 uint8_t hopsOf(const mesh::Packet *packet)
 {
     return packet->isRouteFlood() ? packet->getPathHashCount() : 0xFF;
@@ -268,6 +276,8 @@ class JinxMesh : public BaseChatMesh
     InFlight flights[kInFlightMax] = {};
     LateAck late[kLateMax] = {};
     size_t lateNext = 0;
+    SeenData seenData[kSeenDataMax] = {};
+    size_t seenNext = 0;
 
     JinxMesh(mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng, mesh::RTCClock &rtc, mesh::PacketManager &mgr,
              mesh::MeshTables &tables)
@@ -276,6 +286,24 @@ class JinxMesh : public BaseChatMesh
     }
 
     ContactInfo *find(const uint8_t key[KEY_LEN]) { return lookupContactByPubKey(key, KEY_LEN); }
+
+    /* True when this datagram of that sender was handed on before: a sender whose answer was lost tries again,
+     * with the same time of its own clock and the same bytes. */
+    bool seenBefore(const uint8_t *key, uint32_t timestamp, const uint8_t *body, size_t length)
+    {
+        uint32_t hash = 2166136261u;
+        for (size_t i = 0; i < 4; i++)
+            hash = (hash ^ key[i]) * 16777619u;
+        for (size_t i = 0; i < length; i++)
+            hash = (hash ^ body[i]) * 16777619u;
+        for (const SeenData &one : seenData) {
+            if (one.used && one.timestamp == timestamp && one.hash == hash)
+                return true;
+        }
+        seenData[seenNext] = {true, timestamp, hash};
+        seenNext = (seenNext + 1) % kSeenDataMax;
+        return false;
+    }
 
     /* Sends, or sends again, what a slot holds. */
     void transmit(InFlight &flight)
@@ -602,6 +630,11 @@ class JinxMesh : public BaseChatMesh
         ContactInfo *known = nullptr;
         ContactsIterator all = startContactsIterator();
         while (all.hasNext(this, from)) {
+            /* Only a contact the packet's sender byte fits can be it, and for those MeshCore worked the secret
+             * out on its way here. Without this every contact that never wrote costs a key exchange, for each
+             * datagram anyone sends. */
+            if (from.isEmptySlot() || !from.id.isHashMatch(&packet->payload[1]))
+                continue;
             if (memcmp(from.getSharedSecret(self_id), secret, PUB_KEY_SIZE) == 0) {
                 known = find(from.id.pub_key);
                 break;
@@ -626,6 +659,11 @@ class JinxMesh : public BaseChatMesh
                     sendDirect(answer, known->out_path, known->out_path_len, 200);
             }
         }
+        /* Answered every time, handed on once. */
+        uint32_t timestamp;
+        memcpy(&timestamp, data, 4);
+        if (seenBefore(known->id.pub_key, timestamp, data + 6, length))
+            return;
         stats.received++;
         if (ev.data)
             ev.data(known->id.pub_key, data + 6, length, hopsOf(packet));
@@ -719,7 +757,8 @@ bool addContact(const Contact &contact)
     strncpy(info.name, contact.name, sizeof(info.name) - 1);
     info.type = contact.type ? contact.type : (uint8_t)CHAT;
     info.flags = contact.flags;
-    info.out_path_len = contact.pathLen;
+    /* A path length MeshCore would not have kept (the file was cut or changed) is no path: the contact is flooded to. */
+    info.out_path_len = contact.pathLen == PATH_UNKNOWN || mesh::Packet::isValidPathLen(contact.pathLen) ? contact.pathLen : PATH_UNKNOWN;
     memcpy(info.out_path, contact.path, sizeof(info.out_path));
     info.last_advert_timestamp = contact.advertTime;
     info.lastmod = contact.heard;

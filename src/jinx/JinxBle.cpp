@@ -9,6 +9,7 @@
 #include <FS.h>
 #include <SD.h>
 #include <algorithm>
+#include <atomic>
 #include <string>
 
 /**
@@ -54,6 +55,7 @@ size_t requestLength = 0;
 uint8_t result[5 + c_block];
 size_t resultLength = 0;
 SemaphoreHandle_t asked = nullptr, answered = nullptr;
+std::atomic<bool> working{false}; // the task has a request at hand: request and result are its own
 
 void fail(const char *text)
 {
@@ -120,6 +122,7 @@ void worker(void *)
         if (xSemaphoreTake(asked, portMAX_DELAY) != pdTRUE)
             continue;
         answer();
+        working = false;
         xSemaphoreGive(answered);
     }
 }
@@ -132,15 +135,20 @@ class Callbacks : public BLECharacteristicCallbacks
         static const uint8_t late[] = {1, 'b', 'u', 's', 'y'};
         const size_t length = c->getLength();
         const uint8_t *data = c->getData();
-        if (!asked || !data || length > sizeof(request)) {
+        // not while the task is still at a request that was given up on: it reads the one and writes the other
+        if (!asked || !data || length > sizeof(request) || working) {
             c->setValue(late, sizeof(late));
             return;
         }
         xSemaphoreTake(answered, 0); // an answer nobody waited for any more
         memcpy(request, data, length);
         requestLength = length;
+        working = true;
         xSemaphoreGive(asked);
-        if (xSemaphoreTake(answered, pdMS_TO_TICKS(8000)) == pdTRUE)
+        bool done = xSemaphoreTake(answered, pdMS_TO_TICKS(8000)) == pdTRUE;
+        if (done && working) // that was the end of an earlier request, this one's answer is still to come
+            done = xSemaphoreTake(answered, pdMS_TO_TICKS(8000)) == pdTRUE;
+        if (done)
             c->setValue(result, resultLength);
         else
             c->setValue(late, sizeof(late));
@@ -207,10 +215,13 @@ extern "C" int jinxmesh_inbox(char *buffer, int size)
 
 extern "C" int jinxmesh_offer(const char *path)
 {
-    if (!offer || !host || !path || !listening || host->getConnectedCount() == 0)
+    // read once: jinxBleGone() clears them from another task
+    BLECharacteristic *to = offer;
+    BLEServer *server = host;
+    if (!to || !server || !path || !listening || server->getConnectedCount() == 0)
         return 0;
-    offer->setValue((const uint8_t *)path, std::min<size_t>(strlen(path), 200));
-    offer->notify();
+    to->setValue((const uint8_t *)path, std::min<size_t>(strlen(path), 200));
+    to->notify();
     return 1;
 }
 

@@ -459,6 +459,7 @@ class Transfer
             const uint64_t offset = get64(payload);
             static uint8_t block[4000];
             int got = 0;
+            bool failed = false;
             {
                 concurrency::LockGuard g(spiLock);
                 if (!cardThere())
@@ -466,10 +467,16 @@ class Transfer
                 File f = SD.exists(path.c_str()) ? SD.open(path.c_str()) : File();
                 if (!f || f.isDirectory())
                     return answer(Error, sequence, "there is no such file");
-                if (offset < f.size() && f.seek((uint32_t)offset))
-                    got = f.read(block, sizeof(block));
+                if (offset < f.size()) {
+                    // nothing read before the file's end is a card that failed, not the end: the other side
+                    // must not take what it has for the whole file
+                    got = f.seek((uint32_t)offset) ? f.read(block, sizeof(block)) : 0;
+                    failed = got <= 0;
+                }
                 f.close();
             }
+            if (failed)
+                return answer(Error, sequence, "the card could not be read");
             answer(Ack, sequence, block, (uint16_t)(got > 0 ? got : 0));
             break;
         }

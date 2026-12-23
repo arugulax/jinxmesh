@@ -60,6 +60,10 @@ constexpr uint32_t kPersistMs = 10 * 60 * 1000;
 constexpr uint64_t kClockPlausibleMs = 1735689600000ULL;
 /* What of a long message goes into one of the view's messages. */
 constexpr size_t kChunk = 200;
+/* Attachments kept within an hour, in files and in bytes. */
+constexpr uint32_t kAttachmentsHourMs = 60 * 60 * 1000;
+constexpr uint32_t kAttachmentsPerHour = 100;
+constexpr size_t kAttachmentBytesPerHour = 16U * 1024U * 1024U;
 
 struct Peer {
     uint8_t hash[jinxrns::HASH_LEN];
@@ -617,13 +621,15 @@ void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool tru
 
     /* From a sender whose announce has not been heard: nothing vouches for who wrote it. LXMF programs show
      * such a message as unverified; here the text says so. */
-    std::string whole(verified ? "" : "[Unverified sender] ");
-    whole += text;
+    /* The mark goes on every part of a long text: each part is a message of its own in the view, and a
+     * part without it would read as one the sender is vouched for. */
+    const std::string mark(verified ? "" : "[Unverified sender] ");
+    std::string whole(text);
     if (truncated)
         whole += " [...]";
     size_t offset = 0;
     do {
-        const size_t take = cutAt(whole.c_str() + offset, whole.size() - offset, kChunk);
+        const size_t take = cutAt(whole.c_str() + offset, whole.size() - offset, kChunk - mark.size());
         meshtastic_MeshPacket *p = packetPool.allocZeroed();
         if (!p)
             return;
@@ -639,8 +645,9 @@ void onMessage(const uint8_t from[jinxrns::HASH_LEN], const char *text, bool tru
         (void)timestampMs; // the view orders by arrival; the sender's clock is not trusted for that
         p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
         p->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
-        memcpy(p->decoded.payload.bytes, whole.c_str() + offset, take);
-        p->decoded.payload.size = (pb_size_t)take;
+        memcpy(p->decoded.payload.bytes, mark.data(), mark.size());
+        memcpy(p->decoded.payload.bytes + mark.size(), whole.c_str() + offset, take);
+        p->decoded.payload.size = (pb_size_t)(mark.size() + take);
         MeshModule::callModules(*p, RX_SRC_RADIO);
         packetPool.release(p);
         offset += take;
@@ -685,6 +692,20 @@ void onPosition(const uint8_t from[jinxrns::HASH_LEN], int32_t latitudeE7, int32
 void onAttachment(const uint8_t from[jinxrns::HASH_LEN], const char *name, const uint8_t *data, size_t length, char stored[96])
 {
     stored[0] = '\0';
+    /* Anyone can send a message with files: no more than this is kept in an hour, whoever it is from. The
+     * card is also where the maps are. */
+    static uint32_t hourStartMs = 0, hourFiles = 0;
+    static size_t hourBytes = 0;
+    const uint32_t nowMs = millis();
+    if (nowMs - hourStartMs > kAttachmentsHourMs) {
+        hourStartMs = nowMs;
+        hourFiles = 0;
+        hourBytes = 0;
+    }
+    if (hourFiles >= kAttachmentsPerHour || length > kAttachmentBytesPerHour - hourBytes) {
+        LOG_WARN("Reticulum: attachment %s not kept: too many within the hour", name);
+        return;
+    }
     char sender[9];
     hexOf(from, 4, sender);
     const std::string folder = std::string("/attachments/") + sender;
@@ -698,16 +719,23 @@ void onAttachment(const uint8_t from[jinxrns::HASH_LEN], const char *name, const
     /* Never over a file that is there: a second "photo.jpg" gets a number. */
     for (int n = 2; SD.exists(path.c_str()) && n < 100; n++)
         path = folder + "/" + std::to_string(n) + "-" + name;
+    /* Every number taken: not kept, since opening the last one would write over it. */
+    if (SD.exists(path.c_str()))
+        return;
     File file = SD.open(path.c_str(), FILE_WRITE);
 #elif defined(FSCom)
     FSCom.mkdir("/attachments");
     FSCom.mkdir(folder.c_str());
     for (int n = 2; FSCom.exists(path.c_str()) && n < 100; n++)
         path = folder + "/" + std::to_string(n) + "-" + name;
+    if (FSCom.exists(path.c_str()))
+        return;
     auto file = FSCom.open(path.c_str(), FILE_O_WRITE);
 #endif
     if (!file)
         return;
+    hourFiles++;
+    hourBytes += length;
     const size_t put = file.write(data, length);
     file.close();
     if (put == length && path.size() < 96)

@@ -852,6 +852,10 @@ void NimbleBluetooth::deinit()
     // bleDraining must be set before we clear the flag / disconnect, so a read arriving now bails
     // instead of re-arming the ~20s wait and re-pinning the NimBLE task through the whole teardown.
     bleDraining = true;
+#ifdef JINX_BLE_FILES
+    // before anything is freed, not after: the screen's task must find nothing to notify while the stack goes away
+    jinxBleGone();
+#endif
     if (bluetoothPhoneAPI)
         bluetoothPhoneAPI->onReadCallbackIsWaitingForData = false; // release any in-flight onRead
 
@@ -876,9 +880,6 @@ void NimbleBluetooth::deinit()
     bleServer = nullptr;             // deleted by deinit(); clear the dangling copy
     BatteryCharacteristic = nullptr; // freed by deinit; clear so updateBatteryLevel() won't touch it
     fromNumCharacteristic = nullptr; // freed by deinit; a late onNowHasData() must not notify freed memory
-#ifdef JINX_BLE_FILES
-    jinxBleGone();
-#endif
     logRadioCharacteristic = nullptr;
     lastBatteryLevel = -1;
 

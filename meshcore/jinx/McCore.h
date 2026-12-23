@@ -4,7 +4,8 @@
  * here names a MeshCore or a Meshtastic type, so the firmware's bridge (JinxMc.cpp) and the MeshCore sources
  * never meet in one compilation.
  *
- * Every call is made from the firmware's main loop; so are the events.
+ * One call at a time: the firmware's main loop makes them, and the view's task under the bridge's lock
+ * (JinxMc.cpp). The events come from the main loop.
  */
 #include <stddef.h>
 #include <stdint.h>

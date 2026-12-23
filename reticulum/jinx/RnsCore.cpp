@@ -104,6 +104,12 @@ constexpr uint32_t kStampRoundsLegacy = 3000;
  * are kept to check their signature when the announce comes. */
 constexpr size_t kUnverifiedMax = 4;
 constexpr size_t kUnverifiedBytesMax = 4096;
+/* Files, pictures and recordings kept of one message. Each costs card work in the main loop, and a message's
+ * fields can list tens of thousands. */
+constexpr size_t kAttachmentsMax = 4;
+/* The list of delivered messages is written at most this often, the first change at once: anyone can send a
+ * message, and each one would otherwise be a write to the flash. */
+constexpr uint64_t kDeliveredSaveGapMs = 60ULL * 1000ULL;
 /* A ticket is 16 bytes a peer hands out in a message: whoever holds it stamps messages to that peer with a
  * hash instead of work. */
 constexpr size_t kTicketLen = 16;
@@ -1549,6 +1555,15 @@ bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint6
     const bool telemetry = true; // what is returned wherever the walk ends
     char tag[12];
     snprintf(tag, sizeof(tag), "%08x", (unsigned)(id & 0xffffffffU));
+    /* True when one more attachment may be kept: not an empty one, and not more than a few of a message. */
+    size_t attachments = 0;
+    auto mayKeep = [&attachments, &note](size_t bytes) {
+        if (bytes == 0)
+            return false;
+        if (attachments == kAttachmentsMax)
+            note += "\n[more attachments: not kept]";
+        return attachments++ < kAttachmentsMax;
+    };
     for (size_t i = 0; i < pairs; i++) {
         uint64_t field = 0;
         if (!packUint(p, field)) {
@@ -1562,7 +1577,9 @@ bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint6
         if (field == kFieldTelemetry) {
             if (!packBlob(p, data, size))
                 return telemetry;
-            readTelemetry(from, data, size);
+            /* As the ticket below: only the signature says whose position this is. */
+            if (verified)
+                readTelemetry(from, data, size);
         } else if (field == kFieldTicket) {
             /* [expires, ticket] */
             double expires = 0;
@@ -1579,7 +1596,8 @@ bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint6
                 const uint8_t *name = nullptr;
                 if (!packArray(p, two) || two != 2 || !packBlob(p, name, nameLen) || !packBlob(p, data, size))
                     return telemetry;
-                giveAttachment(from, safeName(name, nameLen, "file.bin"), data, size, note);
+                if (mayKeep(size))
+                    giveAttachment(from, safeName(name, nameLen, "file.bin"), data, size, note);
             }
         } else if (field == kFieldImage) {
             /* [format, bytes], the format being the file name's ending */
@@ -1587,13 +1605,15 @@ bool readFields(const uint8_t *from, const uint8_t *fields, size_t length, uint6
             const uint8_t *format = nullptr;
             if (!packArray(p, items) || items != 2 || !packBlob(p, format, formatLen) || !packBlob(p, data, size))
                 return telemetry;
-            giveAttachment(from, std::string("image-") + tag + "." + safeName(format, formatLen, "img"), data, size, note);
+            if (mayKeep(size))
+                giveAttachment(from, std::string("image-") + tag + "." + safeName(format, formatLen, "img"), data, size, note);
         } else if (field == kFieldAudio) {
             /* [mode, bytes]: Codec2 below 0x10, Opus in Ogg from there */
             uint64_t mode = 0;
             if (!packArray(p, items) || items != 2 || !packUint(p, mode) || !packBlob(p, data, size))
                 return telemetry;
-            giveAttachment(from, std::string("voice-") + tag + (mode >= 0x10 ? ".ogg" : ".c2"), data, size, note);
+            if (mayKeep(size))
+                giveAttachment(from, std::string("voice-") + tag + (mode >= 0x10 ? ".ogg" : ".c2"), data, size, note);
         } else if (!packSkip(p)) {
             return telemetry;
         }
@@ -1609,6 +1629,8 @@ uint64_t *deliveredIds()
 }
 uint32_t deliveredNext = 0, deliveredCount = 0;
 std::string deliveredPath;
+bool deliveredDirty = false;
+uint64_t deliveredSavedMs = 0;
 
 /* The first eight bytes of a message hash; never 0. */
 uint64_t messageId(const RNS::Bytes &messageHash)
@@ -1630,6 +1652,8 @@ bool deliveredHas(uint64_t id)
 void deliveredLoad()
 {
     deliveredNext = deliveredCount = 0;
+    deliveredDirty = false;
+    deliveredSavedMs = 0;
     FILE *file = fopen(deliveredPath.c_str(), "rb");
     if (file == nullptr)
         return;
@@ -1642,6 +1666,19 @@ void deliveredLoad()
     fclose(file);
 }
 
+void deliveredSave()
+{
+    deliveredDirty = false;
+    deliveredSavedMs = jinx_rns_uptime_ms() + 1U;
+    FILE *file = fopen(deliveredPath.c_str(), "wb");
+    if (file != nullptr) {
+        const uint32_t head[2] = {deliveredNext, deliveredCount};
+        fwrite(head, sizeof(head), 1, file);
+        fwrite(deliveredIds(), sizeof(uint64_t), deliveredCount, file);
+        fclose(file);
+    }
+}
+
 void deliveredAdd(uint64_t id)
 {
     if (deliveredHas(id))
@@ -1650,14 +1687,10 @@ void deliveredAdd(uint64_t id)
     deliveredNext = (deliveredNext + 1U) % kDeliveredMax;
     if (deliveredCount < kDeliveredMax)
         deliveredCount++;
-    /* Messages are rare next to announces: one small write each. */
-    FILE *file = fopen(deliveredPath.c_str(), "wb");
-    if (file != nullptr) {
-        const uint32_t head[2] = {deliveredNext, deliveredCount};
-        fwrite(head, sizeof(head), 1, file);
-        fwrite(deliveredIds(), sizeof(uint64_t), deliveredCount, file);
-        fclose(file);
-    }
+    /* Messages are rare next to announces: one small write each, unless they come one upon the other. */
+    deliveredDirty = true;
+    if (deliveredSavedMs == 0 || jinx_rns_uptime_ms() >= deliveredSavedMs + kDeliveredSaveGapMs)
+        deliveredSave();
 }
 
 /*
@@ -2998,6 +3031,8 @@ void loop()
             extrasDirty = true;
         if (extrasDirty && (extrasSavedMs == 0 || jinx_rns_uptime_ms() - extrasSavedMs > kExtrasSaveGapMs))
             saveExtras();
+        if (deliveredDirty && jinx_rns_uptime_ms() >= deliveredSavedMs + kDeliveredSaveGapMs)
+            deliveredSave();
         /* An announce before an interface is up has nowhere to go. */
         const bool online = anyInterfaceOnline();
         const uint64_t nowMs = jinx_rns_uptime_ms();
@@ -3246,6 +3281,8 @@ void persist()
     try {
         if (RNS::Identity::extras_changed() || extrasDirty)
             saveExtras();
+        if (deliveredDirty)
+            deliveredSave();
         RNS::Transport::persist_data();
     } catch (const std::exception &failure) {
         logf(0, "Reticulum: not saved: %s", failure.what());
