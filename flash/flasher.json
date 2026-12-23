@@ -28,6 +28,18 @@
    "hint": "A first install wipes settings, the identity, contacts, and chats, and is what a device coming from any other firmware needs. An update keeps them. Only flash a ThinkNode M9: the page checks the chip, but not the board.",
    "afterFull": "Next: the M9 asks where it is, because MeshCore's frequency differs by region. The radio stays off until you choose. Then set its name under Settings, MeshCore.",
    "afterUpdate": "Your settings, identity, contacts, and chats were kept."
+  },
+  {
+   "id": "unified",
+   "title": "JinxMesh Unified Edition",
+   "summary": "All three in one: Meshtastic, MeshCore, and Reticulum. At every start the M9 shows the three networks for five seconds and goes on with the one last used; a key stops the countdown, and picking another restarts on it. Each network keeps its own nodes and chats; the name, display, GPS, Wi-Fi, and keyboard settings are shared. Experimental: its MeshCore and Reticulum parts are as experimental as their own builds.",
+   "dir": "../firmware-unified/",
+   "experimental": true,
+   "warning": "An update from JinxMesh for Meshtastic keeps everything. Coming from JinxMesh for MeshCore or for Reticulum, the update keeps the identity and contacts, but that network's node list and chats start empty. Coming from any other firmware, use the first install. Maps on the card stay either way.",
+   "hint": "A first install wipes settings, the identity, contacts, and chats, and is what a device coming from any other firmware needs. An update keeps them. Only flash a ThinkNode M9: the page checks the chip, but not the board.",
+   "afterFull": "Next: the M9 asks which network to start on. Then set its name under Settings.",
+   "afterUpdate": "Your settings, identity, contacts, and chats were kept.",
+   "tag": "experimental"
   }
  ],
  "maps": "../maps/index.json"
