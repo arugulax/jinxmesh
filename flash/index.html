@@ -4,18 +4,139 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Flash JinxMesh onto a ThinkNode M9 from your browser</title>
-<meta name="description" content="Install or update JinxMesh on an Elecrow ThinkNode M9 straight from the browser, load offline maps onto its SD card, manage the files on the card, fetch logs, send routes, and make tunes. Nothing to install.">
+<title>JinxMesh Web Flasher: Install on a ThinkNode M9 in Chrome</title>
+<meta name="description" content="Flash JinxMesh onto an Elecrow ThinkNode M9 from Chrome or Edge, back up the device, and load offline maps onto its SD card. Nothing to install.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <link rel="canonical" href="https://jinxmesh.com/flash/">
 <meta name="theme-color" content="#0b2a6b">
-<link rel="icon" type="image/png" href="../site/favicon.png">
+<link rel="icon" type="image/png" sizes="48x48" href="../site/favicon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="../site/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="../site/apple-touch-icon.png">
+<link rel="manifest" href="../manifest.webmanifest">
+
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JinxMesh">
-<meta property="og:title" content="Flash JinxMesh onto a ThinkNode M9 from your browser">
-<meta property="og:description" content="Install or update the firmware and load offline maps, with nothing to install.">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="JinxMesh web flasher for the ThinkNode M9">
+<meta property="og:description" content="Install or update JinxMesh from Chrome or Edge, back up the M9 first, and load offline maps. Nothing to install.">
 <meta property="og:url" content="https://jinxmesh.com/flash/">
-<meta property="og:image" content="https://jinxmesh.com/site/og.png">
+<meta property="og:image" content="https://jinxmesh.com/site/og-flash.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="JinxMesh web flasher: the Apps screen of a ThinkNode M9 running JinxMesh">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="JinxMesh web flasher for the ThinkNode M9">
+<meta name="twitter:description" content="Install or update JinxMesh from Chrome or Edge, back up the M9 first, and load offline maps. Nothing to install.">
+<meta name="twitter:image" content="https://jinxmesh.com/site/og-flash.png">
+<meta name="twitter:image:alt" content="JinxMesh web flasher: the Apps screen of a ThinkNode M9 running JinxMesh">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://jinxmesh.com/#website",
+      "url": "https://jinxmesh.com/",
+      "name": "JinxMesh"
+    },
+    {
+      "@type": "Organization",
+      "@id": "https://jinxmesh.com/#organization",
+      "name": "Incognati",
+      "url": "https://incognati.com"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://jinxmesh.com/flash/#webpage",
+      "url": "https://jinxmesh.com/flash/",
+      "name": "JinxMesh web flasher for the ThinkNode M9",
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#website"
+      },
+      "breadcrumb": {
+        "@id": "https://jinxmesh.com/flash/#breadcrumb"
+      },
+      "mainEntity": {
+        "@id": "https://jinxmesh.com/flash/#app"
+      },
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://jinxmesh.com/site/og-flash.png",
+        "width": 1200,
+        "height": 630
+      },
+      "inLanguage": "en-US",
+      "dateModified": "2026-12-23",
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://jinxmesh.com/flash/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "JinxMesh",
+          "item": "https://jinxmesh.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Web flasher",
+          "item": "https://jinxmesh.com/flash/"
+        }
+      ]
+    },
+    {
+      "@type": "WebApplication",
+      "@id": "https://jinxmesh.com/flash/#app",
+      "name": "JinxMesh web flasher",
+      "url": "https://jinxmesh.com/flash/",
+      "description": "Install or update JinxMesh on an Elecrow ThinkNode M9 from the browser, back up and restore the device, load offline maps onto its SD card, and manage files, logs, routes, and tunes.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "Any, in a browser with Web Serial (Chrome or Edge on a computer)",
+      "browserRequirements": "Requires a browser with Web Serial, such as Chrome or Edge on a computer, and a page opened over https.",
+      "softwareHelp": {
+        "@type": "WebPage",
+        "url": "https://github.com/arugulax/jinxmesh/blob/main/docs/INSTALL.md",
+        "name": "JinxMesh install guide"
+      },
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+        "availability": "https://schema.org/InStock"
+      },
+      "featureList": [
+        "Install or update JinxMesh for Meshtastic, MeshCore, Reticulum, or the Unified Edition",
+        "Back up the whole M9 or its settings, and restore a backup",
+        "Load offline vector maps of the United States and Canada onto the SD card",
+        "Contours, hillshade, and OpenFreeMap by region",
+        "Manage files on the M9's card",
+        "Fetch logs over Bluetooth",
+        "Send a destination or a route to Navigate",
+        "Make tunes for the buzzer"
+      ],
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#website"
+      },
+      "author": {
+        "@id": "https://jinxmesh.com/#organization"
+      },
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      },
+      "inLanguage": "en-US"
+    }
+  ]
+}
+</script>
+
 <style>
   :root {
     --bg: #f6f9fd; --card: #ffffff; --ink: #0d1b33; --muted: #4a5a75; --line: #d7e1ef;
@@ -109,6 +230,8 @@
   #lines .what { display: block; color: var(--muted); font-size: 15px; margin-left: 26px; }
   #lines .tag { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--err);
                 border: 1px solid var(--err); border-radius: 999px; padding: 1px 8px; margin-left: 8px; }
+  .crumbs { font-size: 14px; color: var(--muted); margin: 0 0 6px; }
+  @media (max-width: 520px) { select { max-width: 100%; } }
 </style>
 </head>
 <body>
@@ -118,12 +241,14 @@
   <a class="brand" href="../"><img src="../site/icon.png" alt="" width="34" height="34">JinxMesh</a>
   <nav aria-label="Site">
     <a href="../">Home</a>
+    <a href="../map/">Maps</a>
     <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/USER-GUIDE.md">User guide</a>
     <a href="https://github.com/arugulax/jinxmesh">GitHub</a>
   </nav>
 </header>
 
 <main>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../">JinxMesh</a> &rsaquo; Web flasher</nav>
 <h1>Flash your M9 from the browser</h1>
 <p class="lead">Install or update JinxMesh on an Elecrow ThinkNode M9, load maps for your
 area, and manage what is on its card: files, logs, routes, and tunes. Nothing to install, and nothing
@@ -192,7 +317,7 @@ Open this page in Chrome or Edge on a computer, or flash with esptool as the
   connected in step 1. The cable moves about 3.5 MB a minute, which suits a few pieces, not a whole state; a
   transfer that broke off goes on where it stopped. For more, switch on Wi-Fi on the M9 (Settings, Wi-Fi and
   files) and send the downloaded pieces to its upload page. They belong in <code>/maps/state/</code> and
-  <code>/maps/province/</code>.</p>
+  <code>/maps/province/</code>. You can look at the maps first in the <a href="../map/">map browser</a>.</p>
 </section>
 
 <section class="card" aria-labelledby="h-regions">
@@ -373,7 +498,7 @@ with its SD card in. The cable ones use the port chosen in step 1.</p>
 <script src="spark-md5.min.js"></script>
 <script type="module" src="flash.js"></script>
 <div class="kofi-foot" style="text-align:center;padding:0 0 40px">
-  <a href="https://ko-fi.com/X3U521F6CP" target="_blank" rel="noopener"><img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi5.png?v=6" border="0" alt="Support this project at ko-fi.com"></a>
+  <a href="https://ko-fi.com/X3U521F6CP" target="_blank" rel="noopener"><img width="143" height="36" loading="lazy" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi5.png?v=6" border="0" alt="Support this project at ko-fi.com"></a>
 </div>
 </body>
 </html>

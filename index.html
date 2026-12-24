@@ -4,47 +4,289 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>JinxMesh: a keyboard interface for Meshtastic, MeshCore, and Reticulum on the ThinkNode M9</title>
-<meta name="description" content="JinxMesh is free firmware for the Elecrow ThinkNode M9 that replaces Meshtastic's touch interface with one built for the M9's keyboard and d-pad, and adds offline maps, navigation, and field apps.">
-<meta name="keywords" content="JinxMesh, Meshtastic, ThinkNode M9, Elecrow ThinkNode M9, Meshtastic firmware, keyboard interface, LoRa mesh, offline maps, ESP32-S3, device-ui">
-<meta name="author" content="JinxMesh">
-<meta name="robots" content="index, follow">
+<title>JinxMesh: Meshtastic, MeshCore, Reticulum Firmware, M9</title>
+<meta name="description" content="Free firmware for the Elecrow ThinkNode M9: a keyboard and d-pad interface for Meshtastic, MeshCore, and Reticulum, with offline maps and field apps.">
+<meta name="keywords" content="JinxMesh, Meshtastic, MeshCore, Reticulum, ThinkNode M9, Elecrow ThinkNode M9, Meshtastic firmware, keyboard interface, LoRa mesh, offline maps, ESP32-S3">
+<meta name="author" content="Incognati">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <link rel="canonical" href="https://jinxmesh.com/">
 <meta name="theme-color" content="#0b2a6b">
-<link rel="icon" type="image/png" href="site/favicon.png">
-<link rel="apple-touch-icon" href="site/icon.png">
+<link rel="icon" type="image/png" sizes="48x48" href="site/favicon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="site/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="site/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JinxMesh">
+<meta property="og:locale" content="en_US">
 <meta property="og:title" content="JinxMesh: Meshtastic, MeshCore, and Reticulum for the ThinkNode M9, driven by its keys">
 <meta property="og:description" content="Free firmware that replaces the touch interface on the Elecrow ThinkNode M9 with one made for its keyboard. Offline maps, navigation, field apps.">
 <meta property="og:url" content="https://jinxmesh.com/">
 <meta property="og:image" content="https://jinxmesh.com/site/og.png">
+<meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The JinxMesh logo next to the Home screen of a ThinkNode M9 running JinxMesh, with colored tiles being arranged">
+<meta property="og:image:alt" content="The JinxMesh logo next to the Home screen of a ThinkNode M9 running JinxMesh, with twelve live tiles">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="JinxMesh: Meshtastic, MeshCore, and Reticulum for the ThinkNode M9, driven by its keys">
-<meta name="twitter:description" content="Free firmware that replaces the touch interface on the Elecrow ThinkNode M9 with one made for its keyboard.">
+<meta name="twitter:description" content="Free firmware that replaces the touch interface on the Elecrow ThinkNode M9 with one made for its keyboard. Offline maps, navigation, field apps.">
 <meta name="twitter:image" content="https://jinxmesh.com/site/og.png">
+<meta name="twitter:image:alt" content="The JinxMesh logo next to the Home screen of a ThinkNode M9 running JinxMesh, with twelve live tiles">
 
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "JinxMesh",
-  "description": "A keyboard-first interface for Meshtastic on the Elecrow ThinkNode M9, with offline vector maps, navigation, and field apps.",
-  "url": "https://jinxmesh.com/",
-  "image": "https://jinxmesh.com/site/og.png",
-  "applicationCategory": "CommunicationApplication",
-  "operatingSystem": "Elecrow ThinkNode M9 (ESP32-S3)",
-  "softwareVersion": "2026-11-24",
-  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
-  "isAccessibleForFree": true,
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-  "downloadUrl": "https://github.com/arugulax/jinxmesh/releases/latest",
-  "installUrl": "https://jinxmesh.com/flash/",
-  "codeRepository": "https://github.com/arugulax/jinxmesh"
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://jinxmesh.com/#organization",
+      "name": "Incognati",
+      "url": "https://incognati.com",
+      "email": "incognati@incognati.com"
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://jinxmesh.com/#website",
+      "url": "https://jinxmesh.com/",
+      "name": "JinxMesh",
+      "description": "Free firmware for the Elecrow ThinkNode M9, with a web flasher and a map browser.",
+      "inLanguage": "en-US",
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      }
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://jinxmesh.com/#webpage",
+      "url": "https://jinxmesh.com/",
+      "name": "JinxMesh: Meshtastic, MeshCore, and Reticulum for the ThinkNode M9",
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#website"
+      },
+      "about": {
+        "@id": "https://jinxmesh.com/#app"
+      },
+      "primaryImageOfPage": {
+        "@id": "https://jinxmesh.com/#screenshot-0"
+      },
+      "inLanguage": "en-US",
+      "dateModified": "2026-12-23",
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://jinxmesh.com/#app",
+      "name": "JinxMesh",
+      "alternateName": [
+        "JinxMesh for Meshtastic",
+        "JinxMesh for MeshCore",
+        "JinxMesh for Reticulum",
+        "JinxMesh Unified Edition"
+      ],
+      "description": "Free firmware for the Elecrow ThinkNode M9 with an interface made for its keyboard and d-pad. It runs Meshtastic, MeshCore, or Reticulum, and adds offline vector maps, navigation, and field apps.",
+      "url": "https://jinxmesh.com/",
+      "image": "https://jinxmesh.com/site/og.png",
+      "applicationCategory": "CommunicationApplication",
+      "operatingSystem": "Elecrow ThinkNode M9 (ESP32-S3) firmware",
+      "softwareVersion": "2.8.3.7e801e1",
+      "dateModified": "2026-12-04",
+      "softwareRequirements": "An Elecrow ThinkNode M9 and a USB-C data cable; Chrome or Edge on a computer for the web flasher",
+      "softwareHelp": {
+        "@type": "WebPage",
+        "url": "https://github.com/arugulax/jinxmesh/blob/main/docs/USER-GUIDE.md",
+        "name": "JinxMesh user guide"
+      },
+      "releaseNotes": "https://github.com/arugulax/jinxmesh/blob/main/CHANGELOG.md",
+      "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+        "availability": "https://schema.org/InStock",
+        "url": "https://jinxmesh.com/flash/"
+      },
+      "downloadUrl": "https://github.com/arugulax/jinxmesh/releases/latest",
+      "installUrl": "https://jinxmesh.com/flash/",
+      "sameAs": [
+        "https://github.com/arugulax/jinxmesh"
+      ],
+      "inLanguage": "en-US",
+      "featureList": [
+        "Chats with unread counts, drafts, quote replies, reactions, quick replies, search, and pinned chats",
+        "Offline vector maps drawn on the device from files on the SD card",
+        "Navigation by road or on foot to a node, a waypoint, or coordinates, with a turn list and saved routes",
+        "Field apps: Nearby, RF monitor, emergency messages, town locator, trip odometer, signal log, compass, stopwatch, and timer",
+        "Settings on the device: region, modem preset, channels with QR sharing, names, display, position sharing, Bluetooth, Wi-Fi, and sounds",
+        "TAK mode: the M9 reports as a TAK team member and its Home screen shows the team",
+        "Plugins written in Lua",
+        "Runs together with the Meshtastic phone app over Bluetooth",
+        "Builds for Meshtastic, MeshCore, and Reticulum, and a Unified Edition with all three"
+      ],
+      "screenshot": [
+        {
+          "@id": "https://jinxmesh.com/#screenshot-0"
+        },
+        {
+          "@id": "https://jinxmesh.com/#screenshot-1"
+        },
+        {
+          "@id": "https://jinxmesh.com/#screenshot-2"
+        },
+        {
+          "@id": "https://jinxmesh.com/#screenshot-3"
+        },
+        {
+          "@id": "https://jinxmesh.com/#screenshot-4"
+        },
+        {
+          "@id": "https://jinxmesh.com/#screenshot-5"
+        }
+      ],
+      "author": {
+        "@id": "https://jinxmesh.com/#organization"
+      },
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      },
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#website"
+      }
+    },
+    {
+      "@type": "ImageObject",
+      "@id": "https://jinxmesh.com/#screenshot-0",
+      "contentUrl": "https://jinxmesh.com/site/home.png",
+      "url": "https://jinxmesh.com/site/home.png",
+      "width": 320,
+      "height": 240,
+      "caption": "The Home screen: twelve tiles with icons for time, inbox, radio, GPS, battery, nodes, nearby, town, emergency messages, a channel, trip, and team; the inbox tile carries a red badge with the number of unread messages",
+      "description": "The Home screen: twelve tiles with icons for time, inbox, radio, GPS, battery, nodes, nearby, town, emergency messages, a channel, trip, and team; the inbox tile carries a red badge with the number of unread messages",
+      "encodingFormat": "image/png"
+    },
+    {
+      "@type": "ImageObject",
+      "@id": "https://jinxmesh.com/#screenshot-1",
+      "contentUrl": "https://jinxmesh.com/site/chat.png",
+      "url": "https://jinxmesh.com/site/chat.png",
+      "width": 320,
+      "height": 240,
+      "caption": "A channel chat with a quoted reply and a message being typed",
+      "description": "A channel chat with a quoted reply and a message being typed",
+      "encodingFormat": "image/png"
+    },
+    {
+      "@type": "ImageObject",
+      "@id": "https://jinxmesh.com/#screenshot-2",
+      "contentUrl": "https://jinxmesh.com/site/map.png",
+      "url": "https://jinxmesh.com/site/map.png",
+      "width": 320,
+      "height": 240,
+      "caption": "A map of a town with roads, a river, and place names, the device's own position, and two nodes marked",
+      "description": "A map of a town with roads, a river, and place names, the device's own position, and two nodes marked",
+      "encodingFormat": "image/png"
+    },
+    {
+      "@type": "ImageObject",
+      "@id": "https://jinxmesh.com/#screenshot-3",
+      "contentUrl": "https://jinxmesh.com/site/tak.png",
+      "url": "https://jinxmesh.com/site/tak.png",
+      "width": 320,
+      "height": 240,
+      "caption": "The team screen of TAK mode: the device in the middle of a round plot, three teammates as colored dots around it, and beside it the list of teammates with distance and direction",
+      "description": "The team screen of TAK mode: the device in the middle of a round plot, three teammates as colored dots around it, and beside it the list of teammates with distance and direction",
+      "encodingFormat": "image/png"
+    },
+    {
+      "@type": "ImageObject",
+      "@id": "https://jinxmesh.com/#screenshot-4",
+      "contentUrl": "https://jinxmesh.com/site/nearby.png",
+      "url": "https://jinxmesh.com/site/nearby.png",
+      "width": 320,
+      "height": 240,
+      "caption": "The Nearby app: lines from the device to the nodes around it, with the distance and bearing of the nearest",
+      "description": "The Nearby app: lines from the device to the nodes around it, with the distance and bearing of the nearest",
+      "encodingFormat": "image/png"
+    },
+    {
+      "@type": "ImageObject",
+      "@id": "https://jinxmesh.com/#screenshot-5",
+      "contentUrl": "https://jinxmesh.com/site/apps.png",
+      "url": "https://jinxmesh.com/site/apps.png",
+      "width": 320,
+      "height": 240,
+      "caption": "The Apps tab listing emergency messages, Team, Nearby, Navigate, Town locator, Compass, and Trip",
+      "description": "The Apps tab listing emergency messages, Team, Nearby, Navigate, Town locator, Compass, and Trip",
+      "encodingFormat": "image/png"
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jinxmesh.com/#faq",
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#webpage"
+      },
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Which device does JinxMesh run on?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Only the Elecrow ThinkNode M9, which has a keyboard, a d-pad, a screen, GPS, and a built-in SD card. Do not flash the files onto another board."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which networks does it support?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Meshtastic, MeshCore, and Reticulum. Each comes as its own build, with the same screens, maps, and apps, and the Unified Edition holds all three in one image and at every start shows the three for five seconds, then goes on with the one last used. The Reticulum build is experimental, and the MeshCore build is experimental but functional."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it work with stock Meshtastic nodes and the Meshtastic phone app?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, for the build for Meshtastic. It shares channels, direct messages, and positions with every other Meshtastic device. Bluetooth and the screen run together, so a message sent from the Meshtastic app shows on the M9, and the other way around. The Reticulum build has no contact with Meshtastic devices."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I install JinxMesh on a ThinkNode M9?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open the web flasher in Chrome or Edge on a computer, plug the M9 in with a USB-C data cable, and press a button. It installs or updates the firmware. You can also flash it with esptool, as the install steps below describe. A first install erases the device, and an update keeps your settings, channels, and chats. Afterwards, set the region under Settings, Radio, Region."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I go back to stock Meshtastic firmware?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Flash the stock Meshtastic firmware for the ThinkNode M9 as a full install: erase the flash, then write the stock factory image at address 0x0. The Meshtastic web flasher can do this for you. Before a first install, the JinxMesh web flasher can save a backup of the whole M9 and restore it later."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Where do the maps come from?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The maps are vector maps drawn on the device from files on the SD card. The map data comes from OpenStreetMap contributors, and the contour lines in the ready-made maps from the Terrain Tiles open dataset. Ready-made maps cover the United States and Canada, in pieces by state and province, and the web flasher puts the ones you pick onto the card. The flasher can also load contour lines and hillshade by region from Contournado."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is JinxMesh free, and is it official?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "It is free, open source software under the GNU General Public License, version 3. It is an independent, unofficial project, not affiliated with or endorsed by Meshtastic LLC, Elecrow, the MeshCore project, the Reticulum project, or the TAK Product Center."
+          }
+        }
+      ]
+    }
+  ]
 }
 </script>
 
@@ -113,12 +355,18 @@
   .warn { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--sky); border-radius: 10px; padding: 14px 16px; font-size: 15.5px; color: var(--muted); }
   footer { border-top: 1px solid var(--line); padding: 30px 0 40px; color: var(--muted); font-size: 14px; }
   .foot-links { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-bottom: 26px; }
-  .foot-links h4 { margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+  .foot-links h3 { margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
   .foot-links a { display: block; padding: 3px 0; }
   @media (max-width: 560px) { .foot-links { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 1140px) {
     .hero { grid-template-columns: 1fr; }
     .hero .carousel { margin: 0 auto; }
+  }
+  @media (max-width: 520px) {
+    .wrap { padding: 0 16px; }
+    .carousel { width: auto; flex-wrap: wrap; justify-content: center; }
+    .carousel .device { order: -1; }
+    .two > figure.device { margin-left: 0; margin-right: 0; }
   }
   @media (max-width: 780px) {
     .two, .grid { grid-template-columns: 1fr; }
@@ -137,6 +385,8 @@
     <a href="#features">Features</a>
     <a href="#tak">TAK mode</a>
     <a href="#install">Install</a>
+    <a href="#faq">FAQ</a>
+    <a href="map/">Maps</a>
     <a href="flash/">Flasher</a>
     <a href="https://github.com/arugulax/jinxmesh">GitHub</a>
   </nav>
@@ -158,7 +408,7 @@
   <button type="button" class="arrow" id="rotate-prev" aria-label="Previous screenshot">&#8249;</button>
   <figure class="device rotate" style="margin:0">
     <div class="frames">
-      <img src="site/home.png" width="320" height="240" alt="The Home screen: twelve tiles with icons for time, inbox, radio, GPS, battery, nodes, nearby, town, emergency messages, a channel, trip, and team; the inbox tile carries a red badge with the number of unread messages" data-caption="Home: live tiles, unread at a glance">
+      <img src="site/home.png" width="320" height="240" fetchpriority="high" alt="The Home screen: twelve tiles with icons for time, inbox, radio, GPS, battery, nodes, nearby, town, emergency messages, a channel, trip, and team; the inbox tile carries a red badge with the number of unread messages" data-caption="Home: live tiles, unread at a glance">
       <img src="site/chat.png" width="320" height="240" alt="A channel chat with a quoted reply and a message being typed" data-caption="Chats, with quoted replies" hidden>
       <img src="site/map.png" width="320" height="240" alt="A map of a town with roads, a river, and place names, the device's own position, and two nodes marked" data-caption="Offline maps" hidden>
       <img src="site/tak.png" width="320" height="240" alt="The team screen of TAK mode: the device in the middle of a round plot, three teammates as colored dots around it, and beside it the list of teammates with distance and direction" data-caption="TAK mode: your team around you" hidden>
@@ -198,7 +448,7 @@
   <h2>What you get</h2>
   <div class="grid">
     <div class="card"><h3>Chats that keep up</h3><p>Channels and direct messages with unread counts, drafts, quote replies, reactions, quick replies, search, and pinned chats. Each message of yours says how far it got.</p></div>
-    <div class="card"><h3>Offline maps</h3><p>Vector maps drawn on the device from files on the SD card: contours, water, roads, trails, and names. The maps are modular: every state and province comes in pieces, and you load only the ones you need. Ready-made maps cover the United States and Canada.</p></div>
+    <div class="card"><h3>Offline maps</h3><p>Vector maps drawn on the device from files on the SD card: contours, water, roads, trails, and names. The maps are modular: every state and province comes in pieces, and you load only the ones you need. Ready-made maps cover the United States and Canada. Contour lines and hillshade by region come from <a href="https://contournado.com/">Contournado</a>. <a href="map/">Browse the maps in your browser.</a></p></div>
     <div class="card"><h3>Navigation</h3><p>A route by road or on foot to a node, a waypoint, or coordinates, with the next turn, a turn list, and the route on the map. Routes of many stops can be saved.</p></div>
     <div class="card"><h3>Apps for the field</h3><p>Nearby nodes with distance and direction, RF monitor, emergency messages in plain words, town locator, trip odometer, signal log, compass, stopwatch, and timer.</p></div>
     <div class="card"><h3>Settings on the device</h3><p>Region, modem preset, channels with QR sharing, names, display, position sharing, Bluetooth, Wi-Fi, and sounds. No phone needed to set up.</p></div>
@@ -297,7 +547,7 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
     <li>
       <h3>Add maps (optional)</h3>
       <p>The maps are modular: pick whole states or provinces in the <a href="flash/">web flasher</a>, or
-      only the pieces of them you need, and it sends them to the SD card. Or copy the map pieces yourself to
+      only the pieces of them you need, and it sends them to the SD card. You can look at the maps first in the <a href="map/">map browser</a>. Or copy the map pieces yourself to
       <code>/maps/state/</code> or
       <code>/maps/province/</code>; the
       <a href="https://github.com/arugulax/jinxmesh#maps">README</a> lists where to get them.</p>
@@ -313,6 +563,19 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
   has the details, and the way back to stock Meshtastic.</p>
 </section>
 
+<section id="faq">
+  <h2>Questions and answers</h2>
+  <div class="two" style="margin-top:22px">
+    <div class="card"><h3>Which device does JinxMesh run on?</h3><p>Only the Elecrow ThinkNode M9, which has a keyboard, a d-pad, a screen, GPS, and a built-in SD card. Do not flash the files onto another board.</p></div>
+    <div class="card"><h3>Which networks does it support?</h3><p>Meshtastic, MeshCore, and Reticulum. Each comes as its own build, with the same screens, maps, and apps, and the Unified Edition holds all three in one image and at every start shows the three for five seconds, then goes on with the one last used. The Reticulum build is experimental, and the MeshCore build is experimental but functional.</p></div>
+    <div class="card"><h3>Does it work with stock Meshtastic nodes and the Meshtastic phone app?</h3><p>Yes, for the build for Meshtastic. It shares channels, direct messages, and positions with every other Meshtastic device. Bluetooth and the screen run together, so a message sent from the Meshtastic app shows on the M9, and the other way around. The Reticulum build has no contact with Meshtastic devices.</p></div>
+    <div class="card"><h3>How do I install JinxMesh on a ThinkNode M9?</h3><p>Open the <a href="flash/">web flasher</a> in Chrome or Edge on a computer, plug the M9 in with a USB-C data cable, and press a button. It installs or updates the firmware. You can also flash it with esptool, as the install steps below describe. A first install erases the device, and an update keeps your settings, channels, and chats. Afterwards, set the region under Settings, Radio, Region.</p></div>
+    <div class="card"><h3>How do I go back to stock Meshtastic firmware?</h3><p>Flash the stock Meshtastic firmware for the ThinkNode M9 as a full install: erase the flash, then write the stock factory image at address 0x0. The Meshtastic web flasher can do this for you. Before a first install, the JinxMesh web flasher can save a backup of the whole M9 and restore it later.</p></div>
+    <div class="card"><h3>Where do the maps come from?</h3><p>The maps are vector maps drawn on the device from files on the SD card. The map data comes from OpenStreetMap contributors, and the contour lines in the ready-made maps from the Terrain Tiles open dataset. Ready-made maps cover the United States and Canada, in pieces by state and province, and the web flasher puts the ones you pick onto the card. The flasher can also load contour lines and hillshade by region from <a href="https://contournado.com/">Contournado</a>.</p></div>
+    <div class="card"><h3>Is JinxMesh free, and is it official?</h3><p>It is free, open source software under the GNU General Public License, version 3. It is an independent, unofficial project, not affiliated with or endorsed by Meshtastic LLC, Elecrow, the MeshCore project, the Reticulum project, or the TAK Product Center.</p></div>
+  </div>
+</section>
+
 <section id="more">
   <div class="two">
     <div>
@@ -321,6 +584,7 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/TEAM.md">Team</a>: TAK mode, the team screen, setting a team up.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/PLUGINS.md">Plugins</a>: the interface for apps written in Lua, with an <a href="https://github.com/arugulax/jinxmesh/blob/device-ui-kbview/plugins/radar.lua">example</a>.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/MAPS.md">Maps</a>: how they are made, and making your own.<br>
+      <a href="map/">Map browser</a>: look at the maps and save the area you need.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/BUILDING.md">Building</a>: compile it yourself and run the simulator.<br>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/CHANGELOG.md">Changelog</a>: what changed in each release.</p>
     </div>
@@ -336,17 +600,18 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
 
 <footer>
   <div class="foot-links">
-    <div><h4>Get it</h4>
+    <div><h3>Get it</h3>
       <a href="flash/">Web flasher</a>
+      <a href="map/">Map browser</a>
       <a href="https://github.com/arugulax/jinxmesh/releases">Releases</a>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/INSTALL.md">Installing by hand</a>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/CHANGELOG.md">What changed</a></div>
-    <div><h4>Use it</h4>
+    <div><h3>Use it</h3>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/USER-GUIDE.md">User guide</a>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/TEAM.md">Team and TAK mode</a>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/MAPS.md">Maps</a>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/docs/PLUGINS.md">Writing plugins</a></div>
-    <div><h4>Project</h4>
+    <div><h3>Project</h3>
       <a href="https://github.com/arugulax/jinxmesh">Source on GitHub</a>
       <a href="https://github.com/arugulax/jinxmesh/issues">Report a problem</a>
       <a href="https://github.com/arugulax/jinxmesh/blob/main/LICENSE">License (GPL-3.0)</a>
@@ -372,7 +637,7 @@ esptool.py --chip esp32s3 --port PORT --baud 230400 write_flash 0x0 firmware-thi
 <script src="site/rotate.js"></script>
 
 <div class="kofi-foot" style="text-align:center;padding:0 0 40px">
-  <a href="https://ko-fi.com/X3U521F6CP" target="_blank" rel="noopener"><img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi5.png?v=6" border="0" alt="Support this project at ko-fi.com"></a>
+  <a href="https://ko-fi.com/X3U521F6CP" target="_blank" rel="noopener"><img width="143" height="36" loading="lazy" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi5.png?v=6" border="0" alt="Support this project at ko-fi.com"></a>
 </div>
 </body>
 </html>

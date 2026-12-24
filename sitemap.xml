@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://jinxmesh.com/</loc><lastmod>2026-11-24</lastmod></url>
-  <url><loc>https://jinxmesh.com/flash/</loc><lastmod>2026-11-24</lastmod></url>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url><loc>https://jinxmesh.com/</loc><lastmod>2026-12-23</lastmod><changefreq>weekly</changefreq><priority>1.0</priority><image:image><image:loc>https://jinxmesh.com/site/home.png</image:loc></image:image><image:image><image:loc>https://jinxmesh.com/site/chat.png</image:loc></image:image><image:image><image:loc>https://jinxmesh.com/site/map.png</image:loc></image:image><image:image><image:loc>https://jinxmesh.com/site/tak.png</image:loc></image:image><image:image><image:loc>https://jinxmesh.com/site/nearby.png</image:loc></image:image><image:image><image:loc>https://jinxmesh.com/site/apps.png</image:loc></image:image></url>
+  <url><loc>https://jinxmesh.com/flash/</loc><lastmod>2026-12-23</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://jinxmesh.com/map/</loc><lastmod>2026-12-23</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>
 </urlset>

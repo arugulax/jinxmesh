@@ -4,18 +4,131 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Browse the JinxMesh maps and cut out your own area</title>
+<title>JinxMesh Map Browser: Offline Maps for the ThinkNode M9</title>
 <meta name="description" content="Look at the offline vector maps JinxMesh puts on a ThinkNode M9, right in the browser, and save just the area you need as a map file for the SD card.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <link rel="canonical" href="https://jinxmesh.com/map/">
 <meta name="theme-color" content="#0b2a6b">
-<link rel="icon" type="image/png" href="../site/favicon.png">
+<link rel="icon" type="image/png" sizes="48x48" href="../site/favicon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="../site/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="../site/apple-touch-icon.png">
+<link rel="manifest" href="../manifest.webmanifest">
+
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JinxMesh">
-<meta property="og:title" content="Browse the JinxMesh maps">
-<meta property="og:description" content="The offline maps of the United States and Canada, in the browser. Save just the area you need.">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="JinxMesh map browser: offline maps of the United States and Canada">
+<meta property="og:description" content="The offline maps of the United States and Canada, in the browser. Save just the area you need as a map file.">
 <meta property="og:url" content="https://jinxmesh.com/map/">
-<meta property="og:image" content="https://jinxmesh.com/site/og.png">
+<meta property="og:image" content="https://jinxmesh.com/site/og-map.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="JinxMesh map browser: a map of a town with roads, a river, and nodes, as drawn on a ThinkNode M9">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="JinxMesh map browser: offline maps of the United States and Canada">
+<meta name="twitter:description" content="The offline maps of the United States and Canada, in the browser. Save just the area you need as a map file.">
+<meta name="twitter:image" content="https://jinxmesh.com/site/og-map.png">
+<meta name="twitter:image:alt" content="JinxMesh map browser: a map of a town with roads, a river, and nodes, as drawn on a ThinkNode M9">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://jinxmesh.com/#website",
+      "url": "https://jinxmesh.com/",
+      "name": "JinxMesh"
+    },
+    {
+      "@type": "Organization",
+      "@id": "https://jinxmesh.com/#organization",
+      "name": "Incognati",
+      "url": "https://incognati.com"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://jinxmesh.com/map/#webpage",
+      "url": "https://jinxmesh.com/map/",
+      "name": "JinxMesh map browser",
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#website"
+      },
+      "breadcrumb": {
+        "@id": "https://jinxmesh.com/map/#breadcrumb"
+      },
+      "mainEntity": {
+        "@id": "https://jinxmesh.com/map/#app"
+      },
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://jinxmesh.com/site/og-map.png",
+        "width": 1200,
+        "height": 630
+      },
+      "inLanguage": "en-US",
+      "dateModified": "2026-12-23",
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://jinxmesh.com/map/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "JinxMesh",
+          "item": "https://jinxmesh.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Map browser",
+          "item": "https://jinxmesh.com/map/"
+        }
+      ]
+    },
+    {
+      "@type": "WebApplication",
+      "@id": "https://jinxmesh.com/map/#app",
+      "name": "JinxMesh map browser",
+      "url": "https://jinxmesh.com/map/",
+      "description": "Look at the offline vector maps that JinxMesh puts on a ThinkNode M9, in the browser, and save just the area you need as a map file for the SD card.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "Any, in a web browser",
+      "browserRequirements": "Requires JavaScript.",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+        "availability": "https://schema.org/InStock"
+      },
+      "featureList": [
+        "Offline vector maps of the United States and Canada",
+        "Layers for contours, water, roads, trails, borders, and names",
+        "Go to a state or province, or to latitude and longitude",
+        "Choose an area and save it as a map file (.jmv) for the SD card",
+        "Convert a saved area to GeoJSON, GPX, or KML with jmv-convert.py"
+      ],
+      "isPartOf": {
+        "@id": "https://jinxmesh.com/#website"
+      },
+      "author": {
+        "@id": "https://jinxmesh.com/#organization"
+      },
+      "publisher": {
+        "@id": "https://jinxmesh.com/#organization"
+      },
+      "inLanguage": "en-US"
+    }
+  ]
+}
+</script>
+
 <style>
   :root {
     --bg: #f6f9fd; --card: #ffffff; --ink: #0d1b33; --muted: #4a5a75; --line: #d7e1ef; --blue: #1b76d6;
@@ -110,7 +223,7 @@
 </div>
 
 <footer>
-  This is the map the M9 draws, read from the same files. A saved area goes into a folder below
+  The JinxMesh map browser shows the offline vector maps of the United States and Canada, as the M9 draws them from the same files. A saved area goes into a folder below
   <code>/maps</code> on the SD card, like any other piece. For another program, convert the file on your own
   computer with <a href="jmv-convert.py" download>jmv-convert.py</a> (Python 3, nothing to install):
   <code>python3 jmv-convert.py area.jmv area.geojson</code>, or <code>.gpx</code>, or <code>.kml</code>.
