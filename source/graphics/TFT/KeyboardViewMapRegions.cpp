@@ -2,7 +2,6 @@
 
 #include "graphics/map/MapRegions.h"
 #include "graphics/map/MapTileSettings.h"
-#include "graphics/map/VectorTileService.h"
 #include "graphics/view/TFT/KeyboardView_320x240.h"
 #include "util/ILog.h"
 #include <cstdio>
@@ -21,26 +20,7 @@ std::vector<mapregions::Installed> regionList;
 size_t areaChosen = 0;
 int regionCount = -1; // regions on the card, for the tile; -1: not read yet
 bool wasRunning = false;
-bool wasShading = false;
 uint32_t shownAt = 0;         // when the list was last brought up to date
-
-// "about 25 min", "1 h 10 min", "under a minute"
-std::string timeLeft(uint32_t seconds)
-{
-    char text[32];
-    if (seconds < 60)
-        return "under a minute";
-    if (seconds < 3600)
-        snprintf(text, sizeof(text), "%u min", (unsigned)((seconds + 30) / 60));
-    else
-        snprintf(text, sizeof(text), "%u h %u min", (unsigned)(seconds / 3600), (unsigned)(seconds % 3600 / 60));
-    return text;
-}
-
-std::string shadeLine(const VectorTileService::ShadeProgress &s)
-{
-    return "Stop · " + timeLeft(s.secondsLeft) + " left" + (s.paused ? " · paused: map" : "");
-}
 
 std::string megabytes(uint64_t bytes)
 {
@@ -63,13 +43,10 @@ uint32_t partsOf(uint32_t tiles)
 }
 } // namespace
 
-constexpr uint32_t c_regionDownload = 0xFFFF0001, c_regionStop = 0xFFFF0002, c_shadeStop = 0xFFFF0004;
+constexpr uint32_t c_regionDownload = 0xFFFF0001, c_regionStop = 0xFFFF0002;
 
 std::string KeyboardView_320x240::mapRegionsSummary(void) const
 {
-    const VectorTileService::ShadeProgress s = VectorTileService::shadingProgress();
-    if (s.running && s.total)
-        return "Hillshade " + std::to_string((unsigned)((uint64_t)s.done * 100 / s.total)) + "%";
     const mapregions::Progress p = mapregions::progress();
     if (p.running && p.total) {
         char text[32];
@@ -81,13 +58,6 @@ std::string KeyboardView_320x240::mapRegionsSummary(void) const
 
 void KeyboardView_320x240::mapRegionsTile(std::string &value, std::string &sub, bool &accent)
 {
-    const VectorTileService::ShadeProgress s = VectorTileService::shadingProgress();
-    if (s.running && s.total) {
-        value = std::to_string((unsigned)((uint64_t)s.done * 100 / s.total)) + "%";
-        sub = "Hillshade · " + timeLeft(s.secondsLeft);
-        accent = true;
-        return;
-    }
     const mapregions::Progress p = mapregions::progress();
     if (p.running && p.total) {
         value = std::to_string((unsigned)(p.done * 100 / p.total)) + "%";
@@ -111,11 +81,6 @@ void KeyboardView_320x240::openMapRegions(void)
     std::vector<std::string> items;
     std::vector<uint32_t> values;
     const mapregions::Progress p = mapregions::progress();
-    const VectorTileService::ShadeProgress shading = VectorTileService::shadingProgress();
-    if (shading.running) {
-        items.push_back(shadeLine(shading));
-        values.push_back(c_shadeStop);
-    }
     if (p.running) {
         char text[96];
         snprintf(text, sizeof(text), "Stop: %s, %s of %s (%u%%)", p.what.c_str(), megabytes(p.done).c_str(), megabytes(p.total).c_str(),
@@ -139,14 +104,9 @@ void KeyboardView_320x240::openMapRegions(void)
         items.push_back(line);
         values.push_back((uint32_t)i);
     }
-    std::string title = "Maps and regions";
-    if (shading.running)
-        title = "Hillshade: " + std::to_string(shading.done) + " of " + std::to_string(shading.total) + " tiles";
-    openPicker(Setting::MapRegions, title.c_str(), std::move(items), std::move(values), -1,
+    openPicker(Setting::MapRegions, "Maps and regions", std::move(items), std::move(values), -1,
                "Contours and hillshade: Contournado. Map: OpenFreeMap, (c) OpenMapTiles, data from OpenStreetMap");
-    if (shading.running && shading.total)
-        popup.progress = (int32_t)((uint64_t)shading.done * 1000 / shading.total);
-    else if (p.running && p.total)
+    if (p.running && p.total)
         popup.progress = (int32_t)(p.done * 1000 / p.total);
     shownAt = lv_tick_get();
 }
@@ -177,9 +137,6 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         } else if (value == c_regionStop) {
             mapregions::cancel();
             toast("Download stopped");
-        } else if (value == c_shadeStop) {
-            VectorTileService::stopShading();
-            toast("Hillshade stopped; what is made stays");
         } else if (value < regionList.size()) {
             const mapregions::Installed &r = regionList[value];
             std::vector<std::string> items;
@@ -274,8 +231,6 @@ void KeyboardView_320x240::regionsTask(void)
         // not under the map: its own tile fetching needs the memory a second secure connection would take
         mapregions::step();
     }
-    // the hillshade made ahead waits while the map shows: both decode, and there is memory for one
-    VectorTileService::pauseShading(mapShown);
     const bool running = mapregions::progress().running;
     const std::string message = mapregions::takeMessage();
     if (!message.empty()) {
@@ -285,19 +240,14 @@ void KeyboardView_320x240::regionsTask(void)
         if (mapShown)
             selectMapStyle(MapTileSettings::getTileStyle());
     }
-    mapregions::takeElevation(); // nothing is prepared from it any more
-    const VectorTileService::ShadeProgress shading = VectorTileService::shadingProgress();
-    if (wasShading && !shading.running)
-        toast((shading.name + ": hillshade " + (shading.done >= shading.total ? "ready" : "stopped")).c_str(), 4000);
-    // the list, while it shows, follows the work
-    if ((shading.running || running || wasShading != shading.running || wasRunning != running) && menu == Menu::Pick &&
-        popup.what == Setting::MapRegions && lv_tick_elaps(shownAt) > 1000) {
+    // the list, while it shows, follows the work: once a second, and at once when it starts or ends
+    if ((wasRunning != running || (running && lv_tick_elaps(shownAt) > 1000)) && menu == Menu::Pick &&
+        popup.what == Setting::MapRegions) {
         const size_t focus = popup.focus, top = popup.top;
         openMapRegions();
         popup.focus = std::min(focus, popup.items.size() - 1);
         popup.top = top;
     }
-    wasShading = shading.running;
     if (running != wasRunning)
         dirty = true;
     wasRunning = running;

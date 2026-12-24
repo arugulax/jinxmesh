@@ -1099,7 +1099,7 @@ struct MvtFeature {
     uint16_t extent;
     const char *label; // places, peaks, waters, street numbers: UTF-8 in the tile, made ASCII when drawn
     uint32_t labelLength;
-    int32_t number; // the height of a peak, feet
+    int32_t number; // the height of a peak or a contour line, feet
 };
 
 // the order of drawing, the last on top
@@ -1146,6 +1146,7 @@ struct MvtValue {
     double number = 0;
     bool isNumber = false;
     bool isTrue = false;
+    bool isFalse = false; // there, and false
     bool is(const char *what) const { return text && length == strlen(what) && memcmp(text, what, length) == 0; }
 };
 
@@ -1183,6 +1184,7 @@ MvtValue valueOf(const uint8_t *data, uint32_t size)
             v.isNumber = true;
         } else if (field == 7 && wire == 0) {
             v.isTrue = in.varint() != 0;
+            v.isFalse = !v.isTrue;
         } else {
             in.skipField(wire);
         }
@@ -1276,6 +1278,8 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
             continue;
         if ((building || houseNumber) && (!layers.structures || z < 15))
             continue; // a town's worth of shapes for nothing
+        const size_t layerStart = features.size();
+        bool metric = false; // contour lines at whole meters, not at every 20 feet
         for (const auto &one : raw) {
             if (features.size() >= c_maxFeatures)
                 break;
@@ -1330,8 +1334,11 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                     number = valueOf(values[v].first, values[v].second);
             }
             if (contours) {
-                // Contournado: ele in feet, idx on every fifth line (the hundreds)
-                const int32_t feet = (int32_t)lround(ele.number);
+                // Contournado: ele in feet, idx on every fifth line (the hundreds, or every 50 m). A height that is no
+                // multiple of 20 feet, or a hundred without idx, tells a layer in meters
+                const int32_t feet = std::fabs(ele.number) < 1e6 ? (int32_t)lround(ele.number) : 0;
+                f.number = feet;
+                metric = metric || feet % 20 != 0 || (feet % 100 == 0 && idx.isFalse);
                 f.kind = feet % 500 == 0 ? Contour500 : (idx.isTrue || feet % 100 == 0) ? Contour100 : Contour20;
             } else if (water) {
                 f.kind = f.type == 3 ? Water : 0;
@@ -1393,6 +1400,13 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                 f.rank = (uint8_t)rankOf(f.kind);
                 features.push_back(f);
             }
+        }
+        // lines every 10 m: every 50 m stronger, every 250 m strongest. Feet rounded to a whole number still give
+        // back the meter they came from
+        for (size_t i = layerStart; metric && i < features.size(); i++) {
+            const int32_t meters = (int32_t)lround(features[i].number * 0.3048);
+            features[i].kind = meters % 250 == 0 ? Contour500 : meters % 50 == 0 ? Contour100 : Contour20;
+            features[i].rank = (uint8_t)rankOf(features[i].kind);
         }
     }
 

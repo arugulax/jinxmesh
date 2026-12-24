@@ -50,17 +50,6 @@ class VectorTileService : public ITileService
     // how long the last tile took, ms (reading and drawing)
     static uint32_t lastTileMs(void);
 
-    // How a run making the hillshade of whole elevation archives ahead is going. Nothing starts one any more
-    // (Contournado brings the hillshade made), so running stays false; the Maps and regions list still asks.
-    struct ShadeProgress {
-        bool running = false, paused = false;
-        uint32_t done = 0, total = 0, secondsLeft = 0;
-        std::string name;
-    };
-    static void pauseShading(bool paused);
-    static void stopShading(void);
-    static ShadeProgress shadingProgress(void);
-
     // The OpenFreeMap style (a folder named "openfreemap") also comes from OpenFreeMap itself while this is on
     // (Wi-Fi up, "Fetch missing map tiles" on): what is missing goes to <folder>/cache, z/x/y.pbf.
     static void setOnline(bool on);

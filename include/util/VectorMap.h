@@ -93,8 +93,8 @@ class VectorMap
     static uint16_t groundColor(bool dark);
 
     /**
-     * Changes one color of the light or the dark look: "ground", "contour" (the 20 ft lines), "contourIndex"
-     * (100 ft), "contourMain" (500 ft), "water", "waterLine", "motorway", "primary", "secondary", "minor",
+     * Changes one color of the light or the dark look: "ground", "contour" (the 20 ft or 10 m lines),
+     * "contourIndex" (100 ft or 50 m), "contourMain" (500 ft or 250 m), "water", "waterLine", "motorway", "primary", "secondary", "minor",
      * "service", "track", "path", "rail", "boundary", "text", "halo". False: no such name.
      */
     static bool setColor(bool dark, const char *name, uint32_t color);

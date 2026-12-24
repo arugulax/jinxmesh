@@ -12,7 +12,6 @@
 #include <memory>
 #include <new>
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1313,32 +1312,4 @@ bool VectorTileService::fetchTile(const char *name)
     store->rename(part.c_str(), path.c_str());
     ILOG_DEBUG("OpenFreeMap tile %u/%u/%u fetched, %u bytes", (unsigned)cz, (unsigned)cx, (unsigned)cy, (unsigned)body.size());
     return true;
-}
-
-// -------- the hillshade made ahead, for a whole elevation archive --------
-
-// Nothing starts a run any more: Contournado brings the hillshade made (<maps>/hillshade). What is left answers the
-// Maps and regions list, which still asks how a run is going.
-namespace
-{
-struct ShadeRun {
-    std::atomic<bool> stop{false}, paused{false};
-} shadeRun;
-} // namespace
-
-void VectorTileService::pauseShading(bool paused)
-{
-    shadeRun.paused = paused;
-}
-
-void VectorTileService::stopShading(void)
-{
-    shadeRun.stop = true;
-}
-
-VectorTileService::ShadeProgress VectorTileService::shadingProgress(void)
-{
-    ShadeProgress p;
-    p.paused = shadeRun.paused;
-    return p;
 }
