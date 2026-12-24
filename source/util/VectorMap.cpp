@@ -1,6 +1,8 @@
 #include "util/VectorMap.h"
 #include "util/VectorMapFont.h"
+#include "util/ILog.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +22,23 @@ constexpr size_t c_maxCollected = 8192 * 4; // numbers collect() adds for one ce
 constexpr size_t c_maxParts = 16384;        // parts (rings, lines) of one feature of a vector tile
 constexpr size_t c_maxRingPoints = 100000;  // and the points of all of them
 constexpr int c_nameReach = 110;     // pixels a name may reach from its place
+// What one screen tile may cost, all its passes and maps together (see Canvas::afford and VectorMap::Tile): 20
+// times the busiest real tile measured (about 775000: Venice with its buildings and names at zoom 17, plus
+// contour lines), so that a hostile one is given up on in seconds, not minutes. The time per unit on the M9
+// is not measured yet: the "work" of the tile log line gives it.
+constexpr uint64_t c_workBudget = 16000000;
+// what a vector tile may make of its bytes, far above any real one: features of all its layers, and the keys,
+// values and features of one layer
+constexpr size_t c_maxFeatures = 65536;
+constexpr uint32_t c_maxValueBytes = 4096; // a tag value longer than this is not read: no real one comes near
+constexpr size_t c_maxLayerItems = 65536;
+constexpr size_t c_labelLetters = 63; // what the buffer of a label holds
+std::atomic<uint32_t> tileWork{0};
+// One budget for all the drawing of one screen tile (its passes, and every map that has a part of it), while a
+// VectorMap::Tile is open; outside of one each drawing has a budget of its own. The UI task draws the tiles.
+uint64_t oneTileWork = 0;
+bool oneTileOpen = false;
+bool oneTileWarned = false;
 
 uint16_t rgb(uint32_t color)
 {
@@ -212,10 +231,56 @@ struct Point {
     int x, y; // sixteenths of a pixel
 };
 
+// the binary digits of n: what sorting n things costs per thing, near enough
+uint32_t bitsOf(size_t n)
+{
+    uint32_t bits = 0;
+    for (; n; n >>= 1)
+        bits++;
+    return bits;
+}
+
+// an edge of an area, with the rows of the tile whose middles it crosses
+struct Edge {
+    Point a, b;
+    int16_t first, last;
+};
+
 class Canvas
 {
   public:
-    explicit Canvas(uint16_t *pixels) : px(pixels) {}
+    explicit Canvas(uint16_t *pixels) : px(pixels)
+    {
+        if (oneTileOpen) {
+            counted = &oneTileWork;
+            warned = &oneTileWarned;
+        }
+    }
+    ~Canvas()
+    {
+        const uint32_t done = *counted > UINT32_MAX ? UINT32_MAX : (uint32_t)*counted;
+        uint32_t most = tileWork.load(std::memory_order_relaxed);
+        while (done > most && !tileWork.compare_exchange_weak(most, done, std::memory_order_relaxed)) {
+        }
+    }
+
+    /**
+     * The work of one tile: edge tests and sorting of the areas, steps of the lines, pixels of the names. A
+     * hostile file can make each of those cost the whole tile many times over; once the budget is spent the
+     * rest of the tile is left out (and that logged once) rather than the screen held up for minutes.
+     */
+    bool afford(uint64_t units)
+    {
+        *counted += units;
+        if (*counted <= c_workBudget)
+            return true;
+        if (!*warned) {
+            *warned = true;
+            ILOG_WARN("map tile: more to draw than a map has, the rest left out");
+        }
+        return false;
+    }
+    bool spent(void) const { return *counted > c_workBudget; }
 
     void fill(uint16_t color) { std::fill(px, px + c_size * c_size, color); }
 
@@ -251,6 +316,8 @@ class Canvas
      */
     void line(Point a, Point b, const Look &look, float &phase)
     {
+        if (!afford(1))
+            return;
         const int lo = -4 * 16, hi = (c_size + 4) * 16;
         // cut to the tile (Cohen-Sutherland); what lies outside costs no steps
         auto code = [&](const Point &p) { return (p.x < lo) | (p.x > hi) << 1 | (p.y < lo) << 2 | (p.y > hi) << 3; };
@@ -297,6 +364,8 @@ class Canvas
         const float stretch = 1.0f + 0.4142f * slope * slope;
         const float half = look.width * 0.5f + 0.5f, reach = half * stretch, shrink = 1.0f / stretch;
         const int first = (int)floorf(x0 + 0.5f), last = (int)floorf(x1 + 0.5f);
+        if (last >= first && !afford((uint64_t)(last - first + 1) * (uint64_t)(2 * reach + 1)))
+            return;
         const uint32_t period = look.on + look.off;
         for (int u = first; u <= last; u++) {
             if (period) {
@@ -329,31 +398,88 @@ class Canvas
     void areas(const std::vector<std::vector<Point>> &rings, uint16_t color)
     {
         int top = INT32_MAX, bottom = INT32_MIN;
-        for (const std::vector<Point> &ring : rings)
+        size_t points = 0;
+        for (const std::vector<Point> &ring : rings) {
+            points += ring.size();
             for (const Point &p : ring) {
                 top = std::min(top, p.y);
                 bottom = std::max(bottom, p.y);
             }
-        if (top > bottom)
+        }
+        if (!afford(points + 1) || top > bottom)
             return;
         top = std::max(top >> 4, 0);
         bottom = std::min(bottom >> 4, c_size - 1);
+        if (top > bottom)
+            return;
+        // The edges that cross the middle of a row of the tile, by the first such row: a row then only looks at
+        // the edges that cross it, not at all of them (a lake of thousands of points at a close zoom).
+        edges.clear();
+        active.clear();
         std::vector<int> crossings;
-        for (int y = top; y <= bottom; y++) {
-            crossings.clear();
-            const int middle = y * 16 + 8;
+#if defined(__cpp_exceptions)
+        // up to a few MB for an area of many points: without the memory for them the area is left out
+        try {
+#endif
             for (const std::vector<Point> &ring : rings) {
                 if (ring.size() < 3)
                     continue;
                 for (size_t i = 0; i < ring.size(); i++) {
                     const Point &a = ring[i], &b = ring[(i + 1) % ring.size()];
-                    if ((a.y <= middle) == (b.y <= middle))
+                    if (a.y == b.y)
                         continue;
-                    // the pixel whose middle is the first right of the crossing
-                    const float cross = (a.x + (float)(middle - a.y) * (b.x - a.x) / (float)(b.y - a.y)) / 16.0f;
-                    crossings.push_back((int)ceilf(std::max(-8.0f, std::min(cross, c_size + 8.0f)) - 0.5f));
+                    // the rows whose middle (16 y + 8) lies from the lower end up to short of the upper one
+                    const int64_t lo = std::min(a.y, b.y), hi = std::max(a.y, b.y);
+                    const int64_t first = std::max<int64_t>((lo - 8 + 15) >> 4, top), last = std::min<int64_t>((hi - 9) >> 4, bottom);
+                    if (first <= last)
+                        edges.push_back({a, b, (int16_t)first, (int16_t)last});
                 }
             }
+            active.reserve(edges.size());
+            crossings.reserve(edges.size());
+            order.resize(edges.size());
+            starts.assign((size_t)(bottom - top + 1), 0);
+#if defined(__cpp_exceptions)
+        } catch (const std::bad_alloc &) {
+            return;
+        }
+#endif
+        if (edges.empty() || !afford((uint64_t)edges.size() * 2))
+            return;
+        // the edges in the order of their first row: counted into the rows (there are few), then laid out
+        for (const Edge &e : edges)
+            starts[e.first - top]++;
+        uint32_t at = 0;
+        for (uint32_t &start : starts) {
+            const uint32_t count = start;
+            start = at;
+            at += count;
+        }
+        for (size_t i = 0; i < edges.size(); i++)
+            order[starts[edges[i].first - top]++] = (uint32_t)i;
+        size_t next = 0;
+        for (int y = top; y <= bottom; y++) {
+            while (next < order.size() && edges[order[next]].first <= y)
+                active.push_back(order[next++]);
+            if (!afford(active.size() + 1))
+                return;
+            crossings.clear();
+            const int middle = y * 16 + 8;
+            size_t kept = 0;
+            for (size_t i = 0; i < active.size(); i++) {
+                const Edge &e = edges[active[i]];
+                if (e.last < y)
+                    continue;
+                active[kept++] = active[i];
+                const Point &a = e.a, &b = e.b;
+                // the pixel whose middle is the first right of the crossing
+                const float cross =
+                    (a.x + (float)((int64_t)middle - a.y) * (float)((int64_t)b.x - a.x) / (float)((int64_t)b.y - a.y)) / 16.0f;
+                crossings.push_back((int)ceilf(std::max(-8.0f, std::min(cross, c_size + 8.0f)) - 0.5f));
+            }
+            active.resize(kept);
+            if (!afford((uint64_t)crossings.size() * bitsOf(crossings.size())))
+                return;
             std::sort(crossings.begin(), crossings.end());
             for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
                 const int from = std::max(crossings[i], 0), to = std::min(crossings[i + 1], c_size);
@@ -383,7 +509,7 @@ class Canvas
     {
         constexpr int pad = 2;
         const int wide = textWidth(font, text, length) + 2 * pad, high = (int)Rows - 1 + 2 * pad;
-        if (wide > 320)
+        if (wide > 320 || !afford((uint64_t)wide * high * 4))
             return;
         std::vector<uint8_t> ink((size_t)wide * high, 0), rim((size_t)wide * high, 0);
         int cx = pad;
@@ -408,6 +534,8 @@ class Canvas
         const float reachX = (fabsf(co) * wide + fabsf(si) * high) * 0.5f + 1, reachY = (fabsf(si) * wide + fabsf(co) * high) * 0.5f + 1;
         const int left = std::max(0, (int)floorf(mx - reachX)), right = std::min(c_size - 1, (int)ceilf(mx + reachX));
         const int top = std::max(0, (int)floorf(my - reachY)), bottom = std::min(c_size - 1, (int)ceilf(my + reachY));
+        if (right >= left && bottom >= top && !afford((uint64_t)(right - left + 1) * (bottom - top + 1) * 4))
+            return;
         // how much of a buffer lies at a place between its cells (0 to 1)
         auto share = [&](const std::vector<uint8_t> &from, float u, float v) {
             const int iu = (int)floorf(u), iv = (int)floorf(v);
@@ -435,6 +563,8 @@ class Canvas
     // text with its left top corner there; halo: a rim in that color so that it reads on top of lines
     template <size_t Rows> void text(const uint16_t font[95][Rows], int x, int y, const char *text, size_t length, uint16_t color, uint16_t halo)
     {
+        if (!afford((uint64_t)length * Rows * 8 + 1))
+            return;
         for (int pass = 0; pass < 2; pass++) {
             int cx = x;
             for (size_t i = 0; i < length; i++) {
@@ -464,6 +594,14 @@ class Canvas
 
   private:
     uint16_t *px;
+    uint64_t work = 0;
+    bool overspent = false;
+    uint64_t *counted = &work; // the tile's, or this drawing's own
+    bool *warned = &overspent;
+    std::vector<Edge> edges; // of the area being filled, kept for the next one
+    std::vector<uint32_t> active; // those that cross the row being filled
+    std::vector<uint32_t> order;  // all of them by their first row
+    std::vector<uint32_t> starts; // where the edges of each row begin in it, while it is laid out
 };
 
 uint32_t get32(const uint8_t *p)
@@ -496,6 +634,23 @@ void skip(Reader &in, uint8_t kind)
     }
 }
 } // namespace
+
+VectorMap::Tile::Tile()
+{
+    oneTileWork = 0;
+    oneTileWarned = false;
+    oneTileOpen = true;
+}
+
+VectorMap::Tile::~Tile()
+{
+    oneTileOpen = false;
+}
+
+uint32_t VectorMap::mostWork(void)
+{
+    return tileWork.exchange(0, std::memory_order_relaxed);
+}
 
 uint16_t VectorMap::groundColor(bool dark)
 {
@@ -675,8 +830,8 @@ uint32_t VectorMap::collect(uint8_t kind, double mx, double my, int dx, int dy, 
         int32_t ux = 0, uy = 0;
         double beforeX = 0, beforeY = 0;
         for (uint32_t i = 0; i < count && in.good() && out.size() < most; i++) {
-            ux += in.zigzag();
-            uy += in.zigzag();
+            ux = (int32_t)((uint32_t)ux + (uint32_t)in.zigzag()); // wrapping: a hostile file can step past the range
+            uy = (int32_t)((uint32_t)uy + (uint32_t)in.zigzag());
             const double x = (cx + ux / (double)c_extent) / across, y = (cy + uy / (double)c_extent) / across;
             if (i) {
                 out.push_back(beforeX);
@@ -725,11 +880,15 @@ const std::vector<uint8_t> *VectorMap::cell(uint8_t level, uint32_t x, uint32_t 
     if (length == 0 || length > c_maxCell)
         return nullptr;
     // the length is the file's: when the memory is not there for it, the cell is left out, rather than an abort
+#if defined(__cpp_exceptions)
     try {
         oldest->data.resize(length);
     } catch (const std::bad_alloc &) {
         return nullptr;
     }
+#else
+    oldest->data.resize(length);
+#endif
     if (!reader(offset, oldest->data.data(), length)) {
         oldest->data.clear();
         return nullptr;
@@ -776,7 +935,7 @@ bool VectorMap::render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool
         for (uint8_t kind = 0; kind < 64; kind++)
             looks[kind] = lookOf(kind, z, palette, layers);
         Reader in(data->data(), data->size());
-        while (in.more()) {
+        while (in.more() && !canvas.spent()) {
             const uint8_t kind = in.byte();
             if (kind >= 64 || !looks[kind].width) {
                 skip(in, kind);
@@ -792,8 +951,8 @@ bool VectorMap::render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool
             if (kind == Water) {
                 points.clear();
                 for (uint32_t i = 0; i < count && in.good(); i++) {
-                    ux += in.zigzag();
-                    uy += in.zigzag();
+                    ux = (int32_t)((uint32_t)ux + (uint32_t)in.zigzag()); // wrapping: a hostile file can step past the range
+                    uy = (int32_t)((uint32_t)uy + (uint32_t)in.zigzag());
                     points.push_back(toFine(ux, uy));
                 }
                 if (in.good()) {
@@ -808,8 +967,8 @@ bool VectorMap::render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool
             float phase = 0;
             Point before{0, 0};
             for (uint32_t i = 0; i < count && in.good(); i++) {
-                ux += in.zigzag();
-                uy += in.zigzag();
+                ux = (int32_t)((uint32_t)ux + (uint32_t)in.zigzag()); // wrapping: a hostile file can step past the range
+                uy = (int32_t)((uint32_t)uy + (uint32_t)in.zigzag());
                 const Point now = toFine(ux, uy);
                 if (i)
                     canvas.line(before, now, look, phase);
@@ -838,7 +997,7 @@ bool VectorMap::render(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool
                 if (!from)
                     continue;
                 Reader in(from->data(), from->size());
-                while (in.more()) {
+                while (in.more() && !canvas.spent()) {
                     const uint8_t kind = in.byte();
                     if (kind < 64) {
                         skip(in, kind);
@@ -903,12 +1062,14 @@ namespace
 // a feature of a vector tile, as far as the drawing needs it
 struct MvtFeature {
     uint8_t kind;
+    uint8_t rank;           // where it comes in the order of drawing (rankOf)
     uint8_t type;           // 1 point, 2 line, 3 polygon
     const uint8_t *geometry; // packed commands
     uint32_t geometryLength;
     uint16_t extent;
-    std::string name; // places, peaks, waters
-    int32_t number;   // the height of a peak, feet
+    const char *label; // places, peaks, waters, street numbers: UTF-8 in the tile, made ASCII when drawn
+    uint32_t labelLength;
+    int32_t number; // the height of a peak, feet
 };
 
 // the order of drawing, the last on top
@@ -924,12 +1085,13 @@ int rankOf(uint8_t kind)
     return 100;
 }
 
-// UTF-8 to what the map font has: accents dropped from the Latin letters, anything else left out
-std::string asciiOf(const char *text, size_t length)
+// UTF-8 to what the map font has: accents dropped from the Latin letters, anything else left out; no more
+// than most letters (what a label has room for), however long the text in the tile
+std::string asciiOf(const char *text, size_t length, size_t most)
 {
     static const char latin1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
     std::string out;
-    for (size_t i = 0; i < length; i++) {
+    for (size_t i = 0; i < length && out.size() < most; i++) {
         const uint8_t c = (uint8_t)text[i];
         if (c < 0x80) {
             out += (char)c;
@@ -961,7 +1123,9 @@ MvtValue valueOf(const uint8_t *data, uint32_t size)
 {
     MvtValue v;
     Reader in(data, size);
-    while (in.more()) {
+    // a value has one field set: only the first is read, so that a value padded out with more of them costs
+    // no more for every tag that points at it
+    if (in.more()) {
         const uint32_t key = in.varint(), field = key >> 3, wire = key & 7;
         if (field == 1 && wire == 2) {
             v.length = in.varint();
@@ -1000,6 +1164,23 @@ MvtValue valueOf(const uint8_t *data, uint32_t size)
 bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t tx, uint32_t ty, uint8_t z, uint32_t x, uint32_t y,
                           uint16_t *pixels, bool dark, const Layers &layers, uint8_t parts)
 {
+#if defined(__cpp_exceptions)
+    // what is read from the tile is held in vectors: when the memory is not there for them, no tile rather than an
+    // abort (without exceptions the caps on features, layers and geometry keep them to a few MB)
+    try {
+        return drawMvt(data, size, tz, tx, ty, z, x, y, pixels, dark, layers, parts);
+    } catch (const std::bad_alloc &) {
+        ILOG_WARN("vector tile %u/%u/%u: no memory to draw it", (unsigned)tz, (unsigned)tx, (unsigned)ty);
+        return false;
+    }
+#else
+    return drawMvt(data, size, tz, tx, ty, z, x, y, pixels, dark, layers, parts);
+#endif
+}
+
+bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t tx, uint32_t ty, uint8_t z, uint32_t x, uint32_t y,
+                        uint16_t *pixels, bool dark, const Layers &layers, uint8_t parts)
+{
     if (!data || !pixels || z < tz || z - tz > 8 || (x >> (z - tz)) != tx || (y >> (z - tz)) != ty)
         return false;
     const int shift = z - tz;
@@ -1011,7 +1192,7 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
     // the features to draw, layer by layer
     std::vector<MvtFeature> features;
     Reader tile(data, size);
-    while (tile.more()) {
+    while (tile.more() && features.size() < c_maxFeatures) {
         const uint32_t key = tile.varint();
         if ((key >> 3) != 3 || (key & 7) != 2) {
             tile.skipField(key & 7);
@@ -1035,13 +1216,19 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                 layerName = (const char *)layer.bytes(layerNameLength);
             } else if (field == 2 && wire == 2) {
                 const uint32_t n = layer.varint();
-                raw.push_back({layer.bytes(n), n});
+                const uint8_t *bytes = layer.bytes(n);
+                if (raw.size() < c_maxLayerItems)
+                    raw.push_back({bytes, n});
             } else if (field == 3 && wire == 2) {
                 const uint32_t n = layer.varint();
-                keys.push_back({(const char *)layer.bytes(n), n});
+                const char *bytes = (const char *)layer.bytes(n);
+                if (keys.size() < c_maxLayerItems)
+                    keys.push_back({bytes, n});
             } else if (field == 4 && wire == 2) {
                 const uint32_t n = layer.varint();
-                values.push_back({layer.bytes(n), n});
+                const uint8_t *bytes = layer.bytes(n);
+                if (values.size() < c_maxLayerItems)
+                    values.push_back({bytes, n});
             } else if (field == 5 && wire == 0) {
                 extent = layer.varint();
             } else {
@@ -1060,9 +1247,11 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
         if ((building || houseNumber) && (!layers.structures || z < 15))
             continue; // a town's worth of shapes for nothing
         for (const auto &one : raw) {
+            if (features.size() >= c_maxFeatures)
+                break;
             if (!one.first)
                 continue;
-            MvtFeature f{0, 0, nullptr, 0, (uint16_t)extent, std::string(), 0};
+            MvtFeature f{0, 0, 0, nullptr, 0, (uint16_t)extent, nullptr, 0, 0};
             const uint8_t *tags = nullptr;
             uint32_t tagsLength = 0;
             Reader feature(one.first, one.second);
@@ -1087,7 +1276,7 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
             Reader tagReader(tags ? tags : (const uint8_t *)"", tagsLength);
             while (tags && tagReader.more()) {
                 const uint32_t k = tagReader.varint(), v = tagReader.varint();
-                if (k >= keys.size() || v >= values.size() || !keys[k].first)
+                if (k >= keys.size() || v >= values.size() || !keys[k].first || values[v].second > c_maxValueBytes)
                     continue;
                 const std::pair<const char *, uint32_t> &key = keys[k];
                 auto keyIs = [&](const char *what) { return key.second == strlen(what) && memcmp(key.first, what, key.second) == 0; };
@@ -1121,7 +1310,7 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
             } else if (houseNumber) {
                 if (!number.text || f.type != 1)
                     continue;
-                f.name = asciiOf(number.text, number.length);
+                f.label = number.text, f.labelLength = number.length;
                 f.kind = HouseNumber;
             } else if (waterway) {
                 f.kind = (cls.is("river") || cls.is("canal")) ? River : Stream;
@@ -1156,7 +1345,7 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                 const MvtValue &label = latin.text ? latin : name;
                 if (!label.text || f.type != 1)
                     continue;
-                f.name = asciiOf(label.text, label.length);
+                f.label = label.text, f.labelLength = label.length;
                 if (peak) {
                     f.kind = Peak;
                     f.number = (int32_t)eleFt.number;
@@ -1170,29 +1359,100 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                     f.kind = Village;
                 }
             }
-            if (f.kind)
-                features.push_back(std::move(f));
+            if (f.kind) {
+                f.rank = (uint8_t)rankOf(f.kind);
+                features.push_back(f);
+            }
         }
     }
 
     // where tile z/x/y lies in the vector tile, in its units, and from there to sixteenths of a pixel
-    std::stable_sort(features.begin(), features.end(), [](const MvtFeature &a, const MvtFeature &b) { return rankOf(a.kind) < rankOf(b.kind); });
+    std::stable_sort(features.begin(), features.end(), [](const MvtFeature &a, const MvtFeature &b) { return a.rank < b.rank; });
     Look looks[64];
     for (uint8_t kind = 0; kind < 64; kind++)
         looks[kind] = lookOf(kind, z, palette, layers);
     bool drawn = false;
     std::vector<std::vector<Point>> rings;
+    const int64_t scale = (int64_t)1 << shift;
     for (const MvtFeature &f : features) {
+        if (canvas.spent())
+            break;
+        // what is not drawn in this pass is not unpacked either
+        if (f.kind < 64 && (!(parts & Lines) || !looks[f.kind].width))
+            continue;
+        std::string name;
+        if (f.kind >= 64) {
+            if (!(parts & Names) || (f.kind == HouseNumber ? !layers.structures || z < 17 : !layers.names))
+                continue;
+            if ((f.kind == Village && z < 12) || (f.kind == Town && z < 10) || (f.kind == Peak && z < 12) || (f.kind == WaterName && z < 12))
+                continue;
+            // a long label of letters the font has not is walked to its end: charged like the rest
+            if (!canvas.afford((uint64_t)f.labelLength + 1))
+                continue;
+            name = asciiOf(f.label, f.labelLength, c_labelLetters);
+            if (name.empty())
+                continue;
+        }
         const int64_t span = (int64_t)f.extent << 0; // units across the vector tile
         const int64_t subX = (int64_t)(x - (tx << shift)), subY = (int64_t)(y - (ty << shift));
         // fine = (u * 2^shift - sub * extent) * 4096 / extent
         auto toFine = [&](int32_t ux, int32_t uy) {
-            return Point{(int)((((int64_t)ux << shift) - subX * span) * 4096 / span), (int)((((int64_t)uy << shift) - subY * span) * 4096 / span)};
+            return Point{(int)(((int64_t)ux * scale - subX * span) * 4096 / span), (int)(((int64_t)uy * scale - subY * span) * 4096 / span)};
         };
-        // the commands: MoveTo, LineTo, ClosePath
-        rings.clear();
         Reader g(f.geometry, f.geometryLength);
         int32_t cx = 0, cy = 0;
+        if (f.kind >= 64) {
+            // a name needs only its place: the first point of the first MoveTo, after the steps before it
+            bool found = false;
+            Point fine{0, 0};
+            while (g.more() && !found) {
+                const uint32_t command = g.varint(), id = command & 7, count = command >> 3;
+                if (id != 1 && id != 2) {
+                    if (id != 7)
+                        break;
+                    continue;
+                }
+                for (uint32_t i = 0; i < count && g.good() && !found; i++) {
+                    cx = (int32_t)((uint32_t)cx + (uint32_t)g.zigzag());
+                    cy = (int32_t)((uint32_t)cy + (uint32_t)g.zigzag());
+                    if (id == 1) {
+                        fine = toFine(cx, cy);
+                        found = true;
+                    }
+                }
+            }
+            if (!found || !canvas.afford(1))
+                continue;
+            // a name at a point: drawn only when it fits in the tile whole, so that it is never cut at the edge
+            const Point at{fine.x >= 0 ? fine.x / 16 : -((15 - fine.x) / 16), fine.y >= 0 ? fine.y / 16 : -((15 - fine.y) / 16)};
+            const uint16_t ink = rgb(f.kind == WaterName ? palette.waterLine : f.kind == HouseNumber ? 0x6B5E48 : palette.text),
+                           rim = rgb(palette.halo);
+            const bool large = (f.kind == City || f.kind == Town) && z >= 10;
+            char line[64];
+            // snprintf tells the length asked for, which a long name takes past the buffer
+            int n = snprintf(line, sizeof(line), "%s", name.c_str());
+            n = std::max(0, std::min<int>(n, (int)sizeof(line) - 1));
+            if (f.kind == Peak && f.number && z >= 14)
+                n += snprintf(line + n, sizeof(line) - n, " %d'", (int)f.number);
+            n = std::min<int>(n, (int)sizeof(line) - 1);
+            const int w = large ? Canvas::textWidth(vectormapfont::large, line, (size_t)n) : Canvas::textWidth(vectormapfont::small, line, (size_t)n);
+            const int h = large ? vectormapfont::largeHeight : vectormapfont::smallHeight;
+            const int left = at.x - w / 2, top = f.kind == Peak ? at.y + 4 : at.y - h / 2;
+            if (left < 1 || top < 1 || left + w > c_size - 1 || top + h > c_size - 1)
+                continue;
+            if (f.kind == Peak)
+                for (int row = 0; row < 4; row++)
+                    for (int col = -row; col <= row; col++)
+                        canvas.dot(at.x + col, at.y - 2 + row, ink);
+            if (large)
+                canvas.text(vectormapfont::large, left, top, line, (size_t)n, ink, rim);
+            else
+                canvas.text(vectormapfont::small, left, top, line, (size_t)n, ink, rim);
+            drawn = true;
+            continue;
+        }
+        // the commands: MoveTo, LineTo, ClosePath
+        rings.clear();
         size_t ringPoints = 0;
         bool full = false; // more parts or points than a feature may have: what there is so far is drawn
         while (g.more() && !full) {
@@ -1203,8 +1463,9 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
                         full = true;
                         break;
                     }
-                    cx += g.zigzag();
-                    cy += g.zigzag();
+                    // wrapping, not overflowing: a hostile tile can step past the range
+                    cx = (int32_t)((uint32_t)cx + (uint32_t)g.zigzag());
+                    cy = (int32_t)((uint32_t)cy + (uint32_t)g.zigzag());
                     if (id == 1)
                         rings.emplace_back();
                     if (!rings.empty()) {
@@ -1218,59 +1479,23 @@ bool VectorMap::renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t
         }
         if (rings.empty())
             continue;
-        if (f.kind < 64) {
-            if (!(parts & Lines) || !looks[f.kind].width)
-                continue;
-            const Look &look = looks[f.kind];
-            if (f.kind == Water) {
-                canvas.areas(rings, look.color);
-                drawn = true;
-                continue;
-            }
-            if (f.kind == Building) {
-                // a little darker than the ground inside, the outline around
-                const uint32_t g = palette.ground;
-                const uint32_t inside = (((g >> 16 & 0xFF) * 7 / 8) << 16) | (((g >> 8 & 0xFF) * 7 / 8) << 8) | ((g & 0xFF) * 7 / 8);
-                canvas.areas(rings, rgb(inside));
-            }
-            for (const std::vector<Point> &ring : rings) {
-                float phase = 0;
-                for (size_t i = 1; i < ring.size(); i++)
-                    canvas.line(ring[i - 1], ring[i], look, phase);
-            }
+        const Look &look = looks[f.kind];
+        if (f.kind == Water) {
+            canvas.areas(rings, look.color);
             drawn = true;
             continue;
         }
-        // a name at a point: drawn only when it fits in the tile whole, so that it is never cut at the edge
-        if (!(parts & Names) || f.name.empty() || (f.kind == HouseNumber ? !layers.structures || z < 17 : !layers.names))
-            continue;
-        if ((f.kind == Village && z < 12) || (f.kind == Town && z < 10) || (f.kind == Peak && z < 12) || (f.kind == WaterName && z < 12))
-            continue;
-        const Point fine = rings[0][0];
-        const Point at{fine.x >= 0 ? fine.x / 16 : -((15 - fine.x) / 16), fine.y >= 0 ? fine.y / 16 : -((15 - fine.y) / 16)};
-        const uint16_t ink = rgb(f.kind == WaterName ? palette.waterLine : f.kind == HouseNumber ? 0x6B5E48 : palette.text),
-                       rim = rgb(palette.halo);
-        const bool large = (f.kind == City || f.kind == Town) && z >= 10;
-        char line[64];
-        // snprintf tells the length asked for, which a long name takes past the buffer
-        int n = snprintf(line, sizeof(line), "%s", f.name.c_str());
-        n = std::max(0, std::min<int>(n, (int)sizeof(line) - 1));
-        if (f.kind == Peak && f.number && z >= 14)
-            n += snprintf(line + n, sizeof(line) - n, " %d'", (int)f.number);
-        n = std::min<int>(n, (int)sizeof(line) - 1);
-        const int w = large ? Canvas::textWidth(vectormapfont::large, line, (size_t)n) : Canvas::textWidth(vectormapfont::small, line, (size_t)n);
-        const int h = large ? vectormapfont::largeHeight : vectormapfont::smallHeight;
-        const int left = at.x - w / 2, top = f.kind == Peak ? at.y + 4 : at.y - h / 2;
-        if (left < 1 || top < 1 || left + w > c_size - 1 || top + h > c_size - 1)
-            continue;
-        if (f.kind == Peak)
-            for (int row = 0; row < 4; row++)
-                for (int col = -row; col <= row; col++)
-                    canvas.dot(at.x + col, at.y - 2 + row, ink);
-        if (large)
-            canvas.text(vectormapfont::large, left, top, line, (size_t)n, ink, rim);
-        else
-            canvas.text(vectormapfont::small, left, top, line, (size_t)n, ink, rim);
+        if (f.kind == Building) {
+            // a little darker than the ground inside, the outline around
+            const uint32_t g = palette.ground;
+            const uint32_t inside = (((g >> 16 & 0xFF) * 7 / 8) << 16) | (((g >> 8 & 0xFF) * 7 / 8) << 8) | ((g & 0xFF) * 7 / 8);
+            canvas.areas(rings, rgb(inside));
+        }
+        for (const std::vector<Point> &ring : rings) {
+            float phase = 0;
+            for (size_t i = 1; i < ring.size(); i++)
+                canvas.line(ring[i - 1], ring[i], look, phase);
+        }
         drawn = true;
     }
     return drawn || (parts & Ground);

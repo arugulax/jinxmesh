@@ -795,6 +795,26 @@
 ** without modifying the main part of the file.
 */
 
+/*
+** JinxMesh: checks for the keyboard view's plugins inside Lua, defined by
+** source/graphics/TFT/KeyboardViewLua.c and empty everywhere else.
+** luai_jinxcstack(L): raises an error when little of the C stack is left
+** luai_jinxcstackok(L): whether enough of it is left, for where an error
+**   cannot be raised
+** luai_jinxsteps(L,n): n steps of a loop in C, which the instruction count
+**   of the hook does not see, charged to the same budget
+** luai_jinxcount(L,n,max,what): raises an error when a loop in C would run
+**   more than max times
+** luai_jinxlength(L,n): the length n of a table, with an error for one that
+**   is out of the range the loops of the table library may run over
+*/
+#if !defined(luai_jinxcstack)
+#define luai_jinxcstack(L)		((void)0)
+#define luai_jinxcstackok(L)		1
+#define luai_jinxsteps(L,n)		((void)0)
+#define luai_jinxcount(L,n,max,what)	((void)0)
+#define luai_jinxlength(L,n)		(n)
+#endif
 
 
 

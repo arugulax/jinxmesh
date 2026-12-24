@@ -31,10 +31,16 @@ constexpr uint32_t c_wifiParkTime = 60000; // ms of dark screen after which an u
 constexpr size_t c_maxEntries = 200;       // of a folder in the file browser
 constexpr uint32_t c_typeName = UINT32_MAX; // "type a name" in the list of networks
 constexpr uint32_t c_keepIfEmpty = 1;       // target of the password editor: an empty line keeps the stored password
+constexpr uint32_t c_consentTarget = 1;     // target of the question whether to take files from a computer
+constexpr uint32_t c_consentYes = 3, c_consentNo = 4;
 const char *const c_hostName = "m9";
+const char *const c_mountAgain = "/mount"; // entry of the file list that mounts the card; no listed name has a slash
 
 // one view, so one of each
 UploadServer *server = nullptr;
+std::string consentAsked; // computer the question on the screen is about
+uint32_t mountedGeneration = 0; // of the storage when it was mounted
+bool cardLost = false;          // the storage gave the card up: no new tries until asked
 std::vector<std::string> foundNetworks;
 #if defined(ARDUINO_ARCH_ESP32)
 std::string activeSsid, activePassword; // what the connection was started with
@@ -84,8 +90,17 @@ bool KeyboardView_320x240::ensureStorage(void)
 {
     if (!storage)
         storage = createStorage().release();
-    if (storage && !mounted)
+    // the storage lets a card go that stopped answering (pulled without Eject); the view follows it
+    if (storage && mounted && storage->generation() != mountedGeneration) {
+        mounted = false;
+        cardLost = true;
+        ILOG_WARN("SD card gone; the Files screen mounts it again");
+    }
+    // a lost card is mounted again only when asked: each try would hold the user interface
+    if (storage && !mounted && !cardLost) {
         mounted = storage->mount() == IStorage::Status::Ok;
+        mountedGeneration = storage->generation();
+    }
     return mounted;
 }
 
@@ -185,8 +200,25 @@ std::string KeyboardView_320x240::wifiAddress(void) const
  */
 void KeyboardView_320x240::wifiTask(void)
 {
+    if (mounted && storage && storage->generation() != mountedGeneration)
+        ensureStorage(); // the card went away: what shows it learns at once
     if (server) {
         server->poll(c_uploadBudget);
+        // a computer that gave the right code waits for a yes; asked on the Receive screen only
+        const bool asked = menu == Menu::Pick && popup.what == Setting::Upload && popup.target == c_consentTarget;
+        if (!consentAsked.empty() && !asked) {
+            // the question went away without a yes (Esc or anything else): a no
+            server->answer(consentAsked, false);
+            consentAsked.clear();
+        }
+        if (consentAsked.empty() && menu == Menu::Info && popup.what == Setting::Upload) {
+            const std::string who = server->asking();
+            if (!who.empty()) {
+                consentAsked = who;
+                openPicker(Setting::Upload, ("Take files from " + who + "?").c_str(), {"Yes, take files", "No"},
+                           {c_consentYes, c_consentNo}, 0, "It gave the right code. Esc says no", c_consentTarget);
+            }
+        }
         // new town data is arriving: the old file must not be read on through a handle that is no longer its own
         // the card does not tell upper case from lower: any spelling of the name is that file
         if (server->busy() && strcasecmp(server->file().c_str(), "/geo/towns.bin") == 0 &&
@@ -395,6 +427,7 @@ void KeyboardView_320x240::toggleUpload(void)
     if (uploading) {
         delete server;
         server = nullptr;
+        consentAsked.clear();
         uploading = false;
         if (menu == Menu::Info && popup.what == Setting::Upload)
             closeMenu();
@@ -407,7 +440,7 @@ void KeyboardView_320x240::toggleUpload(void)
         return;
     }
     if (!ensureStorage()) {
-        toast("No SD card");
+        toast(cardLost ? "The SD card stopped answering: mount it again under Files" : "No SD card");
         return;
     }
     server = new UploadServer(*storage);
@@ -425,7 +458,11 @@ void KeyboardView_320x240::showUpload(void)
     char buf[64];
     const std::string address = wifiAddress();
     std::vector<std::string> lines = {"In a browser open", address, "port " + std::to_string(UploadServer::c_port), "",
-                                      std::string("Code ") + server->code(), ""};
+                                      std::string("Code ") + server->code(), "Not encrypted:", "trusted nets only", ""};
+    if (server->locked()) {
+        lines.push_back("Locked: too many");
+        lines.push_back("wrong codes");
+    }
     if (server->busy()) {
         const uint64_t expected = server->expected();
         snprintf(buf, sizeof(buf), "%u%% of %s", (unsigned)(expected ? server->received() * 100 / expected : 0),
@@ -463,7 +500,10 @@ void KeyboardView_320x240::showUpload(void)
 void KeyboardView_320x240::openFiles(const std::string &path)
 {
     if (!ensureStorage()) {
-        toast("No SD card");
+        filesPath = "/";
+        fileNames = {c_mountAgain};
+        openPicker(Setting::Files, "SD card", {"Mount the card again"}, {}, -1,
+                   cardLost ? "The card stopped answering. Put it in, then mount" : "No SD card");
         return;
     }
     std::vector<std::pair<std::string, bool>> entries;
@@ -558,6 +598,14 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
         }
         return true;
     case Setting::Upload:
+        if (target == c_consentTarget) {
+            // the picker is closed already; a yes is the only way past the question
+            if (server && !consentAsked.empty())
+                server->answer(consentAsked, value == c_consentYes);
+            consentAsked.clear();
+            showUpload();
+            return true;
+        }
         if (value == 1)
             showUpload();
         else if (value == 2 && uploading)
@@ -567,6 +615,20 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
         if (value >= fileNames.size() || fileNames[value].empty())
             return true;
         const std::string name = fileNames[value];
+        if (name == c_mountAgain) {
+            const bool lost = cardLost;
+            cardLost = false; // asked for: one more try
+            if (ensureStorage()) {
+                openFiles("/");
+            } else {
+                // not straight into a second try through openFiles()
+                cardLost = lost;
+                toast("No SD card found");
+                fileNames = {c_mountAgain};
+                openPicker(Setting::Files, "SD card", {"Mount the card again"}, {}, -1, "No SD card");
+            }
+            return true;
+        }
         if (name == "..") {
             const size_t slash = filesPath.rfind('/');
             openFiles(slash == 0 || slash == std::string::npos ? "/" : filesPath.substr(0, slash));

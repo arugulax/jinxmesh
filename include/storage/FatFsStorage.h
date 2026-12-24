@@ -60,9 +60,16 @@ class FatFsStorage : public IStorage
     std::string fatPath(const char *path) const;
     // closes all open files and unmounts
     void release(void);
+    // mounted and not given up on
+    bool usable(void) const { return mounted && !lost; }
+    // counts calls that failed for the card's sake; caller holds the bus
+    void note(int result, bool fresh = true);
 
     std::unique_ptr<ISdBus> bus;
     bool mounted = false;
+    // a card pulled without Eject: calls fail at once until the next mount
+    bool lost = false;
+    uint8_t cardErrors = 0; // calls in a row that failed with an I/O error
     // guards the open file list and every file operation against release()
     std::mutex ioLock;
     std::vector<FatFsFile *> files;

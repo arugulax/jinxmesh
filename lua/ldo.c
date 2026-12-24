@@ -635,6 +635,10 @@ CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
 l_sinline void ccall (lua_State *L, StkId func, int nResults, l_uint32 inc) {
   CallInfo *ci;
   L->nCcalls += inc;
+  if (l_unlikely(!luai_jinxcstackok(L))) {  /* JinxMesh: measured as well */
+    checkstackp(L, 0, func);  /* free any use of EXTRA_STACK */
+    luai_jinxcstack(L);
+  }
   if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS)) {
     checkstackp(L, 0, func);  /* free any use of EXTRA_STACK */
     luaE_checkcstack(L);
@@ -854,6 +858,8 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
   L->nCcalls = (from) ? getCcalls(from) : 0;
   if (getCcalls(L) >= LUAI_MAXCCALLS)
     return resume_error(L, "C stack overflow", nargs);
+  if (l_unlikely(!luai_jinxcstackok(L)))  /* JinxMesh: measured as well */
+    return resume_error(L, "nested too deep", nargs);
   L->nCcalls++;
   luai_userstateresume(L, nargs);
   api_checknelems(L, (L->status == LUA_OK) ? nargs + 1 : nargs);

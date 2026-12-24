@@ -38,6 +38,20 @@ lv_obj_t *wrapped(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, uint32_t co
     return obj;
 }
 
+/**
+ * The height of a picker's note: as many lines as it wraps to at the panel's width, measured with the font it
+ * is drawn in (it is larger with large text), so that a long name in it is not cut off. At least the 20 of
+ * one line it always had; renderMenu() caps it so that the panel fits the screen.
+ */
+int32_t pickNoteHeight(const std::string &note)
+{
+    if (note.empty())
+        return 0;
+    lv_point_t size = {0, 0};
+    lv_text_get_size(&size, note.c_str(), font12, 0, 0, c_pickWidth - 20, LV_TEXT_FLAG_NONE);
+    return std::max<int32_t>(20, size.y);
+}
+
 std::vector<std::string> confirmItems(const char *action)
 {
     return {"Cancel", action};
@@ -119,6 +133,10 @@ void KeyboardView_320x240::closeMenu(void)
     // a brightness that was only tried out goes back to the stored one
     if (menu == Menu::Pick && popup.what == Setting::Brightness && displaydriver->hasLight() && uiConfig.screen_brightness)
         displaydriver->setBrightness((uint8_t)uiConfig.screen_brightness);
+    // The question about a team file of the card, closed unanswered: nothing of it stays behind, or the Team
+    // screen would list an invitation from this device itself
+    if (menu == Menu::Pick && popup.what == Setting::TakJoin && takInvite.from == ownNode)
+        takInvite = TakInvite{};
     popup = Popup{};
     menu = Menu::None;
     traceShown = false;
@@ -229,6 +247,9 @@ void KeyboardView_320x240::activateMenuItem(void)
     // keep a brightness that is about to be stored from flickering back
     if (kind == Menu::Pick && done.what == Setting::Brightness)
         popup.what = Setting::None;
+    // and an invitation that is about to be answered from going before the answer is applied
+    if (kind == Menu::Pick && done.what == Setting::TakJoin)
+        popup.what = Setting::None;
     closeMenu();
 
     switch (kind) {
@@ -277,11 +298,15 @@ void KeyboardView_320x240::renderMenu(void)
     switch (menu) {
     case Menu::Pick: {
         const size_t count = popup.items.size();
-        const size_t rows = std::min(count, c_pickRows);
+        size_t rows = std::min(count, c_pickRows);
         popup.focus = std::min(popup.focus, count ? count - 1 : 0);
-        popup.top = scrollTop(popup.top, popup.focus, count, rows);
-        const int32_t noteHeight = popup.note.empty() ? 0 : popup.note.size() > c_noteWrap ? 34 : 20;
         const int32_t barHeight = popup.progress >= 0 ? 10 : 0;
+        // the panel always fits the screen: a long note is cut to leave room for one row, and costs rows
+        // (the list scrolls) rather than pushing the panel off the screen
+        const int32_t noteHeight =
+            std::min<int32_t>(pickNoteHeight(popup.note), c_height - 8 - 32 - barHeight - c_pickHeight);
+        rows = std::min(rows, (size_t)std::max<int32_t>(1, (c_height - 8 - 32 - barHeight - noteHeight) / c_pickHeight));
+        popup.top = scrollTop(popup.top, popup.focus, count, rows);
         const int32_t h = 26 + barHeight + (int32_t)rows * c_pickHeight + 6 + noteHeight;
         lv_obj_t *panel = box(overlay, (c_width - c_pickWidth) / 2, (c_height - h) / 2, c_pickWidth, h, c_raised);
         outline(panel, c_scrollbar, 1, 6);
@@ -572,6 +597,7 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
             else
                 controller->removeTextMessages(ownNode, target, 0);
             conversations.erase(target);
+            chatsChanged++;
             if (!channel && pinned(target))
                 setPinned(target, false); // a deleted chat does not stay on top of the list
             toast("Messages deleted");

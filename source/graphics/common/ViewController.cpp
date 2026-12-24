@@ -4,6 +4,9 @@
 #include "util/ILog.h"
 #include "util/LogMessage.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <utility>
 
 #if defined(ARCH_PORTDUINO)
@@ -39,6 +42,12 @@ constexpr uint32_t c_logFiles = 25;
 #endif
 // time per run that goes into reading stored messages while starting up
 constexpr uint32_t c_restoreSlice = 15;
+// direct messages sent last whose destination is remembered: only that node can confirm one
+constexpr size_t c_sentDirect = 32;
+// what is kept of a channel invitation of this device, on flash and in the chat: the link with its key is not
+const char c_invitationSent[] = "Channel invitation sent";
+// what the log says in place of a text that holds a channel link
+const char c_invitationLogged[] = "<channel invitation>";
 
 /**
  * @brief mediate between GUI view and client interface
@@ -556,8 +565,13 @@ void ViewController::sendTextMessage(uint32_t to, uint8_t ch, uint8_t hopLimit, 
     size_t msgLen = strlen(textmsg);
     assert(msgLen <= (size_t)DATA_PAYLOAD_LEN);
 
+    // A channel link goes out as it is, so that any app can open it, but its key is not kept on flash
+    const bool invitation = MeshtasticView::hasChannelLink(textmsg, msgLen);
+    const char *kept = invitation ? c_invitationSent : textmsg;
     uint8_t logged[messagePayloadSize];
-    const size_t loggedLen = logPayload(logged, (const uint8_t *)textmsg, msgLen, requestId, replyId);
+    const size_t loggedLen = logPayload(logged, (const uint8_t *)kept, strlen(kept), requestId, replyId);
+    if (to != UINT32_MAX && to != 0)
+        rememberDirect(requestId, to);
     if (!messageLog.append(
             std::make_unique<LogMessageEnv>(myNodeNum, to, ch, msgTime, LogMessage::eDefault, false, loggedLen, logged),
             requestId, c_request_timeout)) {
@@ -570,6 +584,32 @@ void ViewController::sendTextMessage(uint32_t to, uint8_t ch, uint8_t hopLimit, 
         messageLog.setStatus(requestId, LogMessage::eFailed, true);
         view->textMessageStatus(requestId, LogMessage::eFailed);
     }
+}
+
+void ViewController::rememberDirect(uint32_t id, uint32_t to)
+{
+    if (!id)
+        return;
+    if (!sentDirect) {
+        sentDirect = (SentDirect *)calloc(c_sentDirect, sizeof(SentDirect));
+        if (!sentDirect)
+            return; // then acks go by the rule for any message, as without the list
+    }
+    sentDirect[sentDirectNext] = SentDirect{id, to};
+    sentDirectNext = (sentDirectNext + 1) % c_sentDirect;
+}
+
+bool ViewController::sentDirectTo(uint32_t id, uint32_t &to) const
+{
+    if (!sentDirect || !id)
+        return false;
+    for (size_t i = 0; i < c_sentDirect; i++) {
+        if (sentDirect[i].id == id) {
+            to = sentDirect[i].to;
+            return true;
+        }
+    }
+    return false;
 }
 
 void ViewController::sendReaction(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32_t msgTime, uint32_t requestId, bool usePkc,
@@ -840,6 +880,12 @@ bool ViewController::sendPrivate(uint32_t to, uint8_t hopLimit, uint32_t id, mes
 void ViewController::storeTextMessage(uint32_t from, uint32_t to, uint8_t ch, uint32_t msgTime, uint32_t id, const char *text,
                                       uint32_t replyId, bool reaction)
 {
+    // a channel's key that came in a text is not kept on flash
+    std::string invitation;
+    if (MeshtasticView::hasChannelLink(text, strlen(text))) {
+        invitation = from == myNodeNum ? std::string(c_invitationSent) : view->invitationLine(from);
+        text = invitation.c_str();
+    }
     uint8_t logged[messagePayloadSize];
     const size_t loggedLen = logPayload(logged, (const uint8_t *)text, strlen(text), id, replyId, reaction ? c_logReaction : 0);
     if (!messageLog.append(std::make_unique<LogMessageEnv>(from, to, ch, msgTime, LogMessage::eDefault, false, loggedLen, logged)))
@@ -1143,7 +1189,19 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
     case meshtastic_PortNum_DETECTION_SENSOR_APP:
     case meshtastic_PortNum_TEXT_MESSAGE_APP:
     case meshtastic_PortNum_RANGE_TEST_APP: {
-        ILOG_INFO("received text message '%s'", (const char *)p.decoded.payload.bytes);
+        // A payload of the full size has no terminator: the text is read no further than its bytes.
+        char text[meshtastic_Constants_DATA_PAYLOAD_LEN + 1];
+        const size_t textLen = std::min<size_t>(p.decoded.payload.size, sizeof(p.decoded.payload.bytes));
+        memcpy(text, p.decoded.payload.bytes, textLen);
+        text[textLen] = 0;
+        // a text with a channel link carries the channel's key: never written to a log
+        ILOG_INFO("received text message '%s'", MeshtasticView::mentionsChannelLink(text, textLen) ? c_invitationLogged : text);
+        // ... nor kept: the chat and the flash get a line without it, the view offers the channel from the packet
+        std::string invitation;
+        if (MeshtasticView::hasChannelLink(text, textLen))
+            invitation = view->invitationLine(p.from);
+        const char *shown = invitation.empty() ? text : invitation.c_str();
+        const size_t shownLen = invitation.empty() ? strlen(text) : invitation.size();
         if (!messagesRestored && log.count() > 0) {
             // houston we have a problem! Haven't finished restoring messages incrementally while new ones come in
             if (!configCompleted) {
@@ -1162,14 +1220,13 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
         // apps send a reaction as a text that holds the emoji and carries the id of the message it is for
         const bool reaction = p.decoded.emoji && p.decoded.reply_id && p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
         if (reaction)
-            view->newReaction(p.from, p.to, p.channel, (const char *)p.decoded.payload.bytes, time, p.id, p.decoded.reply_id);
+            view->newReaction(p.from, p.to, p.channel, shown, time, p.id, p.decoded.reply_id);
         else
-            view->newTextMessage(p.from, p.to, p.channel, (const char *)p.decoded.payload.bytes, time, p.id,
-                                 p.decoded.reply_id);
+            view->newTextMessage(p.from, p.to, p.channel, shown, time, p.id, p.decoded.reply_id);
         uint8_t logged[messagePayloadSize];
         // how far it came is kept with it: the hops it started with less those it has left
         const bool hopsKnown = p.hop_start && p.hop_start >= p.hop_limit && p.hop_start - p.hop_limit <= 63;
-        const size_t loggedLen = logPayload(logged, p.decoded.payload.bytes, p.decoded.payload.size, p.id, p.decoded.reply_id,
+        const size_t loggedLen = logPayload(logged, (const uint8_t *)shown, shownLen, p.id, p.decoded.reply_id,
                                             reaction ? c_logReaction : hopsKnown ? c_logHops + (p.hop_start - p.hop_limit) : 0);
         if (!messageLog.append(
                 std::make_unique<LogMessageEnv>(p.from, p.to, p.channel, time, LogMessage::eDefault, false, loggedLen, logged)))
@@ -1255,9 +1312,28 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
             p.from, p.to, p.channel, p.decoded.dest, p.decoded.source, p.decoded.request_id, p.decoded.reply_id);
         if (pb_decode_from_bytes(p.decoded.payload.bytes, p.decoded.payload.size, &meshtastic_Routing_msg, &routing)) {
             if (routing.which_variant == meshtastic_Routing_error_reason_tag) {
-                const bool failed = routing.error_reason != meshtastic_Routing_Error_NONE;
-                const bool acknowledged = p.from != myNodeNum;
-                const auto status = routing.error_reason == meshtastic_Routing_Error_NO_RESPONSE ? LogMessage::eNoResponse
+                bool failed = routing.error_reason != meshtastic_Routing_Error_NONE;
+                bool acknowledged = p.from != myNodeNum;
+                // A direct message is received when the node it went to says so. Any node can send a routing
+                // packet with its id: from anyone else it was at most heard on its way, and so is an ack whose
+                // proof of coming from the destination did not hold.
+                uint32_t destination = 0;
+                bool heardOnly = false;
+                if (acknowledged && sentDirectTo(p.decoded.request_id, destination)) {
+                    bool proven = p.from == destination;
+#ifdef meshtastic_MeshPacket_ack_proof_status_ENUMTYPE
+                    if (p.ack_proof_status == meshtastic_MeshPacket_AckProofStatus_ACK_PROOF_INVALID)
+                        proven = false;
+#endif
+                    if (!proven) {
+                        ILOG_WARN("routing answer for 0x%08x from %08x, not from %08x: taken as heard only",
+                                  (unsigned)p.decoded.request_id, (unsigned)p.from, (unsigned)destination);
+                        acknowledged = failed = false;
+                        heardOnly = true;
+                    }
+                }
+                const auto status = heardOnly                                                    ? LogMessage::eHeard
+                                    : routing.error_reason == meshtastic_Routing_Error_NO_RESPONSE ? LogMessage::eNoResponse
                                     : failed                                                     ? LogMessage::eFailed
                                     : acknowledged                                               ? LogMessage::eAcked
                                                                                                  : LogMessage::eHeard;
@@ -1409,4 +1485,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
     return true;
 }
 
-ViewController::~ViewController() {}
+ViewController::~ViewController()
+{
+    free(sentDirect);
+}

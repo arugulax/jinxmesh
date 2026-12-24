@@ -139,4 +139,15 @@ class ViewController
     bool configCompleted;       // true if all data from node has been received
     bool messagesRestored;      // true if log messages have been restored
     bool requestConfigRequired; // true if config needs to be reloaded from the node
+
+    // The direct messages sent last, by request id: the node each went to, the only one whose routing answer
+    // says that it was received. Allocated on first use; a ring of c_sentDirect entries.
+    struct SentDirect {
+        uint32_t id;
+        uint32_t to;
+    };
+    SentDirect *sentDirect = nullptr;
+    size_t sentDirectNext = 0;
+    void rememberDirect(uint32_t id, uint32_t to);
+    bool sentDirectTo(uint32_t id, uint32_t &to) const; // false: not one of them
 };

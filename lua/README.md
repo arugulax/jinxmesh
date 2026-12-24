@@ -12,4 +12,17 @@ reach: `liolib.c`, `loslib.c`, `loadlib.c`, `ldblib.c`, and `linit.c`, which wou
 
 Changed, marked `JinxMesh:` in the source:
 
-- `luaconf.h`: `LUA_32BITS` is 1.
+- `luaconf.h`: `LUA_32BITS` is 1. At its end, the empty defaults of the `luai_jinx*` checks below;
+  `source/graphics/TFT/KeyboardViewLua.c` defines them for the plugins.
+- `ldo.c`: `ccall` (every call from C into Lua) and `lua_resume` measure the free C stack before the count
+  of nested calls, with the error "nested too deep" when little is left.
+- `lstate.c`: `luaE_incCstack` (each level of the parser) measures it too.
+- `lstrlib.c`: `match` measures it and counts each of its steps against the plugin's budget, as do the
+  loops of `max_expand` and `matchbalance`; `lmemfind` takes the state to count the tries of a plain
+  search; `string.rep` refuses more than 65,536 copies and counts the rest.
+- `ltablib.c`: `aux_getn` refuses a length below 0 or above 100,000, `__len` or not, and `table.move`,
+  `table.concat` and `table.unpack` refuse a range of more than 100,000 elements and count the rest
+  against the plugin's budget, as do the shifts of `table.insert` and `table.remove` and each pass of
+  `table.sort` (its length).
+- `lvm.c`: each step of the `__index` and `__newindex` chains in `luaV_finishget` and `luaV_finishset`
+  counts against the budget.

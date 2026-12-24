@@ -262,21 +262,86 @@ void KeyboardView_320x240::renderMecpCard(lv_obj_t *parent, const char *text, in
 }
 
 /**
+ * Whether a message is an emergency message. Its text never changes, so it is decoded the first time only.
+ */
+bool KeyboardView_320x240::isMecp(const Message &msg) const
+{
+    if (!msg.mecp) {
+        mecp::Message message;
+        msg.mecp = strncmp(msg.text.c_str(), "MECP/", 5) == 0 && mecp::decode(msg.text.c_str(), message) ? 1 : 2;
+    }
+    return msg.mecp == 1;
+}
+
+/**
+ * A short outline of the chats: which there are, how many messages each has, and its first and last. A change
+ * that did not bump chatsChanged still changes this, and the emergency messages are gathered again.
+ */
+uint32_t KeyboardView_320x240::mecpOutline(void) const
+{
+    uint32_t hash = 2166136261u;
+    auto mix = [&hash](uint32_t value) { hash = (hash ^ value) * 16777619u; };
+    mix((uint32_t)conversations.size());
+    for (const auto &[key, chat] : conversations) {
+        mix(key);
+        mix((uint32_t)chat.messages.size());
+        if (!chat.messages.empty()) {
+            mix(chat.messages.front().id);
+            mix(chat.messages.front().time);
+            mix(chat.messages.back().id);
+            mix(chat.messages.back().time);
+        }
+    }
+    return hash;
+}
+
+/**
+ * Gathers the emergency messages again when the chats changed since the last time. Called on every key of the
+ * list and for the Apps tile: going through every stored message each time would hold the screen up.
+ */
+void KeyboardView_320x240::mecpRefresh(void) const
+{
+    const uint32_t outline = mecpOutline();
+    if (mecpCache.valid && mecpCache.changed == chatsChanged && mecpCache.outline == outline && mecpCache.seen == prefs.mecpSeen)
+        return;
+    mecpCache.found.clear();
+    mecpCache.waiting = 0;
+    mecpCache.newest.clear();
+    const Message *newest = nullptr;
+    uint32_t latest = 0;
+    for (const auto &[key, chat] : conversations) {
+        for (const Message &msg : chat.messages) {
+            if (!isMecp(msg))
+                continue;
+            mecpCache.found.push_back(Jump{key, msg.id, msg.time});
+            // of others, and come in since the list was last opened
+            if (msg.own || msg.time <= prefs.mecpSeen)
+                continue;
+            mecpCache.waiting++;
+            if (msg.time >= latest) {
+                latest = msg.time;
+                newest = &msg;
+            }
+        }
+    }
+    std::stable_sort(mecpCache.found.begin(), mecpCache.found.end(), [](const Jump &a, const Jump &b) { return a.time > b.time; });
+    if (mecpCache.found.size() > c_maxJumps)
+        mecpCache.found.resize(c_maxJumps);
+    if (newest)
+        mecpCache.newest = mecpSummary(newest->text.c_str());
+    mecpCache.changed = chatsChanged;
+    mecpCache.outline = outline;
+    mecpCache.seen = prefs.mecpSeen;
+    mecpCache.valid = true;
+}
+
+/**
  * The emergency messages of all chats, newest first.
  */
 std::vector<KeyboardView_320x240::Jump> KeyboardView_320x240::mecpMessages(void) const
 {
-    std::vector<Jump> found;
-    for (const auto &[key, chat] : conversations) {
-        for (const Message &msg : chat.messages) {
-            if (strncmp(msg.text.c_str(), "MECP/", 5) == 0 && !mecpSummary(msg.text.c_str()).empty())
-                found.push_back(Jump{key, msg.id, msg.time});
-        }
-    }
-    std::stable_sort(found.begin(), found.end(), [](const Jump &a, const Jump &b) { return a.time > b.time; });
-    if (found.size() > c_maxJumps)
-        found.resize(c_maxJumps);
-    return found;
+    mecpRefresh();
+    return mecpCache.found;
 }
 
 /**
@@ -285,23 +350,10 @@ std::vector<KeyboardView_320x240::Jump> KeyboardView_320x240::mecpMessages(void)
  */
 size_t KeyboardView_320x240::mecpWaiting(std::string *newest) const
 {
-    size_t count = 0;
-    uint32_t latest = 0;
-    for (const auto &[key, chat] : conversations) {
-        for (const Message &msg : chat.messages) {
-            if (msg.own || msg.time <= prefs.mecpSeen || strncmp(msg.text.c_str(), "MECP/", 5) != 0)
-                continue;
-            const std::string summary = mecpSummary(msg.text.c_str());
-            if (summary.empty())
-                continue;
-            count++;
-            if (newest && msg.time >= latest) {
-                latest = msg.time;
-                *newest = summary;
-            }
-        }
-    }
-    return count;
+    mecpRefresh();
+    if (newest && mecpCache.waiting)
+        *newest = mecpCache.newest;
+    return mecpCache.waiting;
 }
 
 /**
@@ -775,7 +827,7 @@ bool KeyboardView_320x240::mecpPick(Setting what, uint32_t value, uint32_t)
         std::vector<Target> targets;
         for (const auto &[key, chat] : conversations) {
             for (const Message &msg : chat.messages) {
-                if (strncmp(msg.text.c_str(), "MECP/", 5) == 0 && !mecpSummary(msg.text.c_str()).empty())
+                if (isMecp(msg))
                     targets.push_back(Target{key, msg.id, msg.time, msg.from});
             }
         }

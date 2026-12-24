@@ -212,7 +212,10 @@ const char *MeshtasticView::deviceRoleToString(enum eRole role)
 }
 
 #include "util/macaron_Base64.h"
+#include <cstdlib>
 #include <cstring>
+#include <pb_decode.h>
+#include <strings.h>
 std::string MeshtasticView::pskToBase64(uint8_t *bytes, uint32_t size)
 {
     if (size > 0) {
@@ -222,16 +225,114 @@ std::string MeshtasticView::pskToBase64(uint8_t *bytes, uint32_t size)
     }
 }
 
-bool MeshtasticView::base64ToPsk(const std::string &base64, uint8_t *bytes, uint16_t &size)
+bool MeshtasticView::base64ToPsk(const std::string &base64, uint8_t *bytes, size_t capacity, uint16_t &size)
 {
     std::string out;
     auto error = macaron::Base64::Decode(base64, out);
     if (!error.empty()) {
         ILOG_ERROR("Failed to decode %d bytes long string", base64.size());
         return false;
-    } else {
-        memcpy((char *)bytes, out.data(), out.size());
-        size = out.size();
     }
+    // more than the buffer holds is no key of it: refused whole, never written in part
+    if (out.size() > capacity || out.size() > UINT16_MAX) {
+        ILOG_ERROR("decoded key of %u bytes does not fit %u", (unsigned)out.size(), (unsigned)capacity);
+        return false;
+    }
+    memcpy((char *)bytes, out.data(), out.size());
+    size = (uint16_t)out.size();
     return true;
+}
+
+namespace
+{
+// the host and path in any case, with or without a scheme or "www.": what an app would still open
+const char c_channelLinkHost[] = "meshtastic.org/e/";
+
+// where the next mention of the link's host starts at or after from; size when there is none
+size_t nextChannelLink(const char *text, size_t size, size_t from)
+{
+    const size_t hostLength = strlen(c_channelLinkHost);
+    for (size_t i = from; i + hostLength <= size; i++) {
+        if ((text[i] == 'm' || text[i] == 'M') && strncasecmp(text + i, c_channelLinkHost, hostLength) == 0)
+            return i;
+    }
+    return size;
+}
+
+// the fragment after the first '#' at or past from, as standard base64 without padding; empty when there is none
+std::string channelLinkFragment(const char *text, size_t size, size_t from)
+{
+    std::string base64;
+    const char *mark = (const char *)memchr(text + from, '#', size - from);
+    if (!mark)
+        return base64;
+    for (size_t i = mark - text + 1; i < size; i++) {
+        const char c = text[i];
+        if (c == '-' || c == '+')
+            base64 += '+';
+        else if (c == '_' || c == '/')
+            base64 += '/';
+        else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            base64 += c;
+        else
+            break; // the link ends here
+    }
+    return base64;
+}
+} // namespace
+
+/**
+ * The channels of a link "meshtastic.org/e/...#<ChannelSet as URL-safe base64>" somewhere in a text, the host in
+ * any case, with or without a scheme. Each mention is tried in turn, so a broken link before a sound one does not
+ * hide it. False: there is no such link in it, or none is a sound one.
+ */
+bool MeshtasticView::readChannelLink(const char *text, size_t length, meshtastic_ChannelSet &set)
+{
+    if (!text)
+        return false;
+    const size_t size = strnlen(text, length);
+    for (size_t at = nextChannelLink(text, size, 0); at < size; at = nextChannelLink(text, size, at + 1)) {
+        std::string base64 = channelLinkFragment(text, size, at);
+        if (base64.size() < 8 || base64.size() % 4 == 1)
+            continue;
+        base64.append((4 - base64.size() % 4) % 4, '=');
+        std::string bytes;
+        if (!macaron::Base64::Decode(base64, bytes).empty())
+            continue;
+        set = meshtastic_ChannelSet_init_zero;
+        pb_istream_t stream = pb_istream_from_buffer((const uint8_t *)bytes.data(), bytes.size());
+        if (pb_decode(&stream, &meshtastic_ChannelSet_msg, &set))
+            return true;
+    }
+    set = meshtastic_ChannelSet_init_zero;
+    return false;
+}
+
+bool MeshtasticView::hasChannelLink(const char *text, size_t length)
+{
+    // for masking only: any mention with a '#' and a fragment long enough to be a key counts, sound or not, so a
+    // doubtful link is never kept or shown; whether one is offered is still decided by readChannelLink()
+    if (!text)
+        return false;
+    const size_t size = strnlen(text, length);
+    for (size_t at = nextChannelLink(text, size, 0); at < size; at = nextChannelLink(text, size, at + 1)) {
+        if (channelLinkFragment(text, size, at).size() >= 8)
+            return true;
+    }
+    return false;
+}
+
+bool MeshtasticView::mentionsChannelLink(const char *text, size_t length)
+{
+    if (!text)
+        return false;
+    const size_t size = strnlen(text, length);
+    return nextChannelLink(text, size, 0) < size;
+}
+
+std::string MeshtasticView::invitationLine(uint32_t from)
+{
+    char line[48];
+    snprintf(line, sizeof(line), "Channel invitation from !%08x", (unsigned)from);
+    return line;
 }

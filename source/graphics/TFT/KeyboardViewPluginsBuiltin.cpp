@@ -12,7 +12,8 @@ const char c_radar[] = R"LUA(-- name: Radar
 -- A plugin for JinxMesh. Left and Right change the range, Up and Down pick a node, OK says more about it.
 
 local ranges = { 250, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000 }
-local step = jinx.store.get("step", 5)
+-- a whole number, whatever the saved file says
+local step = math.floor(tonumber(jinx.store.get("step", 5)) or 5)
 local picked = 1
 local shown = {} -- the nodes inside the range, the nearest first
 

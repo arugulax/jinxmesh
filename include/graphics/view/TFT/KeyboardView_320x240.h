@@ -79,6 +79,7 @@ class KeyboardView_320x240 : public MeshtasticView
     void newTextMessage(uint32_t from, uint32_t to, uint8_t ch, const char *msg, uint32_t &msgtime, uint32_t id,
                         uint32_t replyId) override;
     void restoreMessage(const LogMessage &msg) override;
+    std::string invitationLine(uint32_t from) override;
     void newReaction(uint32_t from, uint32_t to, uint8_t ch, const char *emoji, uint32_t &msgtime, uint32_t id,
                      uint32_t replyId) override;
     void newWaypoint(uint32_t from, uint8_t ch, const meshtastic_Waypoint &waypoint) override;
@@ -390,6 +391,7 @@ class KeyboardView_320x240 : public MeshtasticView
         uint8_t reason = 0;   // why it failed, a meshtastic_Routing_Error; known until the device restarts
         bool heard = false;   // another node was heard relaying it
         uint8_t hops = 0xFF;  // hops a received message took to get here; 0xFF: not known
+        mutable uint8_t mecp = 0; // 0: not looked at yet, 1: an emergency message, 2: not one (the text never changes)
     };
 
     struct Reaction {
@@ -895,6 +897,20 @@ class KeyboardView_320x240 : public MeshtasticView
     uint8_t rxHops = 0xFF;
     size_t mecpWaiting(std::string *newest = nullptr) const; // emergency messages of others not acknowledged yet
     void mecpAcknowledge(void);                              // they are, from now on
+    // Every change to the chats' messages bumps chatsChanged; what mecpMessages() and mecpWaiting() found is
+    // kept against it, and against an outline of the chats in case a path was missed (mecpOutline()).
+    uint32_t chatsChanged = 0;
+    bool isMecp(const Message &msg) const; // decoded once per message
+    uint32_t mecpOutline(void) const;
+    struct MecpCache {
+        bool valid = false;
+        uint32_t changed = 0, outline = 0, seen = 0;
+        std::vector<Jump> found;
+        size_t waiting = 0;
+        std::string newest;
+    };
+    mutable MecpCache mecpCache;
+    void mecpRefresh(void) const;
     void openMecpComposer(uint32_t fromChat);
     std::string mecpLine(bool *cut = nullptr) const;
     void mecpKey(uint32_t key);
@@ -967,6 +983,9 @@ class KeyboardView_320x240 : public MeshtasticView
     uint8_t wardrivePingChannel(void) const;
     void wardriveToggle(void);
     void wardriveStop(const char *why);
+    bool wardriveFlush(void);  // writes the rows held in RAM
+    void wardriveFailed(void); // a row that did not reach the card; the third in a row stops the log
+    void wardriveTown(void);
     void renderWardrive(void);
     // Town locator (KeyboardViewAppsTown.cpp): where a position is, in words
     bool openTowns(void);

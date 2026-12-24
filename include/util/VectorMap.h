@@ -150,6 +150,17 @@ class VectorMap
      */
     static bool renderMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t tx, uint32_t ty, uint8_t z, uint32_t x, uint32_t y,
                           uint16_t *pixels, bool dark, const Layers &layers, uint8_t parts = Ground | Lines | Names);
+    // the most work one drawing took (edge tests, sorting, line steps; see VectorMap.cpp; all of a tile, with a
+    // Tile open) since this was last asked, for the log and the tests
+    static uint32_t mostWork(void);
+    // While one is in scope, all drawing shares one work budget: that of the screen tile being drawn, however
+    // many passes and maps it takes. Not nested.
+    struct Tile {
+        Tile();
+        ~Tile();
+        Tile(const Tile &) = delete;
+        Tile &operator=(const Tile &) = delete;
+    };
     // what the file covers, degrees times 1e7
     void bounds(int32_t &s, int32_t &w, int32_t &n, int32_t &e) const
     {
@@ -178,6 +189,9 @@ class VectorMap
         uint8_t raw[12];
     };
 
+    // renderMvt() itself, without the guard against running out of memory
+    static bool drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t tx, uint32_t ty, uint8_t z, uint32_t x, uint32_t y,
+                        uint16_t *pixels, bool dark, const Layers &layers, uint8_t parts);
     const std::vector<uint8_t> *cell(uint8_t level, uint32_t x, uint32_t y, bool names);
     bool entryOf(uint8_t level, uint32_t x, uint32_t y, uint8_t *entry);
     int levelOf(uint8_t z) const;

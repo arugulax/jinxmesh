@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 
 using namespace kbview;
@@ -48,6 +49,90 @@ constexpr uint16_t c_pingChoices[] = {0, 60, 120, 300, 600, 900, 1800};
 const char *const c_roles[] = {"client",        "client_mute",    "router",      "router_client", "repeater",
                                "tracker",       "sensor",         "tak",         "client_hidden", "lost_and_found",
                                "tak_tracker",   "router_late",    "client_base"};
+
+// wardrive-held-begin
+constexpr size_t c_heldBytes = 4096;        // rows kept in RAM between two writes to the card
+constexpr uint8_t c_heldRows = 32;
+constexpr uint32_t c_flushInterval = 5000;  // ms rows wait at most before they are written
+
+/**
+ * The rows of the log that are not on the card yet. A packet only adds a row here; wardriveTask() writes
+ * them in one go every few seconds, or sooner when half the room is used, so no card access happens for
+ * a packet. The text is allocated once, in PSRAM where there is some.
+ */
+struct HeldRows {
+    char *text = nullptr;
+    size_t used = 0;
+    uint8_t rows = 0;
+    std::string path;     // the file they go to
+    std::string known;    // a file seen on the card, with its first line: no exists() and mkdir for it again
+    uint32_t since = 0;   // tick of the first of them
+    uint32_t tried = 0;   // tick of the last write that failed
+    bool failed = false;  // the last write failed; the next waits c_flushInterval
+
+    // false: no room, or no memory; the row is dropped
+    bool add(const std::string &file, const std::string &row, uint32_t tick)
+    {
+        if (!text)
+            text = (char *)malloc(c_heldBytes);
+        if (!text || row.empty() || (used && file != path) || rows >= c_heldRows || row.size() > c_heldBytes - used)
+            return false;
+        if (!used) {
+            path = file;
+            since = tick;
+        }
+        memcpy(text + used, row.data(), row.size());
+        used += row.size();
+        rows++;
+        return true;
+    }
+    bool halfFull(void) const { return used >= c_heldBytes / 2 || rows >= c_heldRows / 2; }
+    // whether they are to be written now
+    bool due(uint32_t elapsedSince, uint32_t elapsedTried) const
+    {
+        if (!used || (failed && elapsedTried < c_flushInterval))
+            return false;
+        return elapsedSince >= c_flushInterval || halfFull();
+    }
+    void clear(void)
+    {
+        used = 0;
+        rows = 0;
+    }
+};
+
+/**
+ * Writes the held rows with one open, append and close. Card: exists(path), mkdirs(), and
+ * append(path, header, rows, length) which is true when all of it was written. The first line goes in only
+ * for a file that was not there.
+ */
+template <class Card> bool writeHeld(HeldRows &held, Card &card, const char *header)
+{
+    if (!held.used)
+        return true;
+    const bool fresh = held.path != held.known && !card.exists(held.path.c_str());
+    if (fresh)
+        card.mkdirs();
+    if (!card.append(held.path.c_str(), fresh ? header : "", held.text, held.used)) {
+        // after a write that failed the file may have been made, or not: look again
+        held.known.clear();
+        return false;
+    }
+    held.known = held.path;
+    held.clear();
+    held.failed = false;
+    return true;
+}
+// wardrive-held-end
+
+HeldRows held;
+std::string heldTown;          // the town of the own position, looked up in wardriveTask(), not for each packet
+uint32_t heldTownTick = 0;     // when it was looked up (0: not yet)
+
+const char *const c_logHeader =
+    "time_utc,event,mode,lat,lon,alt_m,fix_age_s,node,short_name,long_name,role,hw_model,rssi_dbm,snr_db,channel,"
+    "node_lat,node_lon,node_alt_m,distance_m,bearing_deg,node_battery_pct,node_voltage,node_ch_util_pct,"
+    "node_air_util_tx_pct,via_mqtt,has_key,since_ping_s,ch_util_pct,air_util_tx_pct,preset,slot,town,mark\n";
 
 std::string pingName(uint16_t seconds)
 {
@@ -274,7 +359,8 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
             openPicker(Setting::WardriveMode, "Wardrive mode", std::move(items), std::move(values), current,
                        "Nodes answer a ping at most every 3 minutes");
         } else if (value == 3) {
-            // the log of now, or the folder for the other side to choose from
+            // the log of now, or the folder for the other side to choose from; with the rows held so far
+            wardriveFlush();
             offerFile(wardriveFile.empty() ? (std::string(c_logFolder) + "/").c_str() : wardriveFile.c_str());
         } else if (value == 4) {
             wardrivePingNow();
@@ -438,13 +524,76 @@ void KeyboardView_320x240::wardriveHeard(uint32_t nodeNum, int32_t rssi, float s
     if (wardriveNodeTick.size() > 300)
         wardriveNodeTick.clear();
     wardriveNodeTick[nodeNum] = lv_tick_get();
-    if (wardriveWrite(nodeNum, rssi, snr)) {
-        wardriveFailures = 0;
-    } else if (validTime(now()) && ++wardriveFailures >= c_maxFailures) {
-        // a card that is gone or full: every further try would hold the screen up for its timeouts
-        wardriveFailures = 0;
-        wardriveStop("Stopped: cannot write to the card");
+    // only held here; a row that finds no room counts like one that could not be written
+    if (!wardriveWrite(nodeNum, rssi, snr) && validTime(now()))
+        wardriveFailed();
+}
+
+/**
+ * A row that did not reach the card. A card that is gone or full stops the log: every further try would
+ * hold the screen up for its timeouts.
+ */
+void KeyboardView_320x240::wardriveFailed(void)
+{
+    if (++wardriveFailures < c_maxFailures)
+        return;
+    wardriveFailures = 0;
+    held.clear(); // what is held cannot be written either
+    wardriveStop("Stopped: cannot write to the card");
+}
+
+namespace
+{
+struct LogCard {
+    IStorage &storage;
+    bool exists(const char *path) { return storage.exists(path); }
+    void mkdirs(void)
+    {
+        storage.mkdir("/apps");
+        storage.mkdir(c_logFolder);
     }
+    bool append(const char *path, const char *header, const char *rows, size_t length)
+    {
+        std::unique_ptr<IFile> file = storage.open(path, OpenMode::Append);
+        if (!file)
+            return false;
+        const size_t first = strlen(header);
+        return (!first || file->write(header, (uint32_t)first) == (int32_t)first) &&
+               file->write(rows, (uint32_t)length) == (int32_t)length;
+    }
+};
+} // namespace
+
+/**
+ * Writes the rows held so far. false: they are still held (or none could be), and it counts as a failed
+ * write.
+ */
+bool KeyboardView_320x240::wardriveFlush(void)
+{
+    if (!held.used)
+        return true;
+    const uint8_t rows = held.rows;
+    const std::string path = held.path;
+    bool written = false;
+    if (!ensureStorage()) {
+        wardriveNote = "No SD card";
+    } else {
+        LogCard card{*storage};
+        written = writeHeld(held, card, c_logHeader);
+        if (!written)
+            wardriveNote = "Cannot write to the card";
+    }
+    if (!written) {
+        held.failed = true;
+        held.tried = lv_tick_get();
+        wardriveFailed();
+        return false;
+    }
+    wardriveNote.clear();
+    wardriveFile = path;
+    wardriveRows += rows;
+    wardriveFailures = 0;
+    return true;
 }
 
 /**
@@ -452,8 +601,17 @@ void KeyboardView_320x240::wardriveHeard(uint32_t nodeNum, int32_t rssi, float s
  */
 void KeyboardView_320x240::wardriveTask(void)
 {
-    if (!prefs.wardrive || demoData)
+    if (!prefs.wardrive || demoData) {
+        held.clear(); // nothing is held while it does not log
         return;
+    }
+    // the card is written here, every few seconds, not for each packet; at once before a restart
+    if (held.used && (restarting || held.due(lv_tick_elaps(held.since), lv_tick_elaps(held.tried))))
+        wardriveFlush();
+    if (!prefs.wardrive)
+        return; // the write stopped the log
+    if (!heldTownTick || lv_tick_elaps(heldTownTick) >= c_flushInterval)
+        wardriveTown();
     if (lv_tick_elaps(wardriveChecked) >= c_spaceInterval) {
         wardriveChecked = lv_tick_get();
         StorageInfo info;
@@ -481,13 +639,19 @@ void KeyboardView_320x240::wardriveTask(void)
         return;
     }
     if (lv_tick_elaps(wardriveRowTick) >= c_quietInterval) {
-        if (wardriveWrite(0, 0, 0, 1)) {
-            wardriveFailures = 0;
-        } else if (validTime(now()) && ++wardriveFailures >= c_maxFailures) {
-            wardriveFailures = 0;
-            wardriveStop("Stopped: cannot write to the card");
-        }
+        if (!wardriveWrite(0, 0, 0, 1) && validTime(now()))
+            wardriveFailed();
     }
+}
+
+/**
+ * The town of the own position for the rows; a lookup can read the town data on the card.
+ */
+void KeyboardView_320x240::wardriveTown(void)
+{
+    heldTownTick = lv_tick_get() ? lv_tick_get() : 1;
+    const NodeRecord *own = nodeStore.find(ownNode);
+    heldTown = own && own->position.hasCoordinates() ? townOf(own->position.latitude, own->position.longitude) : std::string();
 }
 
 /**
@@ -517,7 +681,8 @@ void KeyboardView_320x240::wardrivePingNow(void)
 }
 
 /**
- * Appends a row to the file of the day: /apps/wardrive/<yyyy-mm-dd>-3.csv, the day by the local clock.
+ * Holds a row for the file of the day: /apps/wardrive/<yyyy-mm-dd>-3.csv, the day by the local clock.
+ * wardriveFlush() writes it. No card access here, other than when the day changes with rows held.
  */
 bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float snr, uint8_t event)
 {
@@ -525,10 +690,6 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
     const uint32_t time = now();
     if (!validTime(time)) {
         wardriveNote = "Waiting for the time";
-        return false;
-    }
-    if (!ensureStorage()) {
-        wardriveNote = "No SD card";
         return false;
     }
     char buf[200];
@@ -539,21 +700,10 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
     // "-3": the columns of these files; the kinds before had fewer
     snprintf(buf, sizeof(buf), "%s/%04d-%02d-%02d-3.csv", c_logFolder, local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
     const std::string path = buf;
-    const bool fresh = !storage->exists(path.c_str());
-    if (fresh) {
-        storage->mkdir("/apps");
-        storage->mkdir(c_logFolder);
-    }
-    std::unique_ptr<IFile> file = storage->open(path.c_str(), OpenMode::Append);
-    if (!file) {
-        wardriveNote = "Cannot write to the card";
+    // a new day: the rows of the one before go to their own file first
+    if (held.used && held.path != path && !wardriveFlush())
         return false;
-    }
     std::string row;
-    if (fresh)
-        row = "time_utc,event,mode,lat,lon,alt_m,fix_age_s,node,short_name,long_name,role,hw_model,rssi_dbm,snr_db,channel,"
-              "node_lat,node_lon,node_alt_m,distance_m,bearing_deg,node_battery_pct,node_voltage,node_ch_util_pct,"
-              "node_air_util_tx_pct,via_mqtt,has_key,since_ping_s,ch_util_pct,air_util_tx_pct,preset,slot,town,mark\n";
     strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &utc);
     row += buf;
     static const char *const events[] = {"heard", "quiet", "ping", "ping_not_sent", "start", "mark"};
@@ -568,7 +718,7 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
         row += buf;
         if (fix != positionTimes.end() && time >= fix->second)
             row += std::to_string(time - fix->second);
-        town = townOf(own->position.latitude, own->position.longitude);
+        town = heldTown;
     } else {
         row += ",,,,";
     }
@@ -630,13 +780,10 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
     if (event == 5)
         row += std::to_string(wardriveMarks + 1);
     row += "\n";
-    if (file->write(row.data(), (uint32_t)row.size()) != (int32_t)row.size()) {
-        wardriveNote = "Cannot write to the card";
+    if (!held.add(path, row, lv_tick_get())) {
+        wardriveNote = held.text ? "Rows dropped: the card is too slow" : "No memory for the log";
         return false;
     }
-    wardriveNote.clear();
-    wardriveFile = path;
-    wardriveRows++;
     if (event == 5)
         wardriveMarks++;
 
@@ -666,7 +813,10 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
 
 void KeyboardView_320x240::wardriveStop(const char *why)
 {
-    prefs.wardrive = false;
+    prefs.wardrive = false; // first: a failed write in here stops nothing a second time
+    if (held.used && !wardriveFlush() && !*why)
+        why = "Stopped: the last rows did not reach the card";
+    held.clear();
     wardriveNote = why;
     savePrefs();
     dirty = true;
@@ -702,7 +852,14 @@ void KeyboardView_320x240::wardriveToggle(void)
             return;
         }
     }
-    if (!wardriveWrite(0, 0, 0, 4)) {
+    // the first row is written at once, to show that it can be
+    held.clear();
+    held.known.clear(); // the card may have changed since
+    wardriveFailures = 0;
+    wardriveTown();
+    if (!wardriveWrite(0, 0, 0, 4) || !wardriveFlush()) {
+        held.clear();
+        wardriveFailures = 0;
         toast(wardriveNote.c_str());
         return;
     }

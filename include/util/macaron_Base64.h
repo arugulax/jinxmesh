@@ -93,11 +93,21 @@ class Base64
 
         out.resize(out_len);
 
+        static_assert(sizeof(kDecodingTable) == 256, "one entry for every byte");
+        // Indexed as unsigned char: where char is signed a byte of 0x80 or more would index before the table.
+        // A character outside the alphabet is refused rather than decoded as garbage.
+        for (size_t i = 0; i < in_len; i++) {
+            if (input[i] != '=' && kDecodingTable[static_cast<unsigned char>(input[i])] == 64) {
+                out.clear();
+                return "Input contains a character that is not base64";
+            }
+        }
+
         for (size_t i = 0, j = 0; i < in_len;) {
-            uint32_t a = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<int>(input[i++])];
-            uint32_t b = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<int>(input[i++])];
-            uint32_t c = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<int>(input[i++])];
-            uint32_t d = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<int>(input[i++])];
+            uint32_t a = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<unsigned char>(input[i++])];
+            uint32_t b = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<unsigned char>(input[i++])];
+            uint32_t c = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<unsigned char>(input[i++])];
+            uint32_t d = input[i] == '=' ? 0 & i++ : kDecodingTable[static_cast<unsigned char>(input[i++])];
 
             uint32_t triple = (a << 3 * 6) + (b << 2 * 6) + (c << 1 * 6) + (d << 0 * 6);
 

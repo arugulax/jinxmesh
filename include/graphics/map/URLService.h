@@ -5,6 +5,8 @@
 
 #if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32P4)
 #include "HTTPClient.h"
+#include "WiFiClient.h"
+#include "graphics/map/TlsRoots.h"
 
 class URLService : public ITileService
 {
@@ -19,6 +21,10 @@ class URLService : public ITileService
 
   private:
     Callback saveCB = nullptr;
+    // before http: http stops its client when it goes, so the clients must still be there then.
+    // https tiles are checked against the roots of TlsRoots.h; http tiles go over plain TCP as before
+    tlsroots::Client tls;
+    WiFiClient plain;
     HTTPClient http;
 };
 

@@ -343,9 +343,9 @@ inline directory deserialize_directory(const char *decompressed, size_t decompre
     const char *end = t + decompressedSize;
 
     const uint64_t num_entries_64bit = decode_varint(&t, end);
-    // Sanity check to avoid excessive memory allocation attempt:
-    // each directory entry takes at least 4 bytes
-    if (num_entries_64bit / 4U > decompressedSize) {
+    // Sanity check to avoid excessive memory allocation attempt: each directory entry is four varints of at
+    // least a byte each, so the bytes after the count must hold four per entry
+    if (t > end || num_entries_64bit > (uint64_t)(end - t) / 4U) {
         ILOG_ERROR("malformed directory 1");
         return {};
     }

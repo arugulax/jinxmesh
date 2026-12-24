@@ -50,18 +50,13 @@ class VectorTileService : public ITileService
     // how long the last tile took, ms (reading and drawing)
     static uint32_t lastTileMs(void);
 
-    // The hillshade of whole elevation archives made ahead, on a task of its own, and kept on the card, so that the
-    // map need not make it as it goes (over half a second an elevation tile on the M9). Paused while the map shows.
+    // How a run making the hillshade of whole elevation archives ahead is going. Nothing starts one any more
+    // (Contournado brings the hillshade made), so running stays false; the Maps and regions list still asks.
     struct ShadeProgress {
         bool running = false, paused = false;
         uint32_t done = 0, total = 0, secondsLeft = 0;
         std::string name;
     };
-    static constexpr uint32_t c_shadeGuessMs = 1500;   // an elevation tile on the M9, before it is measured
-    static constexpr uint32_t c_shadeBytes = 65548;    // the shades of one, on the card
-    static uint32_t shadeTiles(double west, double south, double east, double north, uint8_t deepest = 12);
-    static uint32_t shadeTilesOf(const std::vector<std::string> &archives);
-    static bool startShading(const std::vector<std::string> &archives, const std::string &name);
     static void pauseShading(bool paused);
     static void stopShading(void);
     static ShadeProgress shadingProgress(void);

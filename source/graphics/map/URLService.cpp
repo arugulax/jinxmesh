@@ -74,7 +74,26 @@ lv_image_dsc_t *URLService::loadRaw(const char *name)
     } pngGuard{pngImage};
     http.setReuse(true);
 
-    if (!http.begin(url.c_str())) {
+    // never begin(url): that one talks TLS with no certificate check (and mixing it with begin(client, url)
+    // ends the connection). https goes through the checked client; no check, no connection
+    bool begun;
+    const bool secure = url.compare(0, 8, "https://") == 0;
+    if (secure) {
+        if (!tls.useRoots()) {
+            ILOG_ERROR("%s: %s", tlsroots::c_failed, url.c_str());
+            return nullptr;
+        }
+        if (plain.connected())
+            plain.stop();
+        tls.clearError();
+        tls.setHandshakeTimeout(20);
+        begun = http.begin(tls, String(url.c_str()));
+    } else {
+        if (tls.connected())
+            tls.stop();
+        begun = http.begin(plain, String(url.c_str()));
+    }
+    if (!begun) {
         ILOG_ERROR("ERROR begin %s", url.c_str());
         return nullptr;
     }
@@ -90,7 +109,13 @@ lv_image_dsc_t *URLService::loadRaw(const char *name)
 
     int httpCode = http.GET();
     if (httpCode != HTTP_CODE_OK) {
-        ILOG_ERROR("ERROR GET %s : %d", url.c_str(), httpCode);
+        char why[96] = "";
+        const int tlsError = secure && httpCode < 0 ? tls.lastError(why, sizeof(why)) : 0;
+        if (tlsroots::certificateError(tlsError)) {
+            ILOG_ERROR("%s: %s (%d %s)", tlsroots::c_failed, url.c_str(), tlsError, why);
+        } else {
+            ILOG_ERROR("ERROR GET %s : %d", url.c_str(), httpCode);
+        }
         http.end();
         return nullptr;
     }

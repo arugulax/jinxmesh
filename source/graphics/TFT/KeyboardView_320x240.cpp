@@ -872,6 +872,7 @@ void KeyboardView_320x240::sendText(uint32_t key, const std::string &text, uint3
 
     const uint32_t msgTime = now();
     // shown at once with a pending mark; the status follows in textMessageStatus()
+    // (a channel link goes out whole, so that any app can open it; the chat keeps it as a line without the key)
     appendMessage(key, Message{ownNode, msgTime, requestId, LogMessage::eDefault, true, text, requestId, replyId});
     // the controller copies a whole payload, whatever the length of the text
     char payload[meshtastic_Constants_DATA_PAYLOAD_LEN] = {0};
@@ -967,7 +968,13 @@ void KeyboardView_320x240::appendMessage(uint32_t key, Message &&msg)
 {
     if (key < c_max_channels && !msg.own)
         markHeard(msg.from, (uint8_t)key); // whoever writes on a channel has its key
+    // A channel link carries the channel's key in clear. Whichever way a text comes (sent, received, from the
+    // log, TAK chat, a store and forward server), the chat keeps a line without it, as the controller does on
+    // flash; a received invitation waits in takInvite (handleInvite()).
+    if (hasChannelLink(msg.text.c_str(), strlen(msg.text.c_str())))
+        msg.text = Text(msg.own ? std::string("Channel invitation sent") : invitationLine(msg.from));
     Chat &chat = chatFor(key);
+    chatsChanged++; // what is gathered from all chats is out of date (mecpRefresh())
     chat.lastTime = msg.time;
     chat.messages.push_back(std::move(msg));
     // the oldest message goes: of this chat when it is full, of the longest chat when all together are too many
@@ -1546,6 +1553,7 @@ void KeyboardView_320x240::restoreMessage(const LogMessage &msg)
     if (msg.trashFlag) {
         // the chat was deleted after these messages were logged
         conversations.erase(key);
+        chatsChanged++;
         dirty = true;
         return;
     }
@@ -1596,6 +1604,7 @@ void KeyboardView_320x240::dropMessage(uint32_t key, uint32_t id, uint32_t time,
     if (!at->own && chat.unread && (size_t)(chat.messages.end() - at) <= chat.unread)
         chat.unread--;
     chat.messages.erase(at);
+    chatsChanged++;
     if (id)
         chat.reactions.erase(std::remove_if(chat.reactions.begin(), chat.reactions.end(),
                                             [id](const Reaction &r) { return r.target == id; }),
@@ -1916,7 +1925,7 @@ void KeyboardView_320x240::renderChats(void)
         if (chat != conversations.end() && !chat->second.messages.empty()) {
             const Message &msg = chat->second.messages.back();
             last = msg.own ? "You: " : isChannel ? senderName(msg.from) + ": " : "";
-            const std::string emergency = mecpSummary(msg.text.c_str());
+            const std::string emergency = isMecp(msg) ? mecpSummary(msg.text.c_str()) : std::string();
             last += emergency.empty() ? oneLine(msg.text.c_str()) : emergency;
             chatTimeString(msg.time, time, when, sizeof(when), twelveHour());
             unread = chat->second.unread;
@@ -2126,7 +2135,7 @@ void KeyboardView_320x240::renderConversation(void)
 
         if (msg.replyId)
             quoteLine(bubble, quoteOf(convKey, msg.replyId, true), c_bubbleWidth - 22);
-        if (strncmp(msg.text.c_str(), "MECP/", 5) == 0 && !mecpSummary(msg.text.c_str()).empty()) {
+        if (isMecp(msg)) {
             renderMecpCard(bubble, msg.text.c_str(), c_bubbleWidth - 14); // an emergency message in plain words
         } else {
             lv_obj_t *text = label(bubble, 0, 0, 0, font14, c_text, msg.text.c_str());

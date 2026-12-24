@@ -5,6 +5,7 @@
 #include "graphics/driver/DisplayDriverConfig.h"
 #include "lvgl.h"
 #include "mesh-pb-constants.h"
+#include "meshtastic/apponly.pb.h"
 #include "util/LogMessage.h"
 #include <array>
 #include <stdint.h>
@@ -175,6 +176,18 @@ class MeshtasticView : public DeviceGUI
 
     // local update methods
     virtual void updateLastHeard(uint32_t nodeNum);
+
+    // A text that hands over a channel: it holds a Meshtastic channel link ("https://meshtastic.org/e/...#..."),
+    // and with it the channel's key in clear.
+    // the channels of such a link; false when there is no link in the text, or no sound one
+    static bool readChannelLink(const char *text, size_t length, meshtastic_ChannelSet &set);
+    // whether the text holds something like a channel link with a key, sound or not: it is kept and shown as a line
+    // without the link
+    static bool hasChannelLink(const char *text, size_t length);
+    // whether the text holds anything like the start of one: such a text is never written to a log
+    static bool mentionsChannelLink(const char *text, size_t length);
+    // the line a received channel invitation is kept as, in the chat and on flash, in place of the link
+    virtual std::string invitationLine(uint32_t from);
     virtual void updateTime(uint32_t time) {}
 
   protected:
@@ -188,7 +201,13 @@ class MeshtasticView : public DeviceGUI
     bool lastHeardToString(uint32_t lastHeard, char *buf);
     const char *deviceRoleToString(enum eRole role);
     std::string pskToBase64(uint8_t *bytes, uint32_t size);
-    bool base64ToPsk(const std::string &base64, uint8_t *bytes, uint16_t &size);
+    // decodes into at most capacity bytes: input that would decode to more is refused, nothing is written
+    bool base64ToPsk(const std::string &base64, uint8_t *bytes, size_t capacity, uint16_t &size);
+    // the same into an array, whose size is the capacity
+    template <size_t N> bool base64ToPsk(const std::string &base64, uint8_t (&bytes)[N], uint16_t &size)
+    {
+        return base64ToPsk(base64, bytes, N, size);
+    }
 
     ViewController *controller;
     ResponseHandler requests;

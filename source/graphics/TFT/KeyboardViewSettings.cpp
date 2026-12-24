@@ -2280,6 +2280,7 @@ void KeyboardView_320x240::notifyReboot(bool show)
 
 void KeyboardView_320x240::notifyShutdown(void)
 {
+    wardriveFlush(); // rows held in RAM reach the card before power goes
     toast("Shutting down", 5000);
 }
 

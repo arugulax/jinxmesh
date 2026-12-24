@@ -1,4 +1,5 @@
 #include "graphics/map/MapRegions.h"
+#include "graphics/map/TlsRoots.h"
 #include "graphics/map/pmtiles.hpp"
 #include "util/ILog.h"
 #include "util/MiniJson.h"
@@ -14,6 +15,7 @@
 #if defined(ARDUINO_ARCH_ESP32)
 #include <HTTPClient.h>
 #include <WiFi.h>
+#include <new>
 #elif defined(ARCH_PORTDUINO)
 #include <curl/curl.h>
 #endif
@@ -42,7 +44,8 @@ class Get
 {
   public:
     ~Get() { end(); }
-    bool begin(const std::string &url, std::string &error)
+    // most: the simulator gives up an answer longer than this (it holds the whole answer in memory)
+    bool begin(const std::string &url, std::string &error, uint64_t most = UINT64_MAX)
     {
         end();
         // the addresses of files and lists come out of other lists: nothing but https is asked for
@@ -55,10 +58,21 @@ class Get
             error = "No Wi-Fi";
             return false;
         }
+        (void)most;
+        // the server's certificate is checked against the roots of TlsRoots.h, also after a redirect (the same
+        // client; HTTPClient follows none that leaves https). No check, no connection: never an unchecked one
+        if (!tls)
+            tls.reset(new (std::nothrow) tlsroots::Client());
+        if (!tls || !tls->useRoots()) {
+            error = tlsroots::c_failed;
+            return false;
+        }
+        tls->clearError();
+        tls->setHandshakeTimeout(20);
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setReuse(true);
         http.setTimeout(15000);
-        if (!http.begin(url.c_str())) {
+        if (!http.begin(*tls, String(url.c_str()))) {
             error = "Cannot reach " + url;
             return false;
         }
@@ -67,7 +81,14 @@ class Get
         http.collectHeaders(wanted, 1);
         const int code = http.GET();
         if (code != HTTP_CODE_OK) {
-            error = "Answer " + std::to_string(code);
+            char why[96] = "";
+            const int tlsError = code < 0 ? tls->lastError(why, sizeof(why)) : 0;
+            if (tlsroots::certificateError(tlsError)) {
+                ILOG_WARN("certificate check failed (%d %s)", tlsError, why);
+                error = tlsroots::c_failed;
+            } else {
+                error = "Answer " + std::to_string(code);
+            }
             http.end();
             return false;
         }
@@ -82,6 +103,8 @@ class Get
 #elif defined(ARCH_PORTDUINO)
         body.clear();
         at = 0;
+        limit = most;
+        tooLong = false;
         CURL *curl = curl_easy_init();
         if (!curl) {
             error = "No curl";
@@ -99,17 +122,28 @@ class Get
         // as on the device: an answer that stands still for 20 s is given up
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *to) {
-            ((std::string *)to)->append(p, s * n);
+        // curl checks the server's certificate and name by default (CURLOPT_SSL_VERIFYPEER, _VERIFYHOST): left so
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *to) -> size_t {
+            Get *self = (Get *)to;
+            if (self->body.size() + s * n > self->limit) {
+                self->tooLong = true;
+                return 0; // curl gives up: no answer longer than asked for sits in memory
+            }
+            self->body.append(p, s * n);
             return s * n;
         });
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
         const CURLcode result = curl_easy_perform(curl);
         long code = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
         curl_easy_cleanup(curl);
         if (result != CURLE_OK || code != 200) {
-            error = result != CURLE_OK ? curl_easy_strerror(result) : "Answer " + std::to_string(code);
+            error = tooLong ? "Answer too long"
+                    : result == CURLE_PEER_FAILED_VERIFICATION || result == CURLE_SSL_CACERT_BADFILE ? tlsroots::c_failed
+                    : result != CURLE_OK ? curl_easy_strerror(result)
+                                         : "Answer " + std::to_string(code);
+            body.clear();
+            body.shrink_to_fit();
             return false;
         }
         length = (int64_t)body.size();
@@ -257,6 +291,10 @@ class Get
         if (open)
             http.end();
         stream = nullptr;
+#elif defined(ARCH_PORTDUINO)
+        body.clear();
+        body.shrink_to_fit(); // a whole map file may have been in it
+        at = 0;
 #endif
         open = false;
         broken = false;
@@ -267,7 +305,7 @@ class Get
     bool text(const std::string &url, std::string &out, size_t most, std::string &error)
     {
         out.clear();
-        if (!begin(url, error))
+        if (!begin(url, error, most))
             return false;
 
         uint8_t buffer[1024];
@@ -301,6 +339,8 @@ class Get
 
   private:
 #if defined(ARDUINO_ARCH_ESP32)
+    // before http: http stops its client when it goes, so the client must still be there then
+    std::unique_ptr<tlsroots::Client> tls;
     HTTPClient http;
     WiFiClient *stream = nullptr;
     uint32_t idleSince = 0;
@@ -309,6 +349,8 @@ class Get
 #elif defined(ARCH_PORTDUINO)
     std::string body;
     size_t at = 0;
+    uint64_t limit = UINT64_MAX;
+    bool tooLong = false;
 #endif
     int64_t length = -1, got = 0;
     bool open = false, broken = false;
@@ -847,7 +889,7 @@ bool stepFile(uint32_t budgetMs)
             fail("cannot write to the card");
             return false;
         }
-        if (!get.begin(job.url, error)) {
+        if (!get.begin(job.url, error, job.bytes)) {
             fail(error);
             return false;
         }

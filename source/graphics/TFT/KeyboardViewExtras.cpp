@@ -186,6 +186,24 @@ std::string trimmedText(const std::string &text)
     return text.substr(first, text.find_last_not_of(" \t") - first + 1);
 }
 
+/**
+ * A waypoint name as the prefs file has it: whatever was on the card. No control characters, and no longer
+ * than the stops of a route take (stopName() of KeyboardViewAppsRoute.cpp), cut between characters.
+ */
+std::string waypointName(const std::string &name)
+{
+    constexpr size_t c_nameBytes = 24;
+    std::string out;
+    for (char c : name)
+        if ((unsigned char)c >= 0x20 && (unsigned char)c != 0x7F)
+            out += c;
+    out = trimmedText(out);
+    size_t keep = std::min<size_t>(out.size(), c_nameBytes);
+    while (keep > 0 && keep < out.size() && ((uint8_t)out[keep] & 0xC0) == 0x80)
+        keep--;
+    return trimmedText(out.substr(0, keep));
+}
+
 } // namespace
 
 // -------- message text --------
@@ -419,7 +437,7 @@ void KeyboardView_320x240::loadPrefs(void)
             if (sscanf(value.c_str(), "%u,%u,%d,%d,%u,%n", (unsigned *)&point.id, (unsigned *)&point.from, (int *)&point.latitude,
                        (int *)&point.longitude, (unsigned *)&point.expire, &used) >= 5 &&
                 used > 0) {
-                point.name = value.substr((size_t)used);
+                point.name = waypointName(value.substr((size_t)used));
                 waypoints.push_back(point);
             }
         }

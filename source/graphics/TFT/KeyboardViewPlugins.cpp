@@ -7,6 +7,7 @@
 #include "util/ILog.h"
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,11 +17,20 @@ extern "C" {
 #include "../../../lua/lauxlib.h"
 #include "../../../lua/lua.h"
 #include "../../../lua/lualib.h"
-void jinx_lua_hooks_on(lua_State *L); // KeyboardViewLua.c
+// KeyboardViewLua.c
+void jinx_lua_hooks_on(lua_State *L);
+int jinx_lua_pcall(lua_State *L, int arguments, int results);
+int jinx_lua_load(lua_State *L, const char *text, size_t size, const char *name);
+int jinx_lua_close(lua_State *L);
+void jinx_lua_spend(lua_State *L, int looks);
+size_t jinx_lua_cstack_free(void);
 }
 
-#if defined(ARCH_ESP32)
+#if defined(ARCH_ESP32) || defined(ARDUINO_ARCH_ESP32)
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
+#else
+#include <chrono>
 #endif
 
 using namespace kbview;
@@ -44,11 +54,14 @@ using namespace kbview;
  *
  * What keeps a plugin from harming the device: it has no library for files, the system or other code; every
  * call is caught, so an error closes the plugin with its message and nothing else; a call that runs longer
- * than c_budget instructions is an error; and it gets no more than c_memory bytes. What it can reach is the
- * table jinx, described in docs/PLUGINS.md of the JinxMesh repository. It can look at the mesh, not send.
+ * than c_budget instructions or c_timeMax milliseconds is an error; and it gets no more than c_memory bytes.
+ * What it can reach is the table jinx, described in docs/PLUGINS.md of the JinxMesh repository. It can look
+ * at the mesh, not send.
  *
  * For the budget to hold, a few functions of Lua are stood in for: making a coroutine counts as a thousand
- * instructions, setmetatable() takes no __gc, and the message function of an xpcall() is called once at most.
+ * instructions, and so does collectgarbage(); setmetatable() takes no __gc, and the message function of an
+ * xpcall() is called once at most. Inside Lua (lua/README.md), the steps of a pattern count as instructions,
+ * the loops of string.rep and the table library have bounds, and the C stack is measured.
  */
 
 namespace
@@ -58,6 +71,9 @@ constexpr int c_api = 1;                  // jinx.api: raised when the interface
 constexpr size_t c_memory = 256 * 1024;   // bytes a plugin may hold
 constexpr int c_hookEvery = 1000;         // instructions between two looks at the budget
 constexpr int c_budget = 400;             // looks a call may take: 400,000 instructions
+constexpr uint32_t c_timeMax = 1500;      // ms a call may take
+constexpr size_t c_lostMax = 4 * c_memory; // bytes of plugins left unclosed (see c_lost) before no more may run
+constexpr int c_lost = -1;                // JINX_LUA_LOST of KeyboardViewLua.c: Lua could not go on
 constexpr size_t c_fileMax = 64 * 1024;   // bytes of a plugin's file
 constexpr size_t c_drawMax = 500;         // things a plugin may draw in one pass
 constexpr size_t c_storeMax = 2048;       // bytes a plugin may keep
@@ -73,6 +89,8 @@ struct Running {
     lua_State *lua = nullptr;
     size_t used = 0;       // bytes it holds
     int looks = 0;         // of the budget, in the call that runs
+    uint32_t started = 0;  // ms, when that call began
+    bool lost = false;     // an error nothing caught left the state as it is: it is not closed, but left
     bool drawing = false;  // inside on_draw: the only time jinx.ui may draw
     size_t drawn = 0;
     bool redraw = false, close = false;
@@ -83,13 +101,30 @@ struct Running {
     bool storeChanged = false;
 };
 Running run;
+size_t lostBytes = 0; // what the plugins that were left hold, until the device restarts
+
+uint32_t millisNow()
+{
+#if defined(ARCH_ESP32) || defined(ARDUINO_ARCH_ESP32)
+    return (uint32_t)(esp_timer_get_time() / 1000);
+#else
+    return (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
+
+// a call of the plugin begins: the budget and the time are its own
+void startCall()
+{
+    run.looks = 0;
+    run.started = millisNow();
+}
 
 void *allocate(void *, void *ptr, size_t oldSize, size_t newSize)
 {
     if (!ptr)
         oldSize = 0; // for a new block the argument says what kind of object it is for
     if (newSize == 0) {
-#if defined(ARCH_ESP32)
+#if defined(ARCH_ESP32) || defined(ARDUINO_ARCH_ESP32)
         heap_caps_free(ptr);
 #else
         free(ptr);
@@ -99,7 +134,7 @@ void *allocate(void *, void *ptr, size_t oldSize, size_t newSize)
     }
     if (newSize > oldSize && run.used + (newSize - oldSize) > c_memory)
         return nullptr; // Lua reports "not enough memory"
-#if defined(ARCH_ESP32)
+#if defined(ARCH_ESP32) || defined(ARDUINO_ARCH_ESP32)
     void *out = heap_caps_realloc(ptr, newSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
     void *out = realloc(ptr, newSize);
@@ -109,19 +144,37 @@ void *allocate(void *, void *ptr, size_t oldSize, size_t newSize)
     return out;
 }
 
+void budgetHook(lua_State *L, lua_Debug *);
+
+// Takes looks from the budget; past it, or past the time, the call ends with an error.
+void spend(lua_State *L, int looks)
+{
+    run.looks = looks > c_budget - run.looks ? c_budget + 1 : run.looks + looks;
+    if (run.looks <= c_budget && millisNow() - run.started <= c_timeMax)
+        return;
+    // pcall() catches this error like any other, and the plugin could go on. So from here on the thread
+    // makes it again with every instruction: whatever catches it gets no further, and the call ends.
+    // That holds for the __close functions of a coroutine this ends too, with the hook left on for them.
+    run.looks = c_budget + 1;
+    lua_sethook(L, budgetHook, LUA_MASKCOUNT, 1);
+    jinx_lua_hooks_on(L);
+    luaL_error(L, "took too long");
+}
+
 void budgetHook(lua_State *L, lua_Debug *)
 {
     // a thread that was stopped in an earlier call counts as the others do again
     if (run.looks <= c_budget && lua_gethookcount(L) != c_hookEvery)
         lua_sethook(L, budgetHook, LUA_MASKCOUNT, c_hookEvery);
-    if (++run.looks > c_budget) {
-        // pcall() catches this error like any other, and the plugin could go on. So from here on the thread
-        // makes it again with every instruction: whatever catches it gets no further, and the call ends.
-        // That holds for the __close functions of a coroutine this ends too, with the hook left on for them.
-        lua_sethook(L, budgetHook, LUA_MASKCOUNT, 1);
-        jinx_lua_hooks_on(L);
-        luaL_error(L, "took too long");
-    }
+    spend(L, 1);
+}
+
+// A call that Lua could not get back from (c_lost): the state is marked to be left unclosed. Gives what the
+// plugin's place on the screen says.
+const char *lostText()
+{
+    run.lost = true;
+    return "Lua could not go on (an error nothing caught)";
 }
 
 // The message of the error that is on top of the stack. Not lua_tostring() for all of them: of a number that
@@ -245,6 +298,12 @@ int32_t intOpt(lua_State *L, int index, int32_t fallback)
 }
 
 } // namespace
+
+// the steps of the loops inside Lua that the hook does not see: of a pattern, of a search (KeyboardViewLua.c)
+extern "C" void jinx_lua_spend(lua_State *L, int looks)
+{
+    spend(L, looks);
+}
 
 /**
  * The functions of jinx. They are members of this friend of the view, so that they reach what the view holds.
@@ -663,8 +722,17 @@ struct PluginApi {
     // kept making threads would never be looked at, so making one is a look at the budget.
     static int newThread(lua_State *L)
     {
-        if (++run.looks > c_budget)
-            return luaL_error(L, "took too long");
+        spend(L, 1);
+        return original(L);
+    }
+
+    // collectgarbage(): a whole collection costs far more than one instruction, so it is a look as well;
+    // "count" and "isrunning" only ask
+    static int collectGarbage(lua_State *L)
+    {
+        const char *option = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : nullptr;
+        if (!option || (strcmp(option, "count") && strcmp(option, "isrunning")))
+            spend(L, 1);
         return original(L);
     }
 
@@ -747,6 +815,12 @@ struct PluginApi {
             luaL_requiref(L, library.name, library.func, 1);
             lua_pop(L, 1);
         }
+        // the messages of the errors that Lua raises when it is short of C stack, kept, so that raising them
+        // needs no memory, and no more stack for an allocation
+        for (const char *text : {"error in error handling", "nested too deep"}) {
+            lua_pushstring(L, text);
+            lua_setfield(L, LUA_REGISTRYINDEX, text);
+        }
         // what would run other code, or code that was not checked as text
         for (const char *name : {"dofile", "loadfile", "load", "require"}) {
             lua_pushnil(L);
@@ -761,6 +835,14 @@ struct PluginApi {
         lua_getglobal(L, "xpcall");
         lua_pushcclosure(L, xpcall, 1);
         lua_setglobal(L, "xpcall");
+        lua_getglobal(L, "collectgarbage");
+        lua_pushcclosure(L, collectGarbage, 1);
+        lua_setglobal(L, "collectgarbage");
+        // compiled code: nothing a plugin has could load it
+        lua_getglobal(L, LUA_STRLIBNAME);
+        lua_pushnil(L);
+        lua_setfield(L, -2, "dump");
+        lua_pop(L, 1);
         lua_getglobal(L, LUA_COLIBNAME);
         for (const char *name : {"create", "wrap"}) {
             lua_getfield(L, -1, name);
@@ -848,14 +930,15 @@ bool KeyboardView_320x240::pluginCall(const char *function, int arguments, bool 
     if (!L) {
         return false;
     }
-    run.looks = 0;
+    startCall();
     PluginApi::view = this;
     // nothing out here may fail, for nothing would catch it: these three need no memory and run no code
     lua_pushcfunction(L, PluginApi::call);
     lua_insert(L, -1 - arguments);
     lua_pushlightuserdata(L, (void *)function);
-    if (lua_pcall(L, arguments + 1, 2, 0) != LUA_OK) {
-        pluginFailed(errorText(L));
+    const int status = jinx_lua_pcall(L, arguments + 1, 2);
+    if (status != LUA_OK) {
+        pluginFailed(status == c_lost ? lostText() : errorText(L));
         return false;
     }
     const bool found = lua_toboolean(L, -1);
@@ -882,7 +965,7 @@ void KeyboardView_320x240::stopPlugin(bool orderly)
 {
     if (!run.lua)
         return;
-    if (orderly)
+    if (orderly && !run.lost)
         pluginCall("on_close", 0, false);
     if (!run.lua)
         return; // on_close() made an error, which closed it
@@ -895,8 +978,12 @@ void KeyboardView_320x240::stopPlugin(bool orderly)
         if (std::unique_ptr<IFile> file = storage->open(path.c_str(), OpenMode::Write))
             file->write(out.data(), (uint32_t)out.size());
     }
-    lua_close(run.lua);
+    // a state that was lost is not closed: closing runs code of it, and its order is gone. What it holds is
+    // left, as it is when closing it fails the same way.
+    if (run.lost || jinx_lua_close(run.lua) != LUA_OK)
+        lostBytes += run.used;
     run.lua = nullptr;
+    run.lost = false;
     releaseLines(content);
     run.lines.clear();
     run.store.clear();
@@ -957,7 +1044,12 @@ void KeyboardView_320x240::openPlugin(size_t index)
         }
     }
 
+    if (lostBytes > c_lostMax) {
+        run.error = "Restart the device to run plugins again";
+        return;
+    }
     run.used = 0;
+    run.lost = false;
     run.lua = lua_newstate(allocate, nullptr);
     if (!run.lua) {
         run.error = "No memory for the plugin";
@@ -965,25 +1057,32 @@ void KeyboardView_320x240::openPlugin(size_t index)
     }
     lua_State *L = run.lua;
     PluginApi::view = this;
+    if (const size_t stack = jinx_lua_cstack_free(); stack != SIZE_MAX) {
+        ILOG_INFO("plugin %s: %u bytes of C stack free", info.id.c_str(), (unsigned)stack);
+    }
     lua_sethook(L, budgetHook, LUA_MASKCOUNT, c_hookEvery);
     // opening the libraries can run out of memory too, so it is a call that can fail like any other
     lua_pushcfunction(L, [](lua_State *state) {
         PluginApi::open(state);
         return 0;
     });
-    run.looks = 0;
-    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        pluginFailed(errorText(L));
+    startCall();
+    int status = jinx_lua_pcall(L, 0, 0);
+    if (status != LUA_OK) {
+        pluginFailed(status == c_lost ? lostText() : errorText(L));
         return;
     }
     // text only: a file of compiled code is not checked by Lua and could do anything
-    if (luaL_loadbufferx(L, source.data(), source.size(), ("=" + info.id).c_str(), "t") != LUA_OK) {
-        pluginFailed(errorText(L));
+    const std::string chunk = "=" + info.id;
+    status = jinx_lua_load(L, source.data(), source.size(), chunk.c_str());
+    if (status != LUA_OK) {
+        pluginFailed(status == c_lost ? lostText() : errorText(L));
         return;
     }
-    run.looks = 0;
-    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        pluginFailed(errorText(L));
+    startCall();
+    status = jinx_lua_pcall(L, 0, 0);
+    if (status != LUA_OK) {
+        pluginFailed(status == c_lost ? lostText() : errorText(L));
         return;
     }
     pluginCall("on_open", 0, false);

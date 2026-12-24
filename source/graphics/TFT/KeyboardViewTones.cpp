@@ -3,17 +3,19 @@
 #include "storage/IStorage.h"
 #include "util/ILog.h"
 #include <algorithm>
-#include <atomic>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 /**
  * A tune per kind of notification and per channel. The radio (the firmware) is what sounds the buzzer for a message, with
- * its one ringtone; it asks jinxmesh_tone() here whether this kind of message has another.
+ * its one ringtone; it asks jinxmesh_tone_copy() here whether this kind of message has another.
  *
  * Tunes are the ones of Ringtones.h and the user's own: files /tones/<name>.rtttl on the card, each one
  * tune as RTTTL text ("name:d=4,o=5,b=120:c,e,g"). The flasher page has an editor that writes them.
  *
- * The radio's thread reads the tunes at any time, so the chosen ones are copied into buffers that stay.
+ * The radio asks from its own thread, so it gets a copy, taken under a lock that is held here whenever a
+ * tune is rewritten; it keeps no pointer into this memory. jinxmesh_play() copies too.
  */
 namespace
 {
@@ -22,10 +24,16 @@ constexpr size_t c_maxOwn = 40;
 constexpr const char *c_folder = "/tones";
 constexpr const char *c_ending = ".rtttl";
 
-char directText[c_tuneBytes], emergencyText[c_tuneBytes], playText[c_tuneBytes];
-std::atomic<const char *> directTune{nullptr}, emergencyTune{nullptr};
-char channelText[c_max_channels][c_tuneBytes];
-std::atomic<const char *> channelTune[c_max_channels];
+// the chosen tunes, each c_tuneBytes and empty for none: direct, emergency, then one per channel.
+// Allocated once, so they sit in PSRAM, not in the little internal RAM.
+constexpr size_t c_direct = 0, c_emergency = 1, c_channels = 2, c_slots = c_channels + c_max_channels;
+char *tunes = nullptr;
+std::mutex tunesLock;
+
+char *slot(size_t index)
+{
+    return tunes ? tunes + index * c_tuneBytes : nullptr;
+}
 
 const char *builtIn(const std::string &name)
 {
@@ -36,15 +44,11 @@ const char *builtIn(const std::string &name)
     return nullptr;
 }
 
-// into a buffer that stays; null when there is no such tune
-const char *kept(char *buffer, const std::string &text)
+// under tunesLock
+void keep(size_t index, const std::string &text)
 {
-    if (text.empty())
-        return nullptr;
-    // the same tune again is left as it lies: the radio may be playing from this buffer right now
-    if (text.compare(0, c_tuneBytes - 1, buffer) != 0)
-        snprintf(buffer, c_tuneBytes, "%s", text.c_str());
-    return buffer;
+    if (char *buffer = slot(index))
+        snprintf(buffer, c_tuneBytes, "%s", text.size() < c_tuneBytes ? text.c_str() : "");
 }
 } // namespace
 
@@ -52,16 +56,32 @@ extern "C" {
 // of the firmware; stays null where it has none (the simulator, other firmware)
 int jinxmesh_play(const char *rtttl) __attribute__((weak));
 
-// an emergency message has its tune first, then a direct message, then the channel it came on
-const char *jinxmesh_tone(int direct, int channel, const char *text, unsigned length)
+/**
+ * Copies the tune for a text message that just came in into out (at most capacity, with its 0). Its length,
+ * or 0 for the configured ringtone. An emergency message has its tune first, then a direct message, then the
+ * channel it came on.
+ */
+int jinxmesh_tone_copy(int direct, int channel, const char *text, unsigned length, char *out, unsigned capacity)
 {
-    if (text && length >= 5 && memcmp(text, "MECP/", 5) == 0) {
-        if (const char *tune = emergencyTune.load())
-            return tune;
-    }
-    if (direct)
-        return directTune.load();
-    return channel >= 0 && channel < c_max_channels ? channelTune[channel].load() : nullptr;
+    if (!out || !capacity)
+        return 0;
+    out[0] = 0;
+    std::lock_guard<std::mutex> guard(tunesLock);
+    const char *tune = nullptr;
+    if (text && length >= 5 && memcmp(text, "MECP/", 5) == 0 && slot(c_emergency) && slot(c_emergency)[0])
+        tune = slot(c_emergency);
+    else if (direct)
+        tune = slot(c_direct);
+    else if (channel >= 0 && channel < c_max_channels)
+        tune = slot(c_channels + (size_t)channel);
+    if (!tune || !tune[0])
+        return 0;
+    const size_t size = strnlen(tune, c_tuneBytes - 1);
+    if (size >= capacity)
+        return 0; // a cut tune is no tune: the ringtone instead
+    memcpy(out, tune, size);
+    out[size] = 0;
+    return (int)size;
 }
 }
 
@@ -146,22 +166,28 @@ std::string KeyboardView_320x240::tuneText(const std::string &name)
 
 void KeyboardView_320x240::applyTones(void)
 {
-    // off first: the radio must not read a buffer while it is written
-    directTune = nullptr;
-    emergencyTune = nullptr;
-    for (uint8_t i = 0; i < c_max_channels; i++) {
-        channelTune[i] = nullptr;
-        channelTune[i] = kept(channelText[i], tuneText(prefs.toneChannel[i]));
-    }
-    directTune = kept(directText, tuneText(prefs.toneDirect));
-    emergencyTune = kept(emergencyText, tuneText(prefs.toneEmergency));
+    // read from the card first: the radio waits on the lock, so it is held only for the copies
+    std::string direct = tuneText(prefs.toneDirect), emergency = tuneText(prefs.toneEmergency);
+    std::vector<std::string> channel(c_max_channels);
+    for (uint8_t i = 0; i < c_max_channels; i++)
+        channel[i] = tuneText(prefs.toneChannel[i]);
+    std::lock_guard<std::mutex> guard(tunesLock);
+    if (!tunes)
+        tunes = (char *)calloc(c_slots, c_tuneBytes);
+    if (!tunes)
+        return; // no memory: the radio keeps its one ringtone
+    keep(c_direct, direct);
+    keep(c_emergency, emergency);
+    for (uint8_t i = 0; i < c_max_channels; i++)
+        keep(c_channels + i, channel[i]);
 }
 
 bool KeyboardView_320x240::playTone(const std::string &name)
 {
-    const char *tune = kept(playText, tuneText(name));
-    const bool sounds = tune && jinxmesh_play && jinxmesh_play(tune);
-    ILOG_INFO("tune %s: %s", name.c_str(), sounds ? "plays" : !tune ? "no such tune" : jinxmesh_play ? "no sound" : "no player");
+    // the firmware copies the text, so it need not stay
+    const std::string tune = tuneText(name);
+    const bool sounds = !tune.empty() && jinxmesh_play && jinxmesh_play(tune.c_str());
+    ILOG_INFO("tune %s: %s", name.c_str(), sounds ? "plays" : tune.empty() ? "no such tune" : jinxmesh_play ? "no sound" : "no player");
     return sounds;
 }
 
@@ -176,8 +202,7 @@ void KeyboardView_320x240::playAlarm(void)
     std::string text = tuneText(prefs.toneEmergency);
     if (text.empty())
         text = "warn:d=8,o=6,b=200:c,p,c,p,c,p,2g";
-    if (const char *tune = kept(playText, text))
-        jinxmesh_play(tune);
+    jinxmesh_play(text.c_str());
 }
 
 std::string &KeyboardView_320x240::toneOf(Setting which)

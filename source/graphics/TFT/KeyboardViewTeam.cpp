@@ -287,39 +287,7 @@ const char c_linkHead[] = "https://meshtastic.org/e/";
 const char c_teamWords[] = "TAK team # ";
 const char c_channelWords[] = "Channel # ";
 
-/**
- * The channels of a link "https://meshtastic.org/e/...#<ChannelSet as URL-safe base64>" somewhere in a text.
- * False: there is no such link in it, or it is not a sound one.
- */
-bool readChannelLink(const char *text, size_t length, meshtastic_ChannelSet &set)
-{
-    const std::string all(text, strnlen(text, length));
-    const size_t head = all.find(c_linkHead);
-    const size_t mark = head == std::string::npos ? head : all.find('#', head);
-    if (mark == std::string::npos)
-        return false;
-    std::string base64;
-    for (size_t i = mark + 1; i < all.size(); i++) {
-        const char c = all[i];
-        if (c == '-' || c == '+')
-            base64 += '+';
-        else if (c == '_' || c == '/')
-            base64 += '/';
-        else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
-            base64 += c;
-        else
-            break; // the link ends here
-    }
-    if (base64.size() < 8 || base64.size() % 4 == 1)
-        return false;
-    base64.append((4 - base64.size() % 4) % 4, '=');
-    std::string bytes;
-    if (!macaron::Base64::Decode(base64, bytes).empty())
-        return false;
-    set = meshtastic_ChannelSet_init_zero;
-    pb_istream_t stream = pb_istream_from_buffer((const uint8_t *)bytes.data(), bytes.size());
-    return pb_decode(&stream, &meshtastic_ChannelSet_msg, &set);
-}
+// the link is read by MeshtasticView::readChannelLink(), which the controller uses as well
 
 /**
  * Coordinates as exact as a channel shares positions (the bits of its position precision), the way the radio
@@ -1074,15 +1042,42 @@ void KeyboardView_320x240::askInvite(void)
 {
     if (!takInvite.from)
         return;
+    // The long name is anyone's to choose: the node number beside it says who it really is. The note wraps
+    // over as many lines as it needs (see renderMenu()).
+    char id[12];
+    snprintf(id, sizeof(id), "!%08x", (unsigned)takInvite.from);
+    const NodeRecord *node = nodeStore.find(takInvite.from);
+    const std::string from =
+        "From " +
+        (node && node->user.long_name[0]
+             ? std::string(node->user.long_name, strnlen(node->user.long_name, sizeof(node->user.long_name))) + " (" + id + ")"
+             : std::string(id)) +
+        "\n";
+    // the link was not kept: after a restart the sender has to send it again
     if (!takInvite.team) {
         openPicker(Setting::TakJoin, (std::string("Add the channel # ") + takInvite.settings.name + "?").c_str(),
                    {"Not now", "Add", "No, forget it"}, {0, 1, 2}, -1,
-                   ("From " + chatName(takInvite.from) + ", sent to this device alone.").c_str());
+                   (from + "Sent to this device alone. Kept until a restart.").c_str());
         return;
     }
     openPicker(Setting::TakJoin, (std::string("Join the team # ") + takInvite.settings.name + "?").c_str(),
                {"Not now", "Join", "No, forget the invitation"}, {0, 1, 2}, -1,
-               ("From " + chatName(takInvite.from) + ". Adds the channel and switches TAK mode on.").c_str());
+               (from + "Adds the channel and switches TAK mode on. Kept until a restart.").c_str());
+}
+
+/**
+ * The line a received channel invitation is kept as: the link carries the channel's key, so neither the chat
+ * nor the flash keeps it. The channel itself waits in takInvite until it is answered.
+ */
+std::string KeyboardView_320x240::invitationLine(uint32_t from)
+{
+    char id[12];
+    snprintf(id, sizeof(id), "!%08x", (unsigned)from);
+    const NodeRecord *node = nodeStore.find(from);
+    if (node && node->user.long_name[0])
+        return "Channel invitation from " + std::string(node->user.long_name, strnlen(node->user.long_name, sizeof(node->user.long_name))) +
+               " (" + id + ")";
+    return std::string("Channel invitation from ") + id;
 }
 
 /**

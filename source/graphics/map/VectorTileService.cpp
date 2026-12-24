@@ -12,6 +12,7 @@
 #include <memory>
 #include <new>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -239,16 +240,29 @@ std::string shadePath(const std::string &folder, uint8_t z, uint32_t x, uint32_t
     return folder + "/shade/" + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ".bin";
 }
 
-// one decode at a time: it takes about 2 MB of PSRAM (the map's and the one made ahead)
+// one decode at a time: it takes about 2 MB of PSRAM
 std::mutex shadeWork;
 
-// whether the card holds the shades of this elevation tile already (only its head is read)
-bool hasShades(const std::string &folder, uint8_t z, uint32_t x, uint32_t y, uint32_t hash)
+// A grid of that many shades, when the memory is there for it: the size comes from a file, and a vector that
+// cannot have its memory aborts. Without exceptions the largest free piece is asked first.
+bool sized(std::vector<int8_t> &grid, size_t count)
 {
-    auto file = store ? store->open(shadePath(folder, z, x, y).c_str(), OpenMode::Read) : nullptr;
-    uint32_t head[3];
-    return file && file->readAt(0, (uint8_t *)head, sizeof(head)) && head[0] == c_shadeMagic && head[1] == hash &&
-           head[2] >= 64 && head[2] <= 1024 && file->size() == sizeof(head) + (uint64_t)head[2] * head[2];
+#if defined(__cpp_exceptions)
+    try {
+        grid.resize(count);
+    } catch (const std::bad_alloc &) {
+        std::vector<int8_t>().swap(grid);
+        return false;
+    }
+    return true;
+#else
+#ifdef ARDUINO_ARCH_ESP32
+    if (count > grid.capacity() && heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < count + 4096)
+        return false;
+#endif
+    grid.resize(count);
+    return true;
+#endif
 }
 
 // from the card, made from this very elevation tile (its hash)
@@ -263,7 +277,8 @@ bool readShades(const std::string &folder, Shades &s, uint32_t hash)
     if (!file->readAt(0, (uint8_t *)head, sizeof(head)) || head[0] != c_shadeMagic || head[1] != hash || head[2] < 64 ||
         head[2] > 1024 || file->size() != sizeof(head) + (uint64_t)head[2] * head[2])
         return false;
-    s.grid.resize((size_t)head[2] * head[2]);
+    if (!sized(s.grid, (size_t)head[2] * head[2]))
+        return false;
     if (!file->readAt(sizeof(head), (uint8_t *)s.grid.data(), (uint32_t)s.grid.size())) {
         std::vector<int8_t>().swap(s.grid);
         return false;
@@ -377,7 +392,8 @@ bool makeShades(Shades &s, const std::vector<uint8_t> &webp)
     const double n = M_PI * (1.0 - 2.0 * (s.y + 0.5) / (double)(1u << s.z));
     const float meters = (float)(40075016.686 * cos(atan(sinh(n))) / ((double)(1u << s.z) * size));
     const float scale = 1.0f / (8.0f * 2.0f * meters);
-    s.grid.resize((size_t)size * size);
+    if (!sized(s.grid, (size_t)size * size))
+        return false;
     // L = (-0.5, -0.5, 0.7071) with x east, y south; the ground's normal (-dz/dx, -dz/dy, 1). Their cosine, less
     // that of flat ground, is how much lighter or darker. Central differences, held to the tile at its edges.
     for (int gy = 0; gy < size; gy++) {
@@ -470,14 +486,19 @@ const Shades *hillshadeOf(uint8_t z, uint32_t x, uint32_t y)
         return nullptr;
     const uint32_t start = lv_tick_get();
     int w = 0, hgt = 0;
+    // the size is the tile's: no larger than the elevation takes (makeShades()), before the decoder asks for four
+    // bytes a pixel of it (64 MB for a tile of 4096)
+    if (!WebPGetInfo(webp.data(), webp.size(), &w, &hgt) || w != hgt || w < 16 || w > 1024) {
+        ILOG_WARN("hillshade %u/%u/%u: no WebP of a square of 16 to 1024 px", (unsigned)tz, (unsigned)tx, (unsigned)ty);
+        return nullptr;
+    }
     uint8_t *rgba = WebPDecodeRGBA(webp.data(), webp.size(), &w, &hgt);
-    if (!rgba || w != hgt || w < 16) {
+    if (!rgba || w != hgt || w < 16 || w > 1024 || !sized(h.s.grid, (size_t)w * w)) {
         if (rgba)
             WebPFree(rgba);
         ILOG_WARN("hillshade %u/%u/%u: could not be decoded", (unsigned)tz, (unsigned)tx, (unsigned)ty);
         return nullptr;
     }
-    h.s.grid.resize((size_t)w * w);
     for (size_t i = 0; i < h.s.grid.size(); i++) {
         const int alpha = rgba[i * 4 + 3] >> 1;
         h.s.grid[i] = (int8_t)(rgba[i * 4] > 127 ? alpha : -alpha);
@@ -658,6 +679,7 @@ bool parseZXY(const char *name, uint32_t &z, uint32_t &x, uint32_t &y)
 // is there already (no ground, no names), for the contour lines over a picture tile. False: nothing to draw.
 bool drawTile(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool dark, const VectorMap::Layers &layers, bool linesOnly)
 {
+    const VectorMap::Tile budget; // one for the tile, whatever number of maps and passes draw it
     // the maps that reach into this tile each draw their lines, the first the ground under them; then their names
     const double span = 360.0 / (double)(1u << z);
     const double tileWest = x * span - 180.0, tileEast = tileWest + span;
@@ -991,6 +1013,7 @@ bool VectorTileService::loadMvt(const char *name, void *img)
     std::vector<uint8_t> base;
     base.swap(mvtBytes);
     std::fill(pixels, pixels + VectorMap::c_tile * VectorMap::c_tile, VectorMap::groundColor(darkGround));
+    const VectorMap::Tile budget; // one for the tile, its lines, contour lines and names together
     if (shownLayers.hillshade)
         drawHillshade((uint8_t)z, x, y, pixels);
     VectorMap::renderMvt(base.data(), base.size(), tz, tx, ty, (uint8_t)z, x, y, pixels, darkGround, shownLayers, VectorMap::Lines);
@@ -1015,8 +1038,8 @@ bool VectorTileService::loadMvt(const char *name, void *img)
         return false;
     }
     tileMs = lv_tick_get() - start;
-    ILOG_DEBUG("vector tile %u/%u/%u from %u/%u/%u in %u ms", (unsigned)z, (unsigned)x, (unsigned)y, (unsigned)tz, (unsigned)tx,
-               (unsigned)ty, (unsigned)tileMs);
+    ILOG_DEBUG("vector tile %u/%u/%u from %u/%u/%u in %u ms, work %u", (unsigned)z, (unsigned)x, (unsigned)y, (unsigned)tz,
+               (unsigned)tx, (unsigned)ty, (unsigned)tileMs, (unsigned)VectorMap::mostWork());
     return true;
 }
 
@@ -1060,6 +1083,7 @@ bool VectorTileService::overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_
             (!dsc->header.stride || dsc->header.stride == VectorMap::c_tile * 2)) {
             // the hillshade over picture tiles only from the layer made ahead: making it here would hold up every tile
             bool drawn = shownLayers.hillshade && hillshadeTiles.inUse() && drawHillshade(z, x, y, (uint16_t *)dsc->data);
+            const VectorMap::Tile budget;
             return drawContours(z, x, y, (uint16_t *)dsc->data) || drawn;
         }
         return false;
@@ -1164,7 +1188,8 @@ bool VectorTileService::load(const char *name, void *img)
         return false;
     }
     tileMs = lv_tick_get() - start;
-    ILOG_DEBUG("vector tile %u/%u/%u drawn in %u ms", (unsigned)z, (unsigned)x, (unsigned)y, (unsigned)tileMs);
+    ILOG_DEBUG("vector tile %u/%u/%u drawn in %u ms, work %u", (unsigned)z, (unsigned)x, (unsigned)y, (unsigned)tileMs,
+               (unsigned)VectorMap::mostWork());
     return true;
 }
 
@@ -1188,11 +1213,15 @@ bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
     if (size > 4u * 1024 * 1024)
         return false;
     // the size is the file's: when the memory is not there for it, that is no tile, rather than an abort
+#if defined(__cpp_exceptions)
     try {
         out.resize((size_t)size);
     } catch (const std::bad_alloc &) {
         return false;
     }
+#else
+    out.resize((size_t)size);
+#endif
     if (size && !file->readAt(0, out.data(), (uint32_t)size))
         return false;
     if (out.size() > 2 && out[0] == 0x1f && out[1] == 0x8b) {
@@ -1201,11 +1230,15 @@ bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
         if (!plain)
             return false;
         bool kept = true;
+#if defined(__cpp_exceptions)
         try {
             out.assign(plain, plain + plainSize);
         } catch (const std::bad_alloc &) {
             kept = false;
         }
+#else
+        out.assign(plain, plain + plainSize);
+#endif
         lv_free(plain);
         return kept;
     }
@@ -1276,165 +1309,14 @@ bool VectorTileService::fetchTile(const char *name)
 
 // -------- the hillshade made ahead, for a whole elevation archive --------
 
-#ifdef ARDUINO_ARCH_ESP32
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#else
-#include <chrono>
-#include <thread>
-#endif
-#include <atomic>
-
+// Nothing starts a run any more: Contournado brings the hillshade made (<maps>/hillshade). What is left answers the
+// Maps and regions list, which still asks how a run is going.
 namespace
 {
 struct ShadeRun {
-    std::vector<std::string> archives;
-    std::atomic<bool> running{false}, stop{false}, paused{false};
-    std::atomic<uint32_t> done{0}, made{0}, total{0}, busyMs{0}, failed{0};
-    std::string name;
+    std::atomic<bool> stop{false}, paused{false};
 } shadeRun;
-
-void napMs(uint32_t ms)
-{
-#ifdef ARDUINO_ARCH_ESP32
-    vTaskDelay(pdMS_TO_TICKS(ms));
-#else
-    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-#endif
-}
-
-// the tiles of zoom z over a box of degrees
-void tileRange(uint8_t z, double west, double south, double east, double north, uint32_t &x0, uint32_t &y0, uint32_t &x1, uint32_t &y1)
-{
-    const double n = (double)(1u << z);
-    auto col = [&](double lon) { return (uint32_t)std::max(0.0, std::min(n - 1, std::floor((lon + 180.0) / 360.0 * n))); };
-    auto row = [&](double lat) {
-        lat = std::max(-85.0511, std::min(85.0511, lat));
-        const double r = lat * M_PI / 180.0;
-        return (uint32_t)std::max(0.0, std::min(n - 1, std::floor((1.0 - std::log(std::tan(r) + 1.0 / std::cos(r)) / M_PI) / 2.0 * n)));
-    };
-    x0 = col(west), x1 = col(east), y0 = row(north), y1 = row(south);
-}
-
-constexpr uint8_t c_shadeFirstZoom = 6; // above it a screen needs only a handful, made on the way
-
-void shadeWorker(void)
-{
-    for (const std::string &path : shadeRun.archives) {
-        auto file = store ? store->open(path.c_str(), OpenMode::Read) : nullptr;
-        if (!file)
-            continue;
-        IFile *raw = file.get();
-        MvtArchive archive;
-        if (!archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); },
-                          pmtiles::TILETYPE_WEBP))
-            continue;
-        const std::string folder = path.substr(0, path.rfind('/'));
-        int32_t s, w, n, e;
-        archive.bounds(s, w, n, e);
-        for (uint8_t z = std::max(c_shadeFirstZoom, archive.minZoom()); z <= archive.maxZoom() && !shadeRun.stop; z++) {
-            uint32_t x0, y0, x1, y1;
-            tileRange(z, w * 1e-7, s * 1e-7, e * 1e-7, n * 1e-7, x0, y0, x1, y1);
-            for (uint32_t y = y0; y <= y1 && !shadeRun.stop; y++) {
-                for (uint32_t x = x0; x <= x1 && !shadeRun.stop; x++) {
-                    while (shadeRun.paused && !shadeRun.stop)
-                        napMs(200);
-                    const uint32_t start = lv_tick_get();
-                    std::vector<uint8_t> webp;
-                    if (archive.tile(z, x, y, webp) && !webp.empty()) {
-                        const uint32_t hash = fnv(webp.data(), webp.size());
-                        if (!hasShades(folder, z, x, y, hash)) {
-                            Shades made;
-                            made.z = z, made.x = x, made.y = y;
-                            bool ok = false;
-                            // a second try after a pause: memory short now may be there then
-                            for (int attempt = 0; attempt < 2 && !ok && !shadeRun.stop; attempt++) {
-                                if (attempt)
-                                    napMs(2000);
-                                std::lock_guard<std::mutex> guard(shadeWork);
-                                ok = makeShades(made, webp);
-                            }
-                            if (ok && writeShades(folder, made, hash))
-                                shadeRun.made++;
-                            else
-                                shadeRun.failed++;
-                        }
-                    }
-                    shadeRun.done++;
-                    shadeRun.busyMs += lv_tick_elaps(start);
-                    napMs(5); // the tasks below this one run (the watchdog looks at them)
-                }
-            }
-        }
-    }
-    ILOG_INFO("hillshade made ahead: %u of %u tiles, %u new, %u failed, %u s", (unsigned)shadeRun.done.load(),
-              (unsigned)shadeRun.total.load(), (unsigned)shadeRun.made.load(), (unsigned)shadeRun.failed.load(),
-              (unsigned)(shadeRun.busyMs / 1000));
-    shadeRun.running = false;
-}
-
-#ifdef ARDUINO_ARCH_ESP32
-void shadeTask(void *)
-{
-    shadeWorker();
-    vTaskDelete(nullptr);
-}
-#endif
 } // namespace
-
-uint32_t VectorTileService::shadeTiles(double west, double south, double east, double north, uint8_t deepest)
-{
-    uint32_t count = 0;
-    for (uint8_t z = c_shadeFirstZoom; z <= deepest; z++) {
-        uint32_t x0, y0, x1, y1;
-        tileRange(z, west, south, east, north, x0, y0, x1, y1);
-        count += (x1 - x0 + 1) * (y1 - y0 + 1);
-    }
-    return count;
-}
-
-uint32_t VectorTileService::shadeTilesOf(const std::vector<std::string> &archives)
-{
-    uint32_t total = 0;
-    for (const std::string &path : archives) {
-        auto file = store->open(path.c_str(), OpenMode::Read);
-        if (!file)
-            continue;
-        IFile *raw = file.get();
-        MvtArchive archive;
-        if (!archive.open([raw](uint64_t offset, void *buffer, uint32_t length) { return raw->readAt(offset, buffer, length); },
-                          pmtiles::TILETYPE_WEBP))
-            continue;
-        int32_t s, w, n, e;
-        archive.bounds(s, w, n, e);
-        total += shadeTiles(w * 1e-7, s * 1e-7, e * 1e-7, n * 1e-7, archive.maxZoom());
-    }
-    return total;
-}
-
-bool VectorTileService::startShading(const std::vector<std::string> &archives, const std::string &name)
-{
-    if (shadeRun.running || !store || archives.empty())
-        return false;
-    const uint32_t total = shadeTilesOf(archives);
-    if (!total)
-        return false;
-    shadeRun.archives = archives;
-    shadeRun.name = name;
-    shadeRun.stop = false;
-    shadeRun.done = 0, shadeRun.made = 0, shadeRun.failed = 0, shadeRun.busyMs = 0;
-    shadeRun.total = total;
-    shadeRun.running = true;
-#ifdef ARDUINO_ARCH_ESP32
-    if (xTaskCreatePinnedToCore(shadeTask, "hillshade", 8192, nullptr, 1, nullptr, 0) != pdPASS) {
-        shadeRun.running = false;
-        return false;
-    }
-#else
-    std::thread(shadeWorker).detach();
-#endif
-    return true;
-}
 
 void VectorTileService::pauseShading(bool paused)
 {
@@ -1449,15 +1331,6 @@ void VectorTileService::stopShading(void)
 VectorTileService::ShadeProgress VectorTileService::shadingProgress(void)
 {
     ShadeProgress p;
-    p.running = shadeRun.running;
     p.paused = shadeRun.paused;
-    p.done = shadeRun.done;
-    p.total = shadeRun.total;
-    p.name = shadeRun.name;
-    const uint32_t done = p.done, busy = shadeRun.busyMs;
-    // the time left at the pace so far; before a few tiles, a guess
-    p.secondsLeft = p.total > done ? (uint32_t)(done >= 4 ? (uint64_t)busy * (p.total - done) / done / 1000
-                                                           : (uint64_t)(p.total - done) * c_shadeGuessMs / 1000)
-                                   : 0;
     return p;
 }
