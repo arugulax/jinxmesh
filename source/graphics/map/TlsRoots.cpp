@@ -8,7 +8,10 @@ const char *const c_failed = "The server's certificate could not be checked";
 bool certificateError(int code)
 {
     // X.509 (-0x2080 to -0x3000), public keys of certificates (-0x3880 to -0x3F80), and the TLS layer's own
-    // certificate answers: no CA chain (-0x7680), a bad certificate (-0x7A00)
+    // certificate answers: no CA chain (-0x7680), a bad certificate (-0x7A00). Out of memory while parsing
+    // (X509_ALLOC_FAILED -0x2880, PK_ALLOC_FAILED -0x3F80) lies in those ranges but says nothing of the server
+    if (code == -0x2880 || code == -0x3F80)
+        return false;
     return (code <= -0x2080 && code >= -0x3000) || (code <= -0x3880 && code >= -0x3F80) || code == -0x7680 || code == -0x7A00;
 }
 

@@ -1055,6 +1055,7 @@ class KeyboardView_320x240 : public MeshtasticView
     bool wifiConnected(void) const;
     std::string wifiAddress(void) const;
     void toggleUpload(void);
+    void refuseConsent(void);
     void showUpload(void);
     void openFiles(const std::string &path);
     void openNetworks(void);

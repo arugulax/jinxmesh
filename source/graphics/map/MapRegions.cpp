@@ -63,7 +63,11 @@ class Get
         // client; HTTPClient follows none that leaves https). No check, no connection: never an unchecked one
         if (!tls)
             tls.reset(new (std::nothrow) tlsroots::Client());
-        if (!tls || !tls->useRoots()) {
+        if (!tls) {
+            error = "Out of memory"; // not the server's certificate: the client itself could not be made
+            return false;
+        }
+        if (!tls->useRoots()) {
             error = tlsroots::c_failed;
             return false;
         }
@@ -934,7 +938,12 @@ bool stepFile(uint32_t budgetMs)
                     fail("the list of regions could not be written");
                     return false;
                 }
-                finish(run.name + ": contour lines and hillshade ready");
+                // hillshade only where one came, ready-made or as elevation to shade from
+                bool shaded = false;
+                for (const std::string &p : run.paths)
+                    if (p.find("/hillshade/") != std::string::npos || p.find("/elevation/") != std::string::npos)
+                        shaded = true;
+                finish(run.name + (shaded ? ": contour lines and hillshade ready" : ": contour lines ready"));
                 return false;
             }
             return true;
@@ -1027,23 +1036,33 @@ bool areas(const Country &country, std::vector<Area> &out, std::string &error)
     return !out.empty();
 }
 
-void hillshade(Area &area)
+bool hillshade(Area &area)
 {
     if (area.shadeAsked)
-        return;
-    area.shadeAsked = true;
+        return true;
     // the country is the start of the code (us-vt); both become part of an address
     const std::string country = area.code.substr(0, area.code.find('-'));
-    if (!plainName(area.code) || !plainName(country) || area.code.size() > 30)
-        return;
+    if (!plainName(area.code) || !plainName(country) || area.code.size() > 30) {
+        area.shadeAsked = true; // no address can be made for it: there is nothing to ask
+        return true;
+    }
     char url[200];
     snprintf(url, sizeof(url), c_hillshadeList, country.c_str(), area.code.c_str());
     Get get;
-    std::string text, ignored;
+    std::string text, why;
     minijson::Value root;
-    // none yet for this area is no error: its contour lines come without
-    if (!get.text(url, text, 512 * 1024, ignored) || !minijson::parse(text, root))
-        return;
+    // none yet for this area is no error: its contour lines come without. Any other failure (Wi-Fi, the
+    // certificate, a broken list) is not taken as "none": it is asked again next time
+    if (!get.text(url, text, 512 * 1024, why)) {
+        if (why == "Answer 404") {
+            area.shadeAsked = true;
+            return true;
+        }
+        return false;
+    }
+    if (!minijson::parse(text, root))
+        return false;
+    area.shadeAsked = true;
     for (const minijson::Value &piece : root["areas"].items) {
         for (const minijson::Value &f : piece["files"].items) {
             const std::string name = f["name"].str();
@@ -1054,6 +1073,7 @@ void hillshade(Area &area)
             area.files.push_back(std::move(file));
         }
     }
+    return true;
 }
 
 std::vector<Installed> installed(void)
@@ -1176,7 +1196,11 @@ bool update(const Installed &region, std::string &error)
         for (Area &a : list) {
             if (a.code != region.area)
                 continue;
-            hillshade(a);
+            // without the hillshade list, a new download would drop the hillshade on the card from the region
+            if (!hillshade(a)) {
+                error = region.name + ": the hillshade list could not be read";
+                return false;
+            }
             bool changed = false;
             for (const File &f : a.files)
                 if (f.name.size() > 8 && f.name.compare(f.name.size() - 8, 8, ".pmtiles") == 0 &&

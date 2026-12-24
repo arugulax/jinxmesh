@@ -188,11 +188,11 @@ std::string trimmedText(const std::string &text)
 
 /**
  * A waypoint name as the prefs file has it: whatever was on the card. No control characters, and no longer
- * than the stops of a route take (stopName() of KeyboardViewAppsRoute.cpp), cut between characters.
+ * than a mesh waypoint carries, cut between characters, so that a received name comes back whole after a restart.
  */
 std::string waypointName(const std::string &name)
 {
-    constexpr size_t c_nameBytes = 24;
+    constexpr size_t c_nameBytes = sizeof(meshtastic_Waypoint::name) - 1;
     std::string out;
     for (char c : name)
         if ((unsigned char)c >= 0x20 && (unsigned char)c != 0x7F)
@@ -438,6 +438,9 @@ void KeyboardView_320x240::loadPrefs(void)
                        (int *)&point.longitude, (unsigned *)&point.expire, &used) >= 5 &&
                 used > 0) {
                 point.name = waypointName(value.substr((size_t)used));
+                // a name of nothing but control characters or spaces would show as a blank row
+                if (point.name.empty())
+                    point.name = "Waypoint";
                 waypoints.push_back(point);
             }
         }

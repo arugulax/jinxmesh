@@ -1386,8 +1386,6 @@ void KeyboardView_320x240::renderRouteLine(void)
     }
 }
 
-#endif
-
 /**
  * A fix of the own position: says so when the border of a country has come near, at 500, 250 and 100 m,
  * and when it was crossed. The maps in use tell where the border is (the maps of states and provinces);
@@ -1464,3 +1462,5 @@ void KeyboardView_320x240::mapThemeChanged(void)
     if (map && VectorTileService::inUse())
         map->forceRedraw();
 }
+
+#endif

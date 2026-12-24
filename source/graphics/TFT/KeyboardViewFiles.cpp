@@ -207,8 +207,8 @@ void KeyboardView_320x240::wifiTask(void)
         // a computer that gave the right code waits for a yes; asked on the Receive screen only
         const bool asked = menu == Menu::Pick && popup.what == Setting::Upload && popup.target == c_consentTarget;
         if (!consentAsked.empty() && !asked) {
-            // the question went away without a yes (Esc or anything else): a no
-            server->answer(consentAsked, false);
+            // the question went away unanswered (lock, another prompt, Home): the computer stays waiting and is asked
+            // again on the Receive screen; only Esc or No is a no
             consentAsked.clear();
         }
         if (consentAsked.empty() && menu == Menu::Info && popup.what == Setting::Upload) {
@@ -421,6 +421,18 @@ void KeyboardView_320x240::openSavedNetworks(void)
 }
 
 // -------- upload page --------
+
+/**
+ * Esc on the question whether to take files from a computer: a no, as the picker says.
+ */
+void KeyboardView_320x240::refuseConsent(void)
+{
+    if (menu == Menu::Pick && popup.what == Setting::Upload && popup.target == c_consentTarget && server &&
+        !consentAsked.empty()) {
+        server->answer(consentAsked, false);
+        consentAsked.clear();
+    }
+}
 
 void KeyboardView_320x240::toggleUpload(void)
 {

@@ -231,6 +231,36 @@ struct Point {
     int x, y; // sixteenths of a pixel
 };
 
+// One ring (or line) of a feature: a stretch of the points of all of them.
+struct Ring {
+    const Point *first;
+    size_t count;
+    size_t size() const { return count; }
+    const Point &operator[](size_t i) const { return first[i]; }
+    const Point *begin() const { return first; }
+    const Point *end() const { return first + count; }
+};
+
+// The rings of a feature: all points in one array and where each ring starts in it. A vector per ring
+// would make thousands of small blocks (a hostile tile of one-point rings), and blocks of 64 bytes or
+// less are taken from the internal RAM, which is nearly full.
+struct Rings {
+    std::vector<Point> points;
+    std::vector<uint32_t> starts;
+    size_t size() const { return starts.size(); }
+    bool empty() const { return starts.empty(); }
+    void clear()
+    {
+        points.clear();
+        starts.clear();
+    }
+    Ring operator[](size_t i) const
+    {
+        const size_t from = starts[i], to = i + 1 < starts.size() ? starts[i + 1] : points.size();
+        return Ring{points.data() + from, to - from};
+    }
+};
+
 // the binary digits of n: what sorting n things costs per thing, near enough
 uint32_t bitsOf(size_t n)
 {
@@ -390,21 +420,20 @@ class Canvas
     // an area, filled by the even-odd rule
     void area(const std::vector<Point> &ring, uint16_t color)
     {
-        const std::vector<std::vector<Point>> rings{ring};
+        Rings rings;
+        rings.points = ring;
+        rings.starts.push_back(0);
         areas(rings, color);
     }
 
     // an area of several rings, filled by the even-odd rule: rings inside rings are holes (islands in a lake)
-    void areas(const std::vector<std::vector<Point>> &rings, uint16_t color)
+    void areas(const Rings &rings, uint16_t color)
     {
         int top = INT32_MAX, bottom = INT32_MIN;
-        size_t points = 0;
-        for (const std::vector<Point> &ring : rings) {
-            points += ring.size();
-            for (const Point &p : ring) {
-                top = std::min(top, p.y);
-                bottom = std::max(bottom, p.y);
-            }
+        const size_t points = rings.points.size();
+        for (const Point &p : rings.points) {
+            top = std::min(top, p.y);
+            bottom = std::max(bottom, p.y);
         }
         if (!afford(points + 1) || top > bottom)
             return;
@@ -421,7 +450,8 @@ class Canvas
         // up to a few MB for an area of many points: without the memory for them the area is left out
         try {
 #endif
-            for (const std::vector<Point> &ring : rings) {
+            for (size_t r = 0; r < rings.size(); r++) {
+                const Ring ring = rings[r];
                 if (ring.size() < 3)
                     continue;
                 for (size_t i = 0; i < ring.size(); i++) {
@@ -1372,7 +1402,7 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
     for (uint8_t kind = 0; kind < 64; kind++)
         looks[kind] = lookOf(kind, z, palette, layers);
     bool drawn = false;
-    std::vector<std::vector<Point>> rings;
+    Rings rings;
     const int64_t scale = (int64_t)1 << shift;
     for (const MvtFeature &f : features) {
         if (canvas.spent())
@@ -1467,9 +1497,9 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                     cx = (int32_t)((uint32_t)cx + (uint32_t)g.zigzag());
                     cy = (int32_t)((uint32_t)cy + (uint32_t)g.zigzag());
                     if (id == 1)
-                        rings.emplace_back();
+                        rings.starts.push_back((uint32_t)rings.points.size());
                     if (!rings.empty()) {
-                        rings.back().push_back(toFine(cx, cy));
+                        rings.points.push_back(toFine(cx, cy));
                         ringPoints++;
                     }
                 }
@@ -1491,7 +1521,8 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
             const uint32_t inside = (((g >> 16 & 0xFF) * 7 / 8) << 16) | (((g >> 8 & 0xFF) * 7 / 8) << 8) | ((g & 0xFF) * 7 / 8);
             canvas.areas(rings, rgb(inside));
         }
-        for (const std::vector<Point> &ring : rings) {
+        for (size_t r = 0; r < rings.size(); r++) {
+            const Ring ring = rings[r];
             float phase = 0;
             for (size_t i = 1; i < ring.size(); i++)
                 canvas.line(ring[i - 1], ring[i], look, phase);

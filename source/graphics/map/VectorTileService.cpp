@@ -513,10 +513,11 @@ const Shades *hillshadeOf(uint8_t z, uint32_t x, uint32_t y)
  * Shading of the land into a tile already filled with its ground color: the shades of the hillshade layer or of the
  * elevation tile, between its pixels (bilinear, in fixed point), darken or lighten each pixel.
  */
-bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels)
+bool drawHillshade(uint8_t z, uint32_t x, uint32_t y, uint16_t *pixels, bool fromElevation = true)
 {
     const Shades *found = hillshadeOf(z, x, y);
-    if (!found && elevationTiles.inUse()) {
+    // fromElevation false: only the layer made ahead, no elevation tile decoded here (over picture tiles)
+    if (!found && fromElevation && elevationTiles.inUse()) {
         const uint8_t ez = std::min<uint8_t>(z, elevationTiles.maxZoom());
         found = shadesOf(ez, x >> (z - ez), y >> (z - ez));
     }
@@ -630,6 +631,7 @@ void closeAll(void)
         // fetchTile() reads it on the loader's task
         std::lock_guard<std::mutex> guard(fetchLock);
         onlineFolder.clear();
+        fetchFailed.clear();
     }
     overlayOnly = false;
     borderCell = -1;
@@ -1082,7 +1084,7 @@ bool VectorTileService::overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_
         if (dsc->data && dsc->header.cf == LV_COLOR_FORMAT_RGB565 && dsc->header.w == VectorMap::c_tile && dsc->header.h == VectorMap::c_tile &&
             (!dsc->header.stride || dsc->header.stride == VectorMap::c_tile * 2)) {
             // the hillshade over picture tiles only from the layer made ahead: making it here would hold up every tile
-            bool drawn = shownLayers.hillshade && hillshadeTiles.inUse() && drawHillshade(z, x, y, (uint16_t *)dsc->data);
+            bool drawn = shownLayers.hillshade && hillshadeTiles.inUse() && drawHillshade(z, x, y, (uint16_t *)dsc->data, false);
             const VectorMap::Tile budget;
             return drawContours(z, x, y, (uint16_t *)dsc->data) || drawn;
         }
@@ -1284,6 +1286,12 @@ bool VectorTileService::fetchTile(const char *name)
         (!mapregions::fetch(mapregions::expandTile(url, cz, cx, cy), body, 4u * 1024 * 1024, error, &gone) && !gone)) {
         ILOG_DEBUG("OpenFreeMap tile %u/%u/%u: %s", (unsigned)cz, (unsigned)cx, (unsigned)cy, error.c_str());
         std::lock_guard<std::mutex> guard(fetchLock);
+        // Each entry is a small block of internal RAM: the ones past their pause go, and a long time without
+        // an uplink cannot pile up more than a few hundred.
+        for (auto it = fetchFailed.begin(); it != fetchFailed.end();)
+            it = lv_tick_elaps(it->second) > c_fetchPause ? fetchFailed.erase(it) : std::next(it);
+        if (fetchFailed.size() >= 256)
+            fetchFailed.clear();
         fetchFailed[tileKey(cz, cx, cy)] = lv_tick_get();
         return false;
     }

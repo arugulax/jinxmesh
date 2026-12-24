@@ -65,7 +65,7 @@ struct HeldRows {
     size_t used = 0;
     uint8_t rows = 0;
     std::string path;     // the file they go to
-    std::string known;    // a file seen on the card, with its first line: no exists() and mkdir for it again
+    std::string cut;      // a file whose last line was cut by a short write: the next append ends it first
     uint32_t since = 0;   // tick of the first of them
     uint32_t tried = 0;   // tick of the last write that failed
     bool failed = false;  // the last write failed; the next waits c_flushInterval
@@ -103,22 +103,36 @@ struct HeldRows {
 
 /**
  * Writes the held rows with one open, append and close. Card: exists(path), mkdirs(), and
- * append(path, header, rows, length) which is true when all of it was written. The first line goes in only
- * for a file that was not there.
+ * append(path, header, rows, length, done) which is true when all of it was written, done the bytes that
+ * went in. The first line goes in only for a file that is not there; exists() is asked each time, so a
+ * file deleted, or a card swapped or erased, gets its folders and first line again.
  */
 template <class Card> bool writeHeld(HeldRows &held, Card &card, const char *header)
 {
     if (!held.used)
         return true;
-    const bool fresh = held.path != held.known && !card.exists(held.path.c_str());
+    const bool fresh = !card.exists(held.path.c_str());
     if (fresh)
         card.mkdirs();
-    if (!card.append(held.path.c_str(), fresh ? header : "", held.text, held.used)) {
-        // after a write that failed the file may have been made, or not: look again
-        held.known.clear();
+    // a line left cut by a short write is ended first, so the next row does not run on in it
+    const char *first = fresh ? header : held.cut == held.path ? "\n" : "";
+    const size_t firstLength = strlen(first);
+    size_t done = 0;
+    if (!card.append(held.path.c_str(), first, held.text, held.used, done)) {
+        if (done > firstLength) {
+            // some rows went in (a full card): sent again they would come twice, so they are dropped
+            held.cut = held.path;
+            held.clear();
+        } else if (done == firstLength) {
+            if (firstLength)
+                held.cut.clear(); // the first line went in whole, and ends with a line break
+        } else if (done) {
+            held.cut = held.path; // the first line went in cut
+        }
         return false;
     }
-    held.known = held.path;
+    if (held.cut == held.path)
+        held.cut.clear();
     held.clear();
     held.failed = false;
     return true;
@@ -552,14 +566,25 @@ struct LogCard {
         storage.mkdir("/apps");
         storage.mkdir(c_logFolder);
     }
-    bool append(const char *path, const char *header, const char *rows, size_t length)
+    // done: the bytes that went in, also when it fails part way (a full card keeps what it took)
+    bool append(const char *path, const char *header, const char *rows, size_t length, size_t &done)
     {
+        done = 0;
         std::unique_ptr<IFile> file = storage.open(path, OpenMode::Append);
         if (!file)
             return false;
         const size_t first = strlen(header);
-        return (!first || file->write(header, (uint32_t)first) == (int32_t)first) &&
-               file->write(rows, (uint32_t)length) == (int32_t)length;
+        if (first) {
+            const int32_t n = file->write(header, (uint32_t)first);
+            if (n > 0)
+                done = (size_t)n;
+            if (n != (int32_t)first)
+                return false;
+        }
+        const int32_t n = file->write(rows, (uint32_t)length);
+        if (n > 0)
+            done += (size_t)n;
+        return n == (int32_t)length;
     }
 };
 } // namespace
@@ -854,7 +879,6 @@ void KeyboardView_320x240::wardriveToggle(void)
     }
     // the first row is written at once, to show that it can be
     held.clear();
-    held.known.clear(); // the card may have changed since
     wardriveFailures = 0;
     wardriveTown();
     if (!wardriveWrite(0, 0, 0, 4) || !wardriveFlush()) {

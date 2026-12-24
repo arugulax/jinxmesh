@@ -151,6 +151,7 @@ void KeyboardView_320x240::handleMenuKey(uint32_t key)
         return;
     }
     if (key == LV_KEY_ESC) {
+        refuseConsent(); // Esc on the upload question is a no; other ways it closes leave it to be asked again
         closeMenu();
         return;
     }
