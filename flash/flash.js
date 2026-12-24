@@ -923,10 +923,12 @@ async function withFiles(work, fast = false) {
   }
 }
 
-// Copies one file to the card in the device and compares it there. A broken transfer goes on where it stopped.
-async function sendFile(line, blob, path, onProgress) {
+// Copies one file to the card in the device and compares it there. A broken transfer goes on where it stopped,
+// unless `resume` is false: a file made anew each time (the list of regions, a map part) must not be joined to
+// the start of an earlier, different one.
+async function sendFile(line, blob, path, onProgress, resume = true) {
   const text = new TextEncoder();
-  const begun = await line.ask(FILES.BEGIN, joined(le(blob.size, 8), Uint8Array.of(1), text.encode(path)), 10000);
+  const begun = await line.ask(FILES.BEGIN, joined(le(blob.size, 8), Uint8Array.of(resume ? 1 : 0), text.encode(path)), 10000);
   let offset = fromLe(begun.payload);
   const started = performance.now(), from = offset;
   const pending = []; // sequence numbers of the Data frames without an answer yet, oldest first
@@ -1983,7 +1985,10 @@ async function fetchMapPart(area, first, onTiles) {
       for (let attempt = 0; ; attempt++) {
         response = await fetch(url).catch(() => null);
         if (response && (response.ok || response.status === 204 || response.status === 404)) break;
-        if (attempt >= 2) throw new Error(`tile ${z}/${x}/${y} could not be downloaded`);
+        if (attempt >= 2) {
+          end = -1; // the other workers stop too: a failed part must not keep fetching behind the visitor's back
+          throw new Error(`tile ${z}/${x}/${y} could not be downloaded`);
+        }
         await sleep(1000 * (attempt + 1));
       }
       if (response.ok) {
@@ -1991,7 +1996,10 @@ async function fetchMapPart(area, first, onTiles) {
         if (b.length) {
           const gz = b[0] === 0x1f && b[1] === 0x8b;
           if (gzipped === null) gzipped = gz;
-          if (gz !== gzipped) throw new Error("the tiles came packed in two ways");
+          if (gz !== gzipped) {
+            end = -1;
+            throw new Error("the tiles came packed in two ways");
+          }
           if (bytes + b.length > REGIONS.partBytes) {
             // full: this tile and the rest go into the next part
             end = Math.min(end, index);
@@ -2033,7 +2041,7 @@ async function cardRegions(line) {
 
 async function saveCardRegions(line, regions) {
   const text = JSON.stringify({ regions }, null, 1) + "\n";
-  await sendFile(line, new Blob([text]), "/maps/regions.json", () => {});
+  await sendFile(line, new Blob([text]), "/maps/regions.json", () => {}, false);
 }
 
 function regionEntry(regions, source, area) {
@@ -2224,7 +2232,7 @@ async function sendMapPart() {
           progress("region-progress", done, of, `Map part ${number}: ${done} of ${of} tiles from OpenFreeMap, ${size(bytes)}`));
         const path = `/maps/openfreemap/${area.code}-${String(number).padStart(4, "0")}.pmtiles`;
         await sendFile(line, part.blob, path, (done, rate) =>
-          progress("region-progress", done, part.blob.size, `Map part ${number}: ${size(done)} of ${size(part.blob.size)}, about ${duration((part.blob.size - done) / Math.max(rate, 1))} left`));
+          progress("region-progress", done, part.blob.size, `Map part ${number}: ${size(done)} of ${size(part.blob.size)}, about ${duration((part.blob.size - done) / Math.max(rate, 1))} left`), false);
         const entry = regionEntry(regions, "openfreemap", area);
         if (had && had.version && had.version !== part.version && first > 0)
           log("OpenFreeMap has a newer map than the parts already there; the M9's Update map starts it over.", "err");
