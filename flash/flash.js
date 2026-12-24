@@ -310,6 +310,7 @@ async function flash(full) {
 const BACKUP_BAUD = 921600;
 const BACKUP_BLOCK = 1 << 18; // read this much at a time, so that a slip costs little and the progress moves
 const SETTINGS_MARK = "JXBK1\n";
+let restoreWriting = false; // the restore reached the point of writing to the M9
 let backedUp = false; // a backup of the M9 was saved since the page was opened
 
 // One job with the chip's boot loader at the given speed; the M9 restarts afterwards.
@@ -317,6 +318,7 @@ async function withLoader(baud, bar, what, work) {
   if (busy || !port) return undefined;
   setBusy(true);
   let transport = null, loader = null;
+  restoreWriting = false;
   try {
     await chain;
     await link.stop(); // esptool takes the port for itself
@@ -330,6 +332,9 @@ async function withLoader(baud, bar, what, work) {
   } catch (e) {
     progress(bar, 0, 1, "Failed");
     log(`${what} failed: ${e.message}`, "err");
+    // a write that stopped midway can leave the M9 without firmware or settings that start; writing the same backup again is safe
+    if (restoreWriting)
+      log("The restore did not finish, so the M9 may not start, or may hold part of the old and part of the restored data. It is not harmed, and the chip's own loader is not touched: connect it again and run the restore again with the same file.", "err");
     if (/connect|stream stopped|timeout/i.test(e.message)) log('Unplug the cable, plug it in again, press "Choose another port" to pick it anew, and try right away.', "err");
     if (/already open/i.test(e.message)) log("Another program or tab holds the port. Close it and try again.", "err");
     return undefined;
@@ -473,6 +478,7 @@ async function restore(file) {
     }
     const total = files.reduce((sum, f) => sum + f.data.length, 0);
     let before = 0, last = -1;
+    restoreWriting = true;
     await loader.writeFlash({
       fileArray: files,
       flashMode: "keep",
