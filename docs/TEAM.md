@@ -86,10 +86,11 @@ kept like any other message.
 - **Another node: Invite a node.** Pick the node from the list. The team's channel travels to that one node
   as a direct message encrypted to its own key; the radio does not send it any other way. The message reads
   "TAK team # name:" and the standard Meshtastic channel link. A JinxMesh device sounds, asks "Join the team
-  # name?", and on yes adds the channel, shares its position on it and switches TAK mode on. A Meshtastic
+  # name?" with the sender's name and node number and "Kept until a restart.", and on yes adds the channel, shares its position on it and switches TAK mode on. A Meshtastic
   app shows a link to tap, which adds the channel. The message is in the chat with that node on both devices,
-  with the channel's key in it, and its status is that of any message: "received" means the node's radio has
-  it, not that anyone joined. The two devices must have heard each other before, so that each knows the
+  shown as "Channel invitation from <name> (!<node number>)", or "Channel invitation sent" under your own;
+  the link is never shown and not stored, so after a restart the sender has to send it again. Its status
+  is that of any message: "received" means the node itself confirmed it, not that anyone joined. The two devices must have heard each other before, so that each knows the
   other's key; only such nodes are in the list. Invitations from JinxMesh builds before 2026-12-04 are still
   taken. A channel whose key is public in any form cannot be sent as an invitation or saved to the card: the
   default key, also written out, or no key of its own on a public primary channel. An invitation that

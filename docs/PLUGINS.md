@@ -61,12 +61,31 @@ top left corner.
 
 They are what keeps a plugin from harming the device, so they are not adjustable.
 
-- **Time:** a call may run 400,000 Lua instructions. Beyond that it is stopped with "took too long".
+- **Time:** a call may run 400,000 Lua instructions and 1.5 seconds, whichever comes first. Beyond that it
+  is stopped with "took too long", and `pcall` cannot catch that: the call ends. What runs inside the
+  libraries counts too: a step of a pattern (`find`, `match`, `gmatch`, `gsub`) or of a plain search counts
+  as an instruction, and so does each element that `string.rep`, `table.move`, `table.concat`,
+  `table.unpack`, `table.insert` or `table.remove` copies, each element of each pass of `table.sort`, and
+  each table of an `__index` or `__newindex` chain that is walked; making a coroutine (`coroutine.create`,
+  `coroutine.wrap`) counts as a thousand, and so does `collectgarbage()` (but not
+  `collectgarbage("count")`).
 - **Memory:** 256 KB.
 - **Drawing:** 500 items in one `on_draw()`.
+- **Lengths:** `string.rep` makes at most 65,536 copies. `table.insert`, `table.remove`, `table.sort` and
+  `table.concat` refuse a table whose length (`#t`, or what its `__len` says) is below 0 or above 100,000,
+  and `table.move`, `table.concat` and `table.unpack` refuse a range of more than 100,000 elements.
+- **Nesting:** calls that go through C (`pcall`, metamethods such as `__index`, a `gsub` callback, a
+  coroutine resumed from another, a deep pattern) and nested code in the file itself (parentheses, tables,
+  blocks, functions inside functions) are limited by the device's stack. Too deep is the error "nested too
+  deep". Ten levels of functions inside functions, or two dozen of the rest, are fine; recursion that goes
+  through `pcall` or a metamethod ends after some ten to twenty levels.
 - **Errors:** an error closes the plugin and shows its message; the device carries on.
-- **Reach:** no files, no system, no other code: `io`, `os`, `debug`, `require`, `load`, `dofile` and
-  `loadfile` do not exist. A plugin can read the mesh but cannot send, and it cannot see keys or settings.
+- **Not for plugins:** `setmetatable` refuses a metatable with `__gc` ("`__gc` is not for plugins"). The
+  message function of an `xpcall` runs at most once per call: an error inside it is passed on as it is, and
+  once the call has run out of time it is not run at all.
+- **Reach:** no files, no system, no other code: `io`, `os`, `debug`, `require`, `load`, `dofile`,
+  `loadfile` and `string.dump` do not exist, and only Lua text is run, never compiled code. A plugin can read
+  the mesh but cannot send, and it cannot see keys or settings.
 - **Numbers:** integers have 32 bits and other numbers are single precision (about seven digits). A position
   in degrees is good to about a meter.
 

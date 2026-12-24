@@ -159,7 +159,8 @@ messages come first, then the most recent.
 - Drafts are kept per chat, up to 200 bytes. Each chat keeps 1,000 messages across restarts.
 
 **How far your message got.** Under your own messages a short status shows: "sending", "sent to
-mesh" (another node relayed it), "received" (a direct message the other radio confirmed), "sent
+mesh" (another node relayed it), "received" (a direct message that the addressee itself confirmed; a
+confirmation from any other node only counts as "sent to mesh"), "sent
 to mesh, not confirmed", "failed to send to mesh", or "failed:" with the radio's reason (no such
 channel, too long, airtime limit, key not known, and so on). The message details spell it out.
 
@@ -377,6 +378,9 @@ computer later.
 - The menu also has Ping now, Mark this place (a numbered row in the log), and Send the log by
   Bluetooth.
 - It needs an SD card and the time, and stops by itself below 50 MB free.
+- Rows are written to the card every few seconds, so a row can reach the file up to about 5 seconds
+  late. Shut down from the menu writes the rows still held. Pulling the power does not, and can lose
+  the last seconds.
 
 The file holds positions and node names. Treat it accordingly.
 
@@ -448,8 +452,10 @@ description is in [TEAM.md](TEAM.md); this is the short form.
   message, encrypted to that device alone: "TAK team # name:" and the standard Meshtastic channel
   link. A JinxMesh device asks "Join the team # name?"; a Meshtastic app shows a link to tap, which
   adds the channel. The message is in the chat with that node on both devices, key included, and
-  its status is that of any message: "received" means the node's radio has it, not that anyone
-  joined. **QR code for phones** shows the channel for the Meshtastic app. **Save the team to the
+  its status is that of any message: "received" means the node itself confirmed it, not that anyone
+  joined. The join prompt names the sender and gives the node number. In the chat the link is not
+  shown: the line reads "Channel invitation from <name> (!<node number>)", or "Channel invitation sent"
+  under your own. The link is not stored, so after a restart the sender has to send it again. **QR code for phones** shows the channel for the Meshtastic app. **Save the team to the
   card** and **Load a team from the card** move it as a file, which holds the channel's key.
   Invite a node and Save the team refuse a channel whose key is public in any form: the default
   key, also written out, or no key of its own on a public primary channel.
@@ -492,9 +498,11 @@ A channel's menu (hold OK on it under Channels) has **Send to a node**: the chan
 goes to one other node as a direct message that only that device can read, "Channel # name:" and
 the standard Meshtastic channel link. A Meshtastic app shows a link to tap. A JinxMesh device asks
 "Add the channel # name?" for any such link that comes in a direct message encrypted to it, and
-keeps the offer as the first row of Channels ("Offered: # name") until you answer. The message
-stays in the chat with that node on both devices, so the channel's key is in that chat. "Received"
-under it means the node's radio has the message, not that the channel was added. Nothing warns
+keeps the offer as the first row of Channels ("Offered: # name") until you answer. The prompt names
+the sender and gives the node number. The chat shows "Channel invitation from <name> (!<node number>)"
+(under your own message, "Channel invitation sent"), never the link, and the link is not stored: after
+a restart the sender has to send it again. "Received" under it means the node itself confirmed the
+message, not that the channel was added. Nothing warns
 when the link carries radio settings that differ from yours.
 
 Settings for the firmware's modules (MQTT, telemetry and the rest), security keys and remote
@@ -627,14 +635,30 @@ it alone.
    is new each time.
 2. Open that address in a browser on the same network, enter the code, and choose files and
    where they go.
-3. Turn Receive files off when you are done. While it is on, the device does not sleep.
+3. The first time a computer gives the right code, the M9 asks "Take files from <address>?". Answer
+   on the device: Enter says yes, and Esc or anything else that closes the question says no. Until
+   then the page waits. Each computer is asked on its own.
+4. Turn Receive files off when you are done. While it is on, the device does not sleep.
 
-The page is plain HTTP protected only by the code. Use it on a network you trust. An upload
-overwrites an existing file of the same name without asking.
+The page is plain HTTP, not encrypted: the code and the files can be read by others on the network.
+Use it only on a network you trust. Wrong codes lock it ("Locked: too many wrong codes" on the
+screen); the lock eases with time, one wrong code forgiven about every 30 seconds, and turning
+Receive files off and on again clears it. A name with a "~" and a digit is refused, because the card
+could read it as the short name of another file. An upload overwrites an existing file of the same
+name without asking.
 
-**Browse the SD card** lists folders and files and can delete a file. **Fetch missing tiles over
+**Browse the SD card** lists folders and files and can delete a file. If the card stops answering
+(it was pulled without Eject), the device notices after a few failed reads and the list offers "Mount
+the card again". **Fetch missing tiles over
 Wi-Fi** in the map menu creates an online style that downloads the tiles you look at and keeps
 them on the card as a raster map.
+
+**Downloads from the internet** (the map lists and files, and the online tiles over https) are
+checked: the M9 verifies the server's certificate and name, and never falls back to an unchecked
+connection. "The server's certificate could not be checked" means the check failed, and nothing was
+taken from that server. Try another network. The usual causes are a captive portal (a hotel or cafe
+sign-in page that must be accepted first), a filter or proxy that intercepts https, or a network
+that serves another site's certificate. The clock need not be set.
 
 **What goes where.** Vector map pieces go to `/maps/state/` or `/maps/province/`, a raster style
 to `/maps/<style>/`, road and town data to `/geo/roads.bin` and `/geo/towns.bin`, your own tunes
@@ -730,7 +754,9 @@ What is different from the rest of this guide:
   limit a packet is held back, and Status shows "Airtime: ... held back". `airtime_percent` in
   `/prefs/rns.cfg` sets another limit.
 - **The clock.** A device with no time from GPS, Wi-Fi, or a phone takes it from the announces it
-  hears. A peer with a wrong clock can push that time forward until a real source appears.
+  hears, but only cautiously: from a favorite, or when three different nodes agree within 10 minutes.
+  Without GPS or a phone the time can therefore stay unset for longer. It only moves forward, and a
+  real source replaces it.
 - **Not there:** TAK mode, MECP (it needs a channel; the app says so and stays off), fetch missed
   messages (the propagation node does that job), trace route and ping, the Meshtastic phone app (the
   Bluetooth row says "Meshtastic app only"), NomadNet pages, voice calls, and group chats.
@@ -769,11 +795,14 @@ What is different from the rest of this guide:
   name, repeaters and room servers included (marked as routers). Details shows the kind, the key,
   and how it is reached. **Forget the path** in a contact's menu makes the next message find a new
   one. Up to 200 contacts are kept. When the list is full, your favorites and everyone you have a
-  direct chat with stay; of the others, the one heard longest ago gives way. **Remove** in a node's
+  direct chat with stay; of the others, the one heard longest ago gives way. New contacts are taken
+  in at a limited rate: 20 at once, then one every 10 seconds. One that is refused is taken from a
+  later advert. **Remove** in a node's
   menu removes the contact for good, until its next advert is heard.
 - **Direct messages** are tried up to three times, the last time flooded through the mesh. A
   message shows "sent" until the other side confirms it, then "received"; "not confirmed" when
-  nobody answered. A long message goes out in parts and is "received" when all parts are. A
+  nobody answered. A direct message that arrives again (a retry) is shown once. A message that
+  carries an old date is marked "[dated yyyy-mm-dd hh:mm UTC] " in front. A long message goes out in parts and is "received" when all parts are. A
   message to a repeater, a room server, or a sensor is not sent: it shows "failed: needs a login",
   and the node's details say "Cannot be written to: it needs a login". Logging in is not built.
 - **Channels** are the eight channel slots, as MeshCore channels:
@@ -799,8 +828,9 @@ What is different from the rest of this guide:
   app to scan. A private channel with a 32-byte key from an older build still works between JinxMesh
   devices but cannot be shared; give it a new key.
 
-  A channel message says who wrote it by name only. A writer who is not among your contacts appears
-  as a node known by name alone, which cannot be written to directly. 40 such names are remembered;
+  A channel message says who wrote it by name only, because a channel proves no sender. It is shown
+  under a node known by name alone, never under a contact, even when a contact has the same name; an
+  advert does not turn that node into the contact. Such a node cannot be written to directly. 40 such names are remembered;
   when many new names come up at once, their messages are shown under one node, "Others on the
   channel", with the name in the text. A member of a private channel whose advert was not heard yet
   shows as "Member" and the start of its key, for example "Member aabbccdd", until its advert comes.

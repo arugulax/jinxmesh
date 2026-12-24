@@ -77,7 +77,8 @@ damage it. Flash again and it starts.
 The firmware works without an SD card. Maps, the town file and the road file for Navigate go
 on a card (FAT32 or exFAT). See the README for where to get maps, and
 [MAP-DATA.md](MAP-DATA.md) for the other files. The card is built in, so files are copied through the device: over
-Wi-Fi from its upload page, or over the USB cable; the
+Wi-Fi from its upload page (the device asks "Take files from <address>?" and the page is not encrypted, so
+use a network you trust), or over the USB cable; the
 [user guide](USER-GUIDE.md) describes each way.
 
 ## Going back to stock Meshtastic
