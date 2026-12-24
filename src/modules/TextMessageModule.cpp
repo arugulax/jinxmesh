@@ -10,13 +10,24 @@
 #include "graphics/SharedUIDisplay.h"
 #include "graphics/draw/MessageRenderer.h"
 #include "main.h"
+#include <strings.h>
 TextMessageModule *textMessageModule;
 
 ProcessMessage TextMessageModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
 #if defined(DEBUG_PORT) && !defined(DEBUG_MUTE)
     auto &p = mp.decoded;
-    LOG_INFO("Received text msg from=0x%08x, id=0x%08x, msg=%.*s", mp.from, mp.id, p.payload.size, p.payload.bytes);
+    // A text with a Meshtastic channel link carries the channel's key in clear: it is not written to the log.
+    // Read no further than the payload, which has no terminator when it is full.
+    const size_t size = p.payload.size < sizeof(p.payload.bytes) ? p.payload.size : sizeof(p.payload.bytes);
+    static const char linkHost[] = "meshtastic.org/e/";
+    bool channelLink = false;
+    for (size_t i = 0; !channelLink && i + sizeof(linkHost) - 1 <= size; i++)
+        channelLink = strncasecmp((const char *)p.payload.bytes + i, linkHost, sizeof(linkHost) - 1) == 0;
+    if (channelLink)
+        LOG_INFO("Received text msg from=0x%08x, id=0x%08x, msg=<channel invitation>", mp.from, mp.id);
+    else
+        LOG_INFO("Received text msg from=0x%08x, id=0x%08x, msg=%.*s", mp.from, mp.id, (int)size, p.payload.bytes);
 #endif
     // add packet ID to the rolling list of packets
     textPacketList[textPacketListIndex] = mp.id;

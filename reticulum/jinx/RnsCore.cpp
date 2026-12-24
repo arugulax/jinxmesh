@@ -46,6 +46,8 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #endif
+// after Arduino.h (through microReticulum.h): lwIP's INADDR_NONE macro must not come before IPAddress.h
+#include "RnsResolve.h"
 
 namespace jinxrns
 {
@@ -278,7 +280,9 @@ class TcpInterface : public RNS::InterfaceImpl
         _bitrate = 10U * 1000U * 1000U;
         _HW_MTU = RNS::Type::Reticulum::MTU;
         RnsHdlc_decoder_init(&decoder_, decodeBuffer_, sizeof(decodeBuffer_));
+        haveAddress_ = literal_ = jinxrns::HostLookup::literal(host_.c_str(), &address_);
     }
+    /* A lookup still running keeps its own shared state and finds nobody to tell. */
     ~TcpInterface() override { closeSocket(); }
     uint32_t connects() const { return connects_; }
     AccessCode access;
@@ -307,6 +311,11 @@ class TcpInterface : public RNS::InterfaceImpl
             if (jinx_rns_uptime_ms() < nextAttemptMs_)
                 return;
             beginConnect();
+            if (state_ == State::Idle)
+                scheduleRetry();
+            return;
+        case State::Resolving:
+            finishResolve();
             if (state_ == State::Idle)
                 scheduleRetry();
             return;
@@ -353,10 +362,11 @@ class TcpInterface : public RNS::InterfaceImpl
     }
 
   private:
-    enum class State { Idle, Connecting, Connected };
+    enum class State { Idle, Resolving, Connecting, Connected };
     static constexpr uint32_t kRetryMinMs = 2000U;
     static constexpr uint32_t kRetryMaxMs = 60000U;
     static constexpr uint32_t kConnectTimeoutMs = 10000U;
+    static constexpr uint32_t kResolveTimeoutMs = 10000U;
 
     void closeSocket()
     {
@@ -369,21 +379,73 @@ class TcpInterface : public RNS::InterfaceImpl
         RnsHdlc_decoder_init(&decoder_, decodeBuffer_, sizeof(decodeBuffer_));
     }
 
+    /* The last address that worked is tried first; the name is looked up again only after a connect to it
+     * failed. The lookup runs off the main loop (RnsResolve.h); one still running from an earlier attempt is
+     * waited for again rather than started twice. */
     void beginConnect()
     {
-        struct addrinfo hints = {};
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        struct addrinfo *result = nullptr;
-        char service[8];
-        snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port_));
-        if (getaddrinfo(host_.c_str(), service, &hints, &result) != 0 || result == nullptr)
-            return;
-        const int fd = ::socket(result->ai_family, SOCK_STREAM, IPPROTO_IP);
-        if (fd < 0) {
-            freeaddrinfo(result);
+        if (haveAddress_ && (literal_ || !lookUpAgain_)) {
+            connectTo(address_);
             return;
         }
+        uint32_t ignored = 0;
+        if (lookup_.poll(&ignored) == jinxrns::HostLookup::Result::None && !lookup_.start(host_.c_str())) {
+            if (haveAddress_)
+                connectTo(address_);
+            return;
+        }
+        state_ = State::Resolving;
+        resolveStartedMs_ = jinx_rns_uptime_ms();
+        finishResolve();
+    }
+
+    void finishResolve()
+    {
+        uint32_t found = 0;
+        switch (lookup_.poll(&found)) {
+        case jinxrns::HostLookup::Result::Found:
+            lookup_.reset();
+            address_ = found;
+            haveAddress_ = true;
+            lookUpAgain_ = false;
+            state_ = State::Idle;
+            connectTo(address_);
+            return;
+        case jinxrns::HostLookup::Result::Failed:
+        case jinxrns::HostLookup::Result::None:
+            lookup_.reset();
+            state_ = State::Idle;
+            /* A name that does not resolve now may still be at the address it had. */
+            if (haveAddress_)
+                connectTo(address_);
+            return;
+        case jinxrns::HostLookup::Result::Pending:
+            if (jinx_rns_uptime_ms() - resolveStartedMs_ > kResolveTimeoutMs) {
+                state_ = State::Idle; // the lookup is kept: the next attempt waits for it again
+                if (haveAddress_)
+                    connectTo(address_);
+            }
+            return;
+        }
+    }
+
+    /* A connect that failed: for a name, the next attempt looks it up again. */
+    void connectFailed()
+    {
+        if (!literal_)
+            lookUpAgain_ = true;
+    }
+
+    void connectTo(uint32_t address)
+    {
+        struct sockaddr_in target;
+        memset(&target, 0, sizeof(target));
+        target.sin_family = AF_INET;
+        target.sin_port = htons(port_);
+        target.sin_addr.s_addr = address;
+        const int fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+        if (fd < 0)
+            return;
         const int flags = fcntl(fd, F_GETFL, 0);
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
         const int enabled = 1;
@@ -409,10 +471,10 @@ class TcpInterface : public RNS::InterfaceImpl
         const unsigned int unackedMs = 24000; // data sent and not acknowledged for this long: lost as well
         setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &unackedMs, sizeof(unackedMs));
 #endif
-        const int rc = ::connect(fd, result->ai_addr, result->ai_addrlen);
-        freeaddrinfo(result);
+        const int rc = ::connect(fd, reinterpret_cast<const struct sockaddr *>(&target), sizeof(target));
         if (rc != 0 && errno != EINPROGRESS) {
             ::close(fd);
+            connectFailed();
             return;
         }
         socket_ = fd;
@@ -434,12 +496,15 @@ class TcpInterface : public RNS::InterfaceImpl
                 state_ = State::Connected;
                 _online = true;
                 connects_++;
+                lookUpAgain_ = false;
                 retryDelayMs_ = kRetryMinMs;
                 return;
             }
             closeSocket();
+            connectFailed();
         } else if (jinx_rns_uptime_ms() - connectStartedMs_ > kConnectTimeoutMs) {
             closeSocket();
+            connectFailed();
         }
     }
 
@@ -487,6 +552,12 @@ class TcpInterface : public RNS::InterfaceImpl
     uint32_t retryDelayMs_ = 0;
     uint64_t nextAttemptMs_ = 0;
     uint64_t connectStartedMs_ = 0;
+    uint64_t resolveStartedMs_ = 0;
+    jinxrns::HostLookup lookup_;
+    uint32_t address_ = 0; // network byte order
+    bool haveAddress_ = false;
+    bool literal_ = false;
+    bool lookUpAgain_ = false;
     uint32_t connects_ = 0;
     RnsHdlc_decoder_t decoder_;
     uint8_t decodeBuffer_[1200];
@@ -3029,7 +3100,7 @@ void loop()
         sendStampedPathRequests();
         if (RNS::Identity::extras_changed())
             extrasDirty = true;
-        if (extrasDirty && (extrasSavedMs == 0 || jinx_rns_uptime_ms() - extrasSavedMs > kExtrasSaveGapMs))
+        if (extrasDirty && (extrasSavedMs == 0 || jinx_rns_uptime_ms() > extrasSavedMs + kExtrasSaveGapMs))
             saveExtras();
         if (deliveredDirty && jinx_rns_uptime_ms() >= deliveredSavedMs + kDeliveredSaveGapMs)
             deliveredSave();

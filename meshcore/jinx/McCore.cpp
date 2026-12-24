@@ -12,7 +12,10 @@
 #include <helpers/StaticPoolPacketManager.h>
 
 #include "McCore.h"
+#include "McGuard.h"
 #include "McPort.h"
+
+#include <helpers/UTF8Helpers.h>
 
 #include <SHA256.h>
 #include <stdarg.h>
@@ -44,6 +47,10 @@ constexpr uint8_t kContactKept = 0x01;
 constexpr uint32_t kFirstAdvertMs = 15 * 1000;
 /* So many datagrams that were handed on are remembered, to tell a try that is made again. */
 constexpr size_t kSeenDataMax = 16;
+/* Every advert with a key not heard before is a new contact, and anyone can make keys: so many new ones a
+ * time, one more every so often. One that is refused now is taken from a later advert. */
+constexpr uint32_t kNewContactsBurst = 20;
+constexpr uint32_t kNewContactEveryMs = 10 * 1000;
 
 Config cfg = {};
 Events ev = {};
@@ -55,6 +62,8 @@ Status stats = {};
 bool advertWanted = false, advertFlood = false;
 unsigned long nextAdvertMs = 0;
 bool firstAdvertDone = false;
+TokenBucket newContacts(kNewContactsBurst, kNewContactEveryMs);
+uint32_t newContactsRefused = 0;
 
 void logf(int level, const char *format, ...)
 {
@@ -488,6 +497,17 @@ class JinxMesh : public BaseChatMesh
     /* A full list gives up its oldest contact for a new one, but never one that is kept (keepContact()). */
     bool shouldOverwriteWhenFull() const override { return true; }
 
+    /* Asked only for a key that is not a contact yet: a flood of new keys neither pushes out the contacts that
+     * were heard nor keeps the contacts file and the node list busy. */
+    bool shouldAutoAddContactType(uint8_t) const override
+    {
+        if (newContacts.take(millis()))
+            return true;
+        if (newContactsRefused++ % 50 == 0)
+            logf(1, "MeshCore: too many new contacts at once, %u not taken so far", (unsigned)newContactsRefused);
+        return false;
+    }
+
     void onContactOverwrite(const uint8_t *pub_key) override
     {
         contactsDirty = true;
@@ -498,10 +518,10 @@ class JinxMesh : public BaseChatMesh
     void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t *) override
     {
         stats.advertsReceived++;
-        contactsDirty = true;
-        /* One that found no room is not in the list and cannot be written to: it is not told. */
+        /* One that found no room, or was not taken, is not in the list and cannot be written to: it is not told. */
         if (!find(contact.id.pub_key))
             return;
+        contactsDirty = true;
         Contact plain;
         toPlain(contact, plain);
         if (ev.contact)
@@ -596,6 +616,10 @@ class JinxMesh : public BaseChatMesh
         const int index = findChannelIdx(channel);
         if (index < 0)
             return;
+        /* As MeshCore checks a direct message: text that is not UTF-8, or has control characters, is not shown,
+         * and its start is not taken as a name. */
+        if (!mesh::isValidUtf8TextAndPadding((const uint8_t *)text, strlen(text)))
+            return;
         stats.received++;
         if (ev.channelMessage)
             ev.channelMessage((uint8_t)index, text, timestamp, hopsOf(pkt));
@@ -666,7 +690,7 @@ class JinxMesh : public BaseChatMesh
             return;
         stats.received++;
         if (ev.data)
-            ev.data(known->id.pub_key, data + 6, length, hopsOf(packet));
+            ev.data(known->id.pub_key, data + 6, length, timestamp, hopsOf(packet));
     }
 };
 

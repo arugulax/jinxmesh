@@ -502,7 +502,7 @@ static KnownExtra& known_extra(const Bytes& destination_hash) {
 					if (random_hash.size() == 10) {
 						uint64_t emitted = 0;
 						for (size_t i = 5; i < 10; i++) emitted = (emitted << 8) | random_hash[i];
-						jinx_rns_time_hint(emitted);
+						jinx_rns_time_hint(destination_hash.data(), announced_identity.hash().data(), emitted);
 					}
 					// JinxMesh: as Identity._remember_ratchet in the reference.
 					if (ratchet) remember_ratchet(destination_hash, ratchet);

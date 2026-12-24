@@ -14,6 +14,7 @@
 
 #include "FSCommon.h"
 #include "JinxRns.h"
+#include "RnsClock.h"
 #include "RnsCore.h"
 #include "RnsPort.h"
 #include "SPILock.h"
@@ -53,11 +54,16 @@ constexpr uint32_t kPeersSaveMs = 5 * 60 * 1000;
 /* A new peer is stored sooner: until it is, a restart forgets whom its node number stands for. */
 constexpr uint32_t kNewPeerSaveMs = 5 * 1000;
 constexpr uint32_t kClockSaveMs = 30 * 60 * 1000;
+constexpr uint32_t kClockEmittedSaveMs = 60 * 1000;
 /* Paths and what else Reticulum keeps in memory are written this often, not only at an orderly stop: the
  * device is switched off, not shut down. */
 constexpr uint32_t kPersistMs = 10 * 60 * 1000;
-/* 2025-01-01: a clock before that is not a time of day. */
-constexpr uint64_t kClockPlausibleMs = 1735689600000ULL;
+/* No time of day before the build; without a build time, 2025-01-01. */
+#ifdef BUILD_EPOCH
+constexpr uint64_t kBuildMs = (uint64_t)BUILD_EPOCH * 1000ULL;
+#else
+constexpr uint64_t kBuildMs = 1735689600000ULL;
+#endif
 /* What of a long message goes into one of the view's messages. */
 constexpr size_t kChunk = 200;
 /* Attachments kept within an hour, in files and in bytes. */
@@ -94,11 +100,17 @@ uint32_t persistedMs = 0;
 uint32_t hopsCheckedMs = 0;
 size_t hopsCursor = 0;
 uint32_t announcesSeen = 0;
-uint64_t storedClockMs = 0;
+/* What /prefs/rns-clock held at the start: the last real time of day apart from an estimate. */
+jinxrns::clock::Stored storedClock = {};
 /* The clock Reticulum runs on (jinx_rns_time_ms): the time of day as an offset to the time since start. */
 int64_t clockOffset = 0;
 bool clockSynced = false;    // from the firmware's own clock (GPS, network time, a phone)
-bool clockEstimated = false; // from the last time stored, or from what an announce said
+bool clockEstimated = false; // from the last time stored, or from what announces said
+/* Announcers' votes on the time of day (RnsClock.h); made at the first start, null when there was no room. */
+jinxrns::clock::Votes *clockVotes = nullptr;
+/* The emission time of the last own announce, in seconds, and what of it is on flash. */
+uint64_t emittedS = 0;
+uint64_t emittedSavedS = 0;
 
 /* Ends a text at a whole UTF-8 character within `limit` bytes. A name cut inside a character does not decode,
  * and LXMF programs then show no name at all. */
@@ -710,25 +722,29 @@ void onAttachment(const uint8_t from[jinxrns::HASH_LEN], const char *name, const
     hexOf(from, 4, sender);
     const std::string folder = std::string("/attachments/") + sender;
     std::string path = folder + "/" + name;
+    /* Never over a file that is there: a second "photo.jpg" gets the time it came at and a count in front.
+     * One more look at the card, not a search for a free number under the SPI lock. */
+    static uint32_t sameNames = 0;
+    const std::string other =
+        folder + "/" + std::to_string(jinx_rns_time_ms() / 1000ULL) + "-" + std::to_string(++sameNames) + "-" + name;
     concurrency::LockGuard guard(spiLock);
 #if defined(ARCH_ESP32) && defined(HAS_SDCARD)
     if (SD.cardType() == CARD_NONE)
         return;
     SD.mkdir("/attachments");
     SD.mkdir(folder.c_str());
-    /* Never over a file that is there: a second "photo.jpg" gets a number. */
-    for (int n = 2; SD.exists(path.c_str()) && n < 100; n++)
-        path = folder + "/" + std::to_string(n) + "-" + name;
-    /* Every number taken: not kept, since opening the last one would write over it. */
     if (SD.exists(path.c_str()))
+        path = other;
+    /* Taken as well: not kept, since opening it would write over it. */
+    if (path == other && SD.exists(path.c_str()))
         return;
     File file = SD.open(path.c_str(), FILE_WRITE);
 #elif defined(FSCom)
     FSCom.mkdir("/attachments");
     FSCom.mkdir(folder.c_str());
-    for (int n = 2; FSCom.exists(path.c_str()) && n < 100; n++)
-        path = folder + "/" + std::to_string(n) + "-" + name;
     if (FSCom.exists(path.c_str()))
+        path = other;
+    if (path == other && FSCom.exists(path.c_str()))
         return;
     auto file = FSCom.open(path.c_str(), FILE_O_WRITE);
 #endif
@@ -805,7 +821,20 @@ void onDelivery(uint32_t id, jinxrns::Delivery state, const char *reason)
 void saveClock()
 {
     const uint64_t ms = jinx_rns_time_ms();
-    writeFile(kClockFile, (const uint8_t *)&ms, sizeof(ms));
+    jinxrns::clock::Stored keep = storedClock;
+    /* An estimate is kept apart from a real time, so that it never passes for one at the next start. */
+    if (clockSynced) {
+        keep.syncedMs = ms;
+        keep.estimateMs = 0;
+    } else {
+        keep.estimateMs = clockEstimated ? ms : 0;
+    }
+    keep.emittedS = emittedS;
+    uint8_t data[jinxrns::clock::STORED_BYTES];
+    jinxrns::clock::serialize(keep, data);
+    if (writeFile(kClockFile, data, sizeof(data)))
+        storedClock = keep;
+    emittedSavedS = emittedS; // also when it failed: not tried again at every turn of the loop
     clockSavedMs = millis();
 }
 
@@ -813,9 +842,25 @@ bool startReticulum()
 {
     loadSettings();
     loadPeers();
-    uint64_t clock = 0;
-    if (readFile(kClockFile, (uint8_t *)&clock, sizeof(clock)) == sizeof(clock))
-        storedClockMs = clock;
+    uint8_t clockData[jinxrns::clock::STORED_BYTES];
+    const size_t clockLength = readFile(kClockFile, clockData, sizeof(clockData));
+    if (jinxrns::clock::parse(clockData, clockLength, kBuildMs, &storedClock)) {
+        if (storedClock.emittedS > emittedS)
+            emittedS = storedClock.emittedS;
+        emittedSavedS = emittedS;
+        /* The real time of day may have come before the file was read: the same cap as at the first sync. */
+        if (clockSynced && jinxrns::clock::capLead(jinx_rns_time_ms() / 1000ULL, &emittedS))
+            emittedSavedS = 0;
+    }
+    if (!clockVotes)
+        clockVotes = (jinxrns::clock::Votes *)calloc(1, sizeof(jinxrns::clock::Votes));
+    /* Goes on from where it was; the firmware's own time of day, when it comes, replaces it. */
+    jinx_rns_time_ms();
+    const int64_t restored = jinxrns::clock::restoredOffset(storedClock, kBuildMs);
+    if (!clockSynced && restored > clockOffset) {
+        clockOffset = restored;
+        clockEstimated = true;
+    }
 
 #if defined(ARCH_PORTDUINO)
     storagePath = std::string(portduinoVFS->mountpoint()) + "/rns";
@@ -871,7 +916,10 @@ class RnsThread : public concurrency::OSThread
             savePeers();
         /* After every announce, so that the next start's announce is later than this one whatever happens. */
         const uint32_t announces = jinxrns::announcesSent();
-        if (now - clockSavedMs > kClockSaveMs || announces != announcesSeen) {
+        /* Answers to path requests carry an emission time too, and anyone can ask for them: those are written
+         * at most once a minute. */
+        if (now - clockSavedMs > kClockSaveMs || announces != announcesSeen ||
+            (emittedS != emittedSavedS && now - clockSavedMs > kClockEmittedSaveMs)) {
             announcesSeen = announces;
             saveClock();
         }
@@ -959,33 +1007,44 @@ extern "C" uint64_t jinx_rns_time_ms(void)
     const uint64_t up = jinx_rns_uptime_ms();
     const uint32_t valid = getValidTime(RTCQualityDevice);
     if (valid) {
-        const int64_t wanted = (int64_t)valid * 1000 - (int64_t)up;
-        /* Forward only, and not for the second's worth of jitter the firmware's clock has. The first time
-         * of day replaces an estimate whichever way it differs. */
-        if (!clockSynced || wanted - clockOffset > 2000) {
-            if (wanted > clockOffset || !clockSynced)
-                clockOffset = wanted;
-            clockSynced = true;
+        const bool was = clockSynced;
+        jinxrns::clock::sync((int64_t)valid * 1000 - (int64_t)up, &clockSynced, &clockOffset);
+        if (!was) {
+            clockEstimated = false;
+            /* An emission time more than an hour past the first real time came from a wrong estimate; going
+             * back costs a path refresh, keeping it would make every own announce a far-future vote. */
+            if (jinxrns::clock::capLead((up + (uint64_t)clockOffset) / 1000ULL, &emittedS))
+                emittedSavedS = 0; // saved at the next turn of the loop
         }
-    } else if (!clockSynced && !clockEstimated && storedClockMs) {
-        clockOffset = (int64_t)storedClockMs;
-        clockEstimated = true;
     }
     return up + (uint64_t)clockOffset;
 }
 
-extern "C" void jinx_rns_time_hint(uint64_t seconds)
+extern "C" void jinx_rns_time_hint(const uint8_t *destination, const uint8_t *identity, uint64_t seconds)
 {
     /* Someone's announce says what time it is. Good enough for a device that has no clock at all (its
-     * messages would be dated 1970); never against the device's own time of day, and never backwards. */
-    const uint64_t hintMs = seconds * 1000ULL;
-    if (clockSynced || hintMs < kClockPlausibleMs || seconds > 4102444800ULL)
+     * messages would be dated 1970), but the sender alone signs it: only a kept peer sets the clock, anyone
+     * else is one vote (RnsClock.h). Never against the device's own time of day, and never backwards. */
+    if (!destination || !identity || seconds > jinxrns::clock::HINT_MAX_SECONDS)
         return;
-    const uint64_t now = jinx_rns_time_ms();
-    if (hintMs > now) {
-        clockOffset += (int64_t)(hintMs - now);
+    jinx_rns_time_ms(); // takes the firmware's time of day first, when there is one
+    if (clockSynced)
+        return;
+    const Peer *peer = peerByHash(destination);
+    const bool kept = peer && nodeDB && nodeDB->isFavorite(peer->num);
+    if (jinxrns::clock::hint(clockVotes, identity, kept, seconds * 1000ULL, jinx_rns_uptime_ms(), kBuildMs, storedClock.syncedMs,
+                             clockSynced, &clockOffset)) {
         clockEstimated = true;
+        LOG_INFO("Reticulum: time of day estimated from %s as %lu", kept ? "a kept peer" : "several announcers",
+                 (unsigned long)(jinx_rns_time_ms() / 1000ULL));
     }
+}
+
+extern "C" uint64_t jinx_rns_announce_seconds(void)
+{
+    /* Transport nodes keep the path of the newer-looking announce: after a wrong estimate gave way to the real
+     * time of day, the own announces go on from the last one until the clock passes it. */
+    return jinxrns::clock::emission(jinx_rns_time_ms() / 1000ULL, &emittedS);
 }
 
 extern "C" bool jinx_rns_own_position(int32_t *latitude_e7, int32_t *longitude_e7, int32_t *altitude_m, uint32_t *fixed)

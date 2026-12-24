@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <string>
+#include <strings.h>
 
 /**
  * The protocol. The host writes the line "JXFILES1\n" to the console at its usual speed; from the answer
@@ -103,6 +104,53 @@ void put32(uint8_t *p, uint32_t v)
     for (int i = 0; i < 4; i++, v >>= 8)
         p[i] = (uint8_t)v;
 }
+
+// FAT's rename refuses an existing target, so the file in the way is put aside as <name>.jxold, not
+// removed: whatever fails, the old file or the complete new one is left under a name Begin can recover.
+// FS is the SD class (or a fake of it in the tests).
+// JXREPLACE-BEGIN
+template <class FS> bool jxIsFolder(FS &fs, const std::string &path)
+{
+    File f = fs.open(path.c_str());
+    if (!f)
+        return true; // cannot tell what is there: leave it alone
+    const bool folder = f.isDirectory();
+    f.close();
+    return folder;
+}
+
+// <name>.part becomes <name>; false leaves the .part, and the old file (if any) under its name or as .jxold
+template <class FS> bool jxReplace(FS &fs, const std::string &name)
+{
+    const std::string part = name + ".part", old = name + ".jxold";
+    if (!fs.exists(name.c_str()))
+        return fs.rename(part.c_str(), name.c_str());
+    if (jxIsFolder(fs, name))
+        return false;
+    if (fs.exists(old.c_str()) && !fs.remove(old.c_str()))
+        return false;
+    if (!fs.rename(name.c_str(), old.c_str()))
+        return false;
+    if (!fs.rename(part.c_str(), name.c_str())) {
+        fs.rename(old.c_str(), name.c_str()); // if this fails too, Begin brings the .jxold back
+        return false;
+    }
+    fs.remove(old.c_str()); // a leftover is removed at the next Begin
+    return true;
+}
+
+// at Begin: the .jxold of an End that was cut short is dropped when the name exists, else it is the file
+template <class FS> void jxRecover(FS &fs, const std::string &name)
+{
+    const std::string old = name + ".jxold";
+    if (!fs.exists(old.c_str()))
+        return;
+    if (fs.exists(name.c_str()))
+        fs.remove(old.c_str());
+    else
+        fs.rename(old.c_str(), name.c_str());
+}
+// JXREPLACE-END
 
 class Transfer
 {
@@ -233,6 +281,19 @@ class Transfer
         for (char c : path)
             if ((uint8_t)c < 0x20 || c == '\\')
                 return false;
+        // a "~" and a digit is how FAT writes a short alias: a name guard must not be passed by one. A name
+        // that ends in .jxold is the one the End step keeps the replaced file under; it is not the client's.
+        for (size_t at = 1; at < path.size();) {
+            size_t end = path.find('/', at);
+            if (end == std::string::npos)
+                end = path.size();
+            for (size_t i = at; i + 1 < end; i++)
+                if (path[i] == '~' && path[i + 1] >= '0' && path[i + 1] <= '9')
+                    return false;
+            if (end - at >= 6 && strncasecmp(path.c_str() + end - 6, ".jxold", 6) == 0)
+                return false;
+            at = end + 1;
+        }
         return true;
     }
 
@@ -264,6 +325,7 @@ class Transfer
             concurrency::LockGuard g(spiLock);
             if (!cardThere())
                 return answer(Error, sequence, "no card");
+            jxRecover(SD, path); // an End that was cut short
             size = get64(payload);
             name = path;
             const std::string part = path + ".part";
@@ -328,10 +390,7 @@ class Transfer
             file.close();
             if (position != size)
                 return answer(Error, sequence, "the file is not complete");
-            const std::string part = name + ".part";
-            if (SD.exists(name.c_str()))
-                SD.remove(name.c_str());
-            if (!SD.rename(part.c_str(), name.c_str()))
+            if (!jxReplace(SD, name))
                 return answer(Error, sequence, "cannot give the file its name");
             LOG_INFO("serial files: %s saved, %u bytes", name.c_str(), (unsigned)size);
             answer(Ack, sequence, nullptr, 0);

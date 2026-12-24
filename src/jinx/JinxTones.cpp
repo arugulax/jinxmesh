@@ -8,21 +8,27 @@
 extern "C" {
 
 /**
- * The tune (RTTTL) for a text message that just came in, or null for the configured ringtone. direct: it is
- * a direct message to this node; channel: the slot of the channel it came on. The keyboard view has the real one; this stands in where it is not built in.
+ * Copies the tune (RTTTL) for a text message that just came in into out, at most capacity bytes with its 0.
+ * Its length, or 0 for the configured ringtone. direct: it is a direct message to this node; channel: the
+ * slot of the channel it came on. The keyboard view has the real one; this stands in where it is not built
+ * in.
  */
-__attribute__((weak)) const char *jinxmesh_tone(int direct, int channel, const char *text, unsigned length)
+__attribute__((weak)) int jinxmesh_tone_copy(int direct, int channel, const char *text, unsigned length, char *out,
+                                             unsigned capacity)
 {
     (void)direct;
     (void)channel;
     (void)text;
     (void)length;
-    return nullptr;
+    if (out && capacity)
+        out[0] = 0;
+    return 0;
 }
 
 /**
- * Plays a tune once, for the keyboard view: to hear a choice, and for its own alerts. The text has to stay
- * where it is while it plays. 0: there will be no sound (switched off, or no buzzer).
+ * Plays a tune once, for the keyboard view: to hear a choice, and for its own alerts. The text is copied, so
+ * it need not stay; the notification module starts it on its own thread. 0: there will be no sound (switched
+ * off, no buzzer, or a tune the player cannot read).
  */
 int jinxmesh_play(const char *rtttl)
 {

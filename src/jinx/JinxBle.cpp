@@ -44,6 +44,10 @@ bool pathFits(const std::string &path)
     for (char c : path)
         if ((uint8_t)c < 0x20 || c == '\\')
             return false;
+    // "~" and a digit is a FAT short alias: refused, so that nothing passes a name check by one
+    for (size_t i = 0; i + 1 < path.size(); i++)
+        if (path[i] == '~' && path[i + 1] >= '0' && path[i + 1] <= '9')
+            return false;
     return true;
 }
 
@@ -93,6 +97,7 @@ void answer(void)
     }
     if (folder) {
         std::string text;
+        // every piece walks the folder from its start and stops once the piece is full
         for (File e = f.openNextFile(); e; e = f.openNextFile()) {
             static char line[300];
             if (e.isDirectory())
@@ -108,9 +113,14 @@ void answer(void)
             got = std::min<size_t>(text.size() - offset, c_block);
             memcpy(result + 5, text.data() + offset, got);
         }
-    } else if (offset < f.size() && f.seek(offset)) {
-        const int n = f.read(result + 5, c_block);
-        got = n > 0 ? (size_t)n : 0;
+    } else if (offset < f.size()) {
+        // a failed or empty read below the size is an error, never an end of file
+        const int n = f.seek(offset) ? f.read(result + 5, c_block) : 0;
+        if (n <= 0) {
+            f.close();
+            return fail("the card could not be read");
+        }
+        got = (size_t)n;
     }
     f.close();
     resultLength = 5 + got;

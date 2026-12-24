@@ -20,8 +20,11 @@ uint64_t jinx_rns_time_ms(void);
 /// Milliseconds since start; never steps.
 uint64_t jinx_rns_uptime_ms(void);
 /// The time of day as someone else on the network has it (the time an announce says it was made at), in
-/// seconds since 1970. Taken only while this device has no time of day of its own, and only forward.
-void jinx_rns_time_hint(uint64_t seconds);
+/// seconds since 1970, with the announcing destination and identity (16-byte hashes). Taken only while this
+/// device has no time of day of its own, only forward, and from anyone but a kept peer only as one vote.
+void jinx_rns_time_hint(const uint8_t *destination, const uint8_t *identity, uint64_t seconds);
+/// The emission time for an own announce, in seconds: the clock, but never at or before the last one.
+uint64_t jinx_rns_announce_seconds(void);
 bool jinx_rns_random(uint8_t *out, size_t length);
 size_t jinx_rns_heap_size(void);
 size_t jinx_rns_heap_free(void);

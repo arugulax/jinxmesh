@@ -77,11 +77,12 @@ struct Events {
     /// A message to this device. The text is terminated. author: null, or for what a room server passes on
     /// the first four bytes of the key of who wrote it.
     void (*message)(const uint8_t from[KEY_LEN], const char *text, uint32_t senderTime, uint8_t hops, const uint8_t *author);
-    /// A channel message: "name: text", as MeshCore sends them. Who sent it is not proven.
+    /// A channel message: "name: text", as MeshCore sends them, checked as UTF-8. Who sent it is not proven.
     void (*channelMessage)(uint8_t channel, const char *text, uint32_t senderTime, uint8_t hops);
-    /// A datagram of this firmware's kind on a channel, and one sent to this device alone.
+    /// A datagram of this firmware's kind on a channel, and one sent to this device alone (with the time of the
+    /// sender's clock it carries).
     void (*channelData)(uint8_t channel, const uint8_t *data, size_t length, uint8_t hops);
-    void (*data)(const uint8_t from[KEY_LEN], const uint8_t *data, size_t length, uint8_t hops);
+    void (*data)(const uint8_t from[KEY_LEN], const uint8_t *data, size_t length, uint32_t senderTime, uint8_t hops);
     /// What became of a message or datagram given to sendText() or sendData(): id is the caller's.
     void (*delivery)(uint32_t id, Delivery state, const char *reason);
     /// level: 0 error, 1 warning, 2 info, 3 debug

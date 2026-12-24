@@ -269,7 +269,7 @@ Packet Destination::announce(const Bytes& app_data, bool path_response, const In
 			Bytes destination_hash = _object->_hash;
 			//p random_hash = Identity::get_random_hash()[0:5] << int(time.time()).to_bytes(5, "big")
 			// CBA Append 5-byte big-endian timestamp to random_hash
-			uint64_t now = (uint64_t)OS::time();
+			uint64_t now = jinx_rns_announce_seconds(); // JinxMesh: never before the last own announce
 			uint8_t time_bytes[5] = {
 				(uint8_t)((now >> 32) & 0xFF),
 				(uint8_t)((now >> 24) & 0xFF),

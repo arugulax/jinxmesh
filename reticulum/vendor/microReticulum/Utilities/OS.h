@@ -36,7 +36,8 @@
 #undef round
 
 extern "C" uint64_t jinx_rns_time_ms(void);
-extern "C" void jinx_rns_time_hint(uint64_t seconds);
+extern "C" void jinx_rns_time_hint(const uint8_t *destination, const uint8_t *identity, uint64_t seconds);
+extern "C" uint64_t jinx_rns_announce_seconds(void);
 
 namespace RNS { namespace Utilities {
 

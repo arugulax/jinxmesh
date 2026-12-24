@@ -64,7 +64,7 @@ bool ascending = true;
 #else
 #define EXT_NOTIFICATION_MODULE_OUTPUT 0
 #endif
-extern "C" const char *jinxmesh_tone(int direct, int channel, const char *text, unsigned length);
+extern "C" int jinxmesh_tone_copy(int direct, int channel, const char *text, unsigned length, char *out, unsigned capacity);
 
 #define EXT_NOTIFICATION_MODULE_OUTPUT_MS 1000
 
@@ -75,6 +75,100 @@ extern "C" const char *jinxmesh_tone(int direct, int channel, const char *text, 
 #if !MESHTASTIC_EXCLUDE_RTTTL
 meshtastic_RTTTLConfig rtttlConfig;
 static const char *rtttlConfigFile = "/prefs/ringtone.proto";
+
+/// Bytes of a tune of the keyboard view, with its 0
+static constexpr size_t toneBytes = 400;
+
+// rtttl-check-begin
+/**
+ * Whether the PWM player (NonBlockingRtttl) can play this text. It trusts what it reads: it divides by the
+ * tempo and by the default length (a byte, so d=256 is 0), steps over header characters without looking for
+ * the end, and looks notes up in a table without a bound. This reads the text the same way and refuses what
+ * would divide by zero, read past the end, or index out of the table.
+ */
+static bool playableTune(const char *text, size_t capacity)
+{
+    if (!text || !capacity)
+        return false;
+    const size_t n = strnlen(text, capacity);
+    if (n >= capacity)
+        return false; // no end within the buffer
+    size_t i = 0;
+    const auto digit = [&](size_t at) { return at < n && text[at] >= '0' && text[at] <= '9'; };
+    // a number of at most `most` digits; false when longer
+    const auto number = [&](uint32_t &value, int most) {
+        value = 0;
+        for (int digits = 0; digit(i); digits++) {
+            if (digits >= most)
+                return false;
+            value = value * 10 + (uint32_t)(text[i++] - '0');
+        }
+        return true;
+    };
+    while (i < n && text[i] != ':')
+        i++;
+    if (i >= n)
+        return false;
+    i++;
+    uint32_t octave = 6, value = 0;
+    if (i < n && text[i] == 'd') {
+        if (i + 1 >= n)
+            return false;
+        i += 2;
+        if (!number(value, 3) || value > 255 || i >= n)
+            return false;
+        i++; // the comma
+    }
+    if (i < n && text[i] == 'o') {
+        if (i + 2 >= n)
+            return false;
+        i += 2;
+        const int got = text[i++] - '0';
+        if (got >= 3 && got <= 7)
+            octave = (uint32_t)got;
+        if (i >= n)
+            return false;
+        i++; // the comma
+    }
+    if (i < n && text[i] == 'b') {
+        if (i + 1 >= n)
+            return false;
+        i += 2;
+        if (!number(value, 5) || value == 0 || i >= n)
+            return false;
+        i++; // the colon
+    }
+    while (i < n) {
+        if (!number(value, 3) || i >= n)
+            return false;
+        static const char letters[] = "cdefgab";
+        static const uint8_t values[] = {1, 3, 5, 6, 8, 10, 12};
+        const char *letter = strchr(letters, text[i]);
+        int note = letter && *letter ? values[letter - letters] : 0;
+        i++;
+        if (i < n && text[i] == '#') {
+            note++;
+            i++;
+        }
+        if (i < n && text[i] == '.')
+            i++;
+        uint32_t scale = octave;
+        if (digit(i))
+            scale = (uint32_t)(text[i++] - '0');
+        if (i < n && text[i] == '.')
+            i++;
+        if (i < n && text[i] == ',')
+            i++;
+        // the table starts at octave 4. The player takes octave 3 too and reads up to 11 entries before the
+        // table for it, a wrong pitch from its own read-only data; a built-in tune has such a note, so that
+        // stays. Lower octaves and anything past the table are refused.
+        const int index = ((int)scale - 4) * 12 + note;
+        if (note && (index < -11 || index > 48))
+            return false;
+    }
+    return true;
+}
+// rtttl-check-end
 #endif
 
 ExternalNotificationModule *externalNotificationModule;
@@ -85,6 +179,9 @@ uint32_t externalTurnedOn[3] = {};
 
 int32_t ExternalNotificationModule::runOnce()
 {
+#if !MESHTASTIC_EXCLUDE_RTTTL
+    takePendingTone(); // first, also when switched off: a waiting tune keeps the thread due
+#endif
     if (!moduleConfig.external_notification.enabled) {
         return INT32_MAX; // we don't need this thread here...
     } else {
@@ -191,7 +288,7 @@ int32_t ExternalNotificationModule::runOnce()
                 rtttl::play();
             } else if (isNagging && !Throttle::deadlinePassed(nagCycleCutoff)) {
                 // start the song again if we have time left
-                rtttl::begin(config.device.buzzer_gpio, toneNow());
+                beginToneNow();
             }
             // we need fast updates to play the RTTTL
             delay = EXT_NOTIFICATION_FAST_THREAD_MS;
@@ -329,7 +426,9 @@ void ExternalNotificationModule::stopNow()
     // Clearing isNagging disarms the cycle; nagCycleCutoff is never read without it.
     isNagging = false;
     buzzerShouldAlert = false;
-    tone = nullptr; // the next alert starts from the configured ringtone again
+#if !MESHTASTIC_EXCLUDE_RTTTL
+    hasTone = false; // the next alert starts from the configured ringtone again
+#endif
 
 #ifdef HAS_I2S
     // GPIO0 is used as mclk for I2S audio and set to OUTPUT by the sound library
@@ -382,6 +481,14 @@ ExternalNotificationModule::ExternalNotificationModule()
             hasSavedRingtone = FSCom.exists(rtttlConfigFile);
         }
 #endif
+        // the tunes of the keyboard view: allocated once, so on boards with PSRAM they land there
+        toneText = (char *)malloc(toneBytes);
+        tonePendingText = (char *)malloc(toneBytes);
+        if (!toneText || !tonePendingText) {
+            free(toneText);
+            free(tonePendingText);
+            toneText = tonePendingText = nullptr;
+        }
         if (!hasSavedRingtone || nodeDB->loadProto(rtttlConfigFile, meshtastic_RTTTLConfig_size, sizeof(meshtastic_RTTTLConfig),
                                                    &meshtastic_RTTTLConfig_msg, &rtttlConfig) != LoadFileResult::LOAD_SUCCESS) {
             memset(rtttlConfig.ringtone, 0, sizeof(rtttlConfig.ringtone));
@@ -498,8 +605,15 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
                 } else {
                     // Buzz if buzzer mode is not in DIRECT_MSG_ONLY or is DM to us
 #if !MESHTASTIC_EXCLUDE_RTTTL
-                    // the keyboard view may have a tune of its own for this kind of message
-                    tone = jinxmesh_tone(isDmToUs ? 1 : 0, (int)mp.channel, (const char *)p.payload.bytes, p.payload.size);
+                    // the keyboard view may have a tune of its own for this kind of message. It is copied into
+                    // the buffer the player reads, so whatever plays from it stops first.
+                    rtttl::stop();
+                    hasTone = toneText &&
+                              jinxmesh_tone_copy(isDmToUs ? 1 : 0, (int)mp.channel, (const char *)p.payload.bytes,
+                                                 p.payload.size, toneText, (unsigned)toneBytes) > 0 &&
+                              playableTune(toneText, toneBytes);
+                    if (toneText && toneText[0] && !hasTone)
+                        LOG_WARN("Tune of the keyboard view not playable, the ringtone instead");
 #endif
                     triggerBuzzerOutput();
                 }
@@ -517,19 +631,68 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
 #if !MESHTASTIC_EXCLUDE_RTTTL
 const char *ExternalNotificationModule::toneNow(void) const
 {
-    return tone && tone[0] ? tone : rtttlConfig.ringtone;
+    return hasTone && toneText ? toneText : rtttlConfig.ringtone;
 }
 
+/// Starts a tune on the PWM buzzer unless the player could not cope with it
+bool ExternalNotificationModule::beginTone(const char *text, size_t capacity)
+{
+    if (!playableTune(text, capacity))
+        return false;
+    rtttl::begin(config.device.buzzer_gpio, text);
+    return true;
+}
+
+bool ExternalNotificationModule::beginToneNow()
+{
+    return hasTone && toneText ? beginTone(toneText, toneBytes) : beginTone(rtttlConfig.ringtone, sizeof(rtttlConfig.ringtone));
+}
+
+/**
+ * From any task (the keyboard view calls it from its own): the text is copied under toneLock for the
+ * module's thread, which stops what plays and starts it there (takePendingTone()). The player is never
+ * touched from here.
+ */
 bool ExternalNotificationModule::playTone(const char *rtttl)
 {
-    if (!rtttl || !rtttl[0] || !moduleConfig.external_notification.enabled || !moduleConfig.external_notification.use_pwm ||
-        !config.device.buzzer_gpio || !canBuzz())
+    if (!rtttl || !rtttl[0] || !toneText || !tonePendingText || !moduleConfig.external_notification.enabled ||
+        !moduleConfig.external_notification.use_pwm || !config.device.buzzer_gpio || !canBuzz())
         return false;
-    tone = rtttl;
-    buzzerShouldAlert = true; // runOnce() keeps the tune going while this is set, and clears it at its end
-    rtttl::begin(config.device.buzzer_gpio, rtttl);
-    setIntervalFromNow(0);
+    const size_t length = strnlen(rtttl, toneBytes);
+    if (length >= toneBytes || !playableTune(rtttl, toneBytes))
+        return false;
+    toneLock.lock();
+    memcpy(tonePendingText, rtttl, length + 1);
+    tonePending = true;
+    toneLock.unlock();
+    concurrency::mainDelay.interrupt(); // the main loop may be asleep; tillRun() makes the thread due
     return true;
+}
+
+void ExternalNotificationModule::takePendingTone()
+{
+    if (!tonePending.load())
+        return;
+    rtttl::stop(); // the playing buffer is about to be rewritten
+    toneLock.lock();
+    memcpy(toneText, tonePendingText, toneBytes);
+    tonePending = false;
+    toneLock.unlock();
+    toneText[toneBytes - 1] = 0;
+    if (!moduleConfig.external_notification.enabled || !moduleConfig.external_notification.use_pwm ||
+        !config.device.buzzer_gpio || !canBuzz())
+        return;
+    hasTone = true;
+    buzzerShouldAlert = true; // runOnce() keeps the tune going while this is set, and clears it at its end
+    if (!beginTone(toneText, toneBytes))
+        hasTone = false;
+}
+
+long ExternalNotificationModule::tillRun(unsigned long time)
+{
+    if (enabled && tonePending.load())
+        return 0;
+    return OSThread::tillRun(time);
 }
 #else
 const char *ExternalNotificationModule::toneNow(void) const
@@ -546,7 +709,7 @@ void ExternalNotificationModule::triggerBuzzerOutput()
 #endif
     } else if (moduleConfig.external_notification.use_pwm) {
 #if !MESHTASTIC_EXCLUDE_RTTTL
-        rtttl::begin(config.device.buzzer_gpio, toneNow());
+        beginToneNow();
 #endif
     } else {
         setExternalState(2, true);
@@ -667,6 +830,8 @@ void ExternalNotificationModule::handleSetRingtone(const char *from_msg)
 
     if (*from_msg) {
         changed |= strcmp(rtttlConfig.ringtone, from_msg);
+        if (!hasTone)
+            rtttl::stop(); // the player may be reading the ringtone about to be rewritten
         strncpy(rtttlConfig.ringtone, from_msg, sizeof(rtttlConfig.ringtone));
         LOG_INFO("*** from_msg.text:%s", from_msg);
     }

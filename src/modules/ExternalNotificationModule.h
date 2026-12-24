@@ -41,6 +41,11 @@ class rtttl
 #include <Arduino.h>
 #include <functional>
 
+#if !MESHTASTIC_EXCLUDE_RTTTL
+#include "concurrency/Lock.h"
+#include <atomic>
+#endif
+
 #if HAS_LIBNOTIFY
 #include <condition_variable>
 #include <deque>
@@ -95,7 +100,8 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
     void startNotification();
 
 #if !MESHTASTIC_EXCLUDE_RTTTL
-    /// Plays that tune on the PWM buzzer once, when sound is allowed. The text has to stay where it is.
+    /// Plays that tune on the PWM buzzer once, when sound is allowed. From any task: the text is copied, and the
+    /// module's own thread starts it on its next run. false: there will be no sound.
     bool playTone(const char *rtttl);
     void handleGetRingtone(const meshtastic_MeshPacket &req, meshtastic_AdminMessage *response);
     void handleSetRingtone(const char *from_msg);
@@ -110,6 +116,11 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
 
     virtual int32_t runOnce() override;
 
+#if !MESHTASTIC_EXCLUDE_RTTTL
+    /// Due at once while a tune handed over by playTone() waits, so a wake from another task is never lost
+    virtual long tillRun(unsigned long time) override;
+#endif
+
     virtual bool wantPacket(const meshtastic_MeshPacket *p) override;
 
     // Drive the configured buzzer output (I2S, PWM ringtone, or plain GPIO).
@@ -121,9 +132,20 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
 
     bool isSilenced = false;
     bool buzzerShouldAlert = false;
-    /// The tune of the alert at hand when it is not the configured ringtone (see jinx/JinxTones.cpp)
-    const char *tone = nullptr;
     const char *toneNow(void) const;
+#if !MESHTASTIC_EXCLUDE_RTTTL
+    /// The tune of the alert at hand when it is not the configured ringtone (see jinx/JinxTones.cpp). Owned
+    /// here and touched only on the module's thread, which is also the one the player reads it on.
+    char *toneText = nullptr;
+    bool hasTone = false;
+    /// A tune from playTone(), from whatever task, waiting for the module's thread; guarded by toneLock
+    char *tonePendingText = nullptr;
+    std::atomic<bool> tonePending{false};
+    concurrency::Lock toneLock;
+    void takePendingTone();
+    bool beginTone(const char *text, size_t capacity);
+    bool beginToneNow();
+#endif
 
     virtual AdminMessageHandleResult handleAdminMessageForModule(const meshtastic_MeshPacket &mp,
                                                                  meshtastic_AdminMessage *request,
