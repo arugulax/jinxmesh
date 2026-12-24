@@ -1,20 +1,20 @@
 {
  "board": "Elecrow ThinkNode M9",
  "chip": "ESP32-S3",
- "version": "2.8.3.31370bb",
- "build": "2026-12-24-0218",
+ "version": "2.8.3.4a72c25",
+ "build": "2026-12-24-1658",
  "update": {
-  "file": "firmware-thinknode_m9-tft-rns-2.8.3.31370bb.bin",
-  "bytes": 5627728,
-  "sha256": "d02639dd939f9152ff3cb715339e990d0e001b575322a76814dac5aedb4594cc",
-  "md5": "ee9bbcc96bb7e2fd84b856b5ebb98780",
+  "file": "firmware-thinknode_m9-tft-rns-2.8.3.4a72c25.bin",
+  "bytes": 5542288,
+  "sha256": "473c640c1b2982fb088d2c844296430498b988f6362c1d600821865bbab1c378",
+  "md5": "edcea91f094225e36679a9464230c8c8",
   "offset": "0x10000"
  },
  "full": {
-  "file": "firmware-thinknode_m9-tft-rns-2.8.3.31370bb.factory.bin",
-  "bytes": 5693264,
-  "sha256": "a3c461db7576e184960ae7415d28afe0ceba8ef050f2bf9cf42b5291b9b742ee",
-  "md5": "b5866776c6550ca52592a660abb1c38d",
+  "file": "firmware-thinknode_m9-tft-rns-2.8.3.4a72c25.factory.bin",
+  "bytes": 5607824,
+  "sha256": "043976cdea992f77cd33e7dd3526f43dd0291dc6198be97e685ab1fcc0542bbb",
+  "md5": "f6f511901a5a1208388c88404b293a31",
   "offset": "0x0"
  }
 }
