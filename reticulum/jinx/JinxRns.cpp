@@ -38,6 +38,9 @@
 #if defined(ARCH_ESP32) && defined(HAS_SDCARD)
 #include <SD.h>
 #endif
+#if defined(ARCH_ESP32)
+#include <esp_heap_caps.h>
+#endif
 
 namespace
 {
@@ -852,8 +855,15 @@ bool startReticulum()
         if (clockSynced && jinxrns::clock::capLead(jinx_rns_time_ms() / 1000ULL, &emittedS))
             emittedSavedS = 0;
     }
-    if (!clockVotes)
-        clockVotes = (jinxrns::clock::Votes *)calloc(1, sizeof(jinxrns::clock::Votes));
+    if (!clockVotes) {
+        /* Kept out of internal RAM, which is nearly full: a small calloc would land there. */
+#if defined(ARCH_ESP32)
+        clockVotes = (jinxrns::clock::Votes *)heap_caps_calloc(1, sizeof(jinxrns::clock::Votes),
+                                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+        if (!clockVotes)
+            clockVotes = (jinxrns::clock::Votes *)calloc(1, sizeof(jinxrns::clock::Votes));
+    }
     /* Goes on from where it was; the firmware's own time of day, when it comes, replaces it. */
     jinx_rns_time_ms();
     const int64_t restored = jinxrns::clock::restoredOffset(storedClock, kBuildMs);

@@ -290,6 +290,9 @@ class Transfer
             for (size_t i = at; i + 1 < end; i++)
                 if (path[i] == '~' && path[i + 1] >= '0' && path[i + 1] <= '9')
                     return false;
+            // FAT drops a trailing '.' or ' ', so "x.jxold." would land on x.jxold (or any name on another)
+            if (end > at && (path[end - 1] == '.' || path[end - 1] == ' '))
+                return false;
             if (end - at >= 6 && strncasecmp(path.c_str() + end - 6, ".jxold", 6) == 0)
                 return false;
             at = end + 1;
@@ -369,6 +372,7 @@ class Transfer
             }
             concurrency::LockGuard g(spiLock);
             if (file.write(payload + 8, count) != count) {
+                receiving = false; // the screen must not show a transfer that has stopped
                 file.close();
                 return answer(Error, sequence, "writing to the card failed");
             }
@@ -448,27 +452,37 @@ class Transfer
             const std::string path = pathAt(payload, length, 0);
             if (!pathFits(path) && path != "/")
                 return answer(Error, sequence, "that path is not allowed");
-            concurrency::LockGuard g(spiLock);
-            if (!cardThere())
-                return answer(Error, sequence, "no card");
-            File dir = SD.open(path.c_str());
-            if (!dir || !dir.isDirectory())
-                return answer(Error, sequence, "there is no such folder");
+            // the card is read under spiLock, the answer is sent after: up to 4 KB to the UART would hold
+            // the radio and the display for about 350 ms at 115200 baud
             std::string text;
-            for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
-                char line[300];
-                if (f.isDirectory())
-                    snprintf(line, sizeof(line), "d %s\n", f.name());
-                else
-                    snprintf(line, sizeof(line), "f %lu %s\n", (unsigned long)f.size(), f.name()); // no %llu in this libc
-                f.close();
-                if (text.size() + strlen(line) > 4000) {
-                    text += "...\n";
-                    break;
+            const char *failed = nullptr;
+            {
+                concurrency::LockGuard g(spiLock);
+                File dir;
+                if (!cardThere())
+                    failed = "no card";
+                else if (!(dir = SD.open(path.c_str())) || !dir.isDirectory())
+                    failed = "there is no such folder";
+                else {
+                    for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+                        char line[300];
+                        if (f.isDirectory())
+                            snprintf(line, sizeof(line), "d %s\n", f.name());
+                        else
+                            snprintf(line, sizeof(line), "f %lu %s\n", (unsigned long)f.size(), f.name()); // no %llu in this libc
+                        f.close();
+                        if (text.size() + strlen(line) > 4000) {
+                            text += "...\n";
+                            break;
+                        }
+                        text += line;
+                    }
                 }
-                text += line;
+                if (dir)
+                    dir.close();
             }
-            dir.close();
+            if (failed)
+                return answer(Error, sequence, failed);
             answer(Ack, sequence, (const uint8_t *)text.data(), (uint16_t)text.size());
             break;
         }

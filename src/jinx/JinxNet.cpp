@@ -4,6 +4,7 @@
 #include "jinx/JinxNet.h"
 #include "FSCommon.h"
 #include "SPILock.h"
+#include "UptimeClock.h"
 #include "configuration.h"
 #include "main.h"
 #include <string.h>
@@ -170,7 +171,7 @@ extern "C" int jinxmesh_set_network(int network)
         return 0;
     LOG_INFO("JinxMesh Unified Edition: next start on %s", c_names[network]);
     if (network != chosen)
-        rebootAtMsec = millis() + 800;
+        rebootAtMsec = Time::timerEndsAtMillis(800); // 0 would mean no restart is pending
     return 1;
 #else
     (void)network;
