@@ -1,6 +1,11 @@
 {
  "builds": [
   {
+   "build": "2026-12-24-0154",
+   "version": "2.8.3.31370bb",
+   "elf": "ae2d31692f7366eb5129e3aff04c80f956efe60a627f110baf898e669cbe901f"
+  },
+  {
    "build": "2026-12-23-1908",
    "version": "2.8.3.1e7d0ff",
    "elf": "83b19682e0274b9efd13af348904221212a8cf7b8342f2c7de198cfb5bc5966a"
