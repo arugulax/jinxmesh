@@ -1335,10 +1335,10 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
             }
             if (contours) {
                 // Contournado: ele in feet, idx on every fifth line (the hundreds, or every 50 m). A height that is no
-                // multiple of 20 feet, or a hundred without idx, tells a layer in meters
+                // multiple of 20 feet, or an idx that does not go with the hundreds, tells a layer in meters
                 const int32_t feet = std::fabs(ele.number) < 1e6 ? (int32_t)lround(ele.number) : 0;
                 f.number = feet;
-                metric = metric || feet % 20 != 0 || (feet % 100 == 0 && idx.isFalse);
+                metric = metric || feet % 20 != 0 || (feet % 100 == 0 ? idx.isFalse : idx.isTrue);
                 f.kind = feet % 500 == 0 ? Contour500 : (idx.isTrue || feet % 100 == 0) ? Contour100 : Contour20;
             } else if (water) {
                 f.kind = f.type == 3 ? Water : 0;

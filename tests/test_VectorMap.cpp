@@ -102,6 +102,9 @@ TEST_CASE("Contour lines in meters: 10, 50 and 250")
     }
     // alone in its tile and a hundred in feet as well: that it is no index line tells it
     CHECK(weights({meters(3810)}) == std::vector<int>{1});
+    // zoomed out over low land only 250 and 500 m: 820 and 1640 feet, multiples of 20 both
+    CHECK(weights({meters(250), meters(500)}) == std::vector<int>{3, 3});
+    CHECK(weights({meters(250)}) == std::vector<int>{3});
 }
 
 TEST_CASE("Contour lines: every meter comes back from its rounded feet")
