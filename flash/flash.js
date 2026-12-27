@@ -229,6 +229,8 @@ async function flash(full) {
     progress("flash-progress", 0, 1, "Connecting to the M9");
     transport = new Transport(port, false);
     const loader = new ESPLoader({ transport, baudrate: FLASH_BAUD, romBaudrate: 115200, terminal: loaderTerminal });
+    const intoBootloader = bootloaderReset(port, transport);
+    loader.resetConstructors.classicReset = () => intoBootloader;
     await loader.main();
     const chip = firmware.chip || "ESP32-S3";
     if (!loader.chip.CHIP_NAME.includes(chip)) throw new Error(`this is a ${loader.chip.CHIP_NAME}, not the ${chip} of a ${firmware.board || "ThinkNode M9"}. Nothing was written.`);
@@ -313,6 +315,36 @@ const SETTINGS_MARK = "JXBK1\n";
 let restoreWriting = false; // the restore reached the point of writing to the M9
 let backedUp = false; // a backup of the M9 was saved since the page was opened
 
+// Into the bootloader of the chip. RTS holds the chip in reset, DTR pulls the pin that asks for the bootloader, and
+// asserting both does neither: letting go of the one and pulling the other must come close together. How close they
+// get depends on the computer, so it is done over and over, in the ways that differ, until the chip says it waits.
+function bootloaderReset(port, transport) {
+  const both = (dtr, rts) => port.setSignals({ dataTerminalReady: dtr, requestToSend: rts });
+  const ways = [
+    () => both(true, false),
+    async () => { const first = port.setSignals({ requestToSend: false }); await port.setSignals({ dataTerminalReady: true }); await first; },
+    async () => { const first = port.setSignals({ dataTerminalReady: true }); await port.setSignals({ requestToSend: false }); await first; },
+  ];
+  let asked = 0; // the library asks again when it got no answer: a long try the first time, short ones after it
+  return {
+    async reset() {
+      for (let n = 0, most = asked++ ? 3 : 15; n < most; n++) {
+        transport.flushInput();
+        await both(false, true);
+        await sleep(n % 2 ? 250 : 100);
+        await ways[n % ways.length]();
+        await sleep(n < 9 ? 120 : 500);
+        await both(false, false);
+        await sleep(80);
+        const said = String.fromCharCode(...transport.peek());
+        if (said.includes("waiting for download")) {
+          return;
+        }
+      }
+    },
+  };
+}
+
 // One job with the chip's boot loader at the given speed; the M9 restarts afterwards.
 async function withLoader(baud, bar, what, work) {
   if (busy || !port) return undefined;
@@ -325,6 +357,8 @@ async function withLoader(baud, bar, what, work) {
     progress(bar, 0, 1, "Connecting to the M9");
     transport = new Transport(port, false);
     loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal: loaderTerminal });
+    const intoBootloader = bootloaderReset(port, transport);
+    loader.resetConstructors.classicReset = () => intoBootloader;
     await loader.main();
     const chip = firmware?.chip || "ESP32-S3";
     if (!loader.chip.CHIP_NAME.includes(chip)) throw new Error(`this is a ${loader.chip.CHIP_NAME}, not the ${chip} of a ThinkNode M9. Nothing was done.`);
