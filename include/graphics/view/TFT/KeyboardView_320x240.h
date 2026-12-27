@@ -1058,6 +1058,9 @@ class KeyboardView_320x240 : public MeshtasticView
 
     // Wi-Fi and files
     bool ensureStorage(void);
+    bool askStorage(void);
+    bool cardTask(void);
+    const char *noCardText(void) const;
     void wifiTask(void);
     void applyWifi(void);
     bool wifiConnected(void) const;

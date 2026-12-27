@@ -78,8 +78,13 @@ bool PosixStorage::info(StorageInfo &out)
 
 std::unique_ptr<IFile> PosixStorage::open(const char *path, OpenMode mode)
 {
-    const char *m = mode == OpenMode::Read ? "rb" : mode == OpenMode::Write ? "wb" : "ab";
+    // Append as FatFs has it: it begins at the end, and a seek() after that counts for writing too ("ab" ignores it)
+    const char *m = mode == OpenMode::Read ? "rb" : mode == OpenMode::Write ? "wb" : "r+b";
     FILE *f = fopen(full(path).c_str(), m);
+    if (!f && mode == OpenMode::Append)
+        f = fopen(full(path).c_str(), "wb");
+    if (f && mode == OpenMode::Append)
+        fseeko(f, 0, SEEK_END);
     if (!f)
         return nullptr;
     return std::unique_ptr<IFile>(new PosixFile(f));

@@ -45,7 +45,10 @@ const char *const c_mountAgain = "/mount"; // entry of the file list that mounts
 UploadServer *server = nullptr;
 std::string consentAsked; // computer the question on the screen is about
 uint32_t mountedGeneration = 0; // of the storage when it was mounted
-bool cardLost = false;          // the storage gave the card up: no new tries until asked
+bool cardLost = false;          // the storage gave the card up: tried again by cardTask(), or when asked
+uint8_t cardTries = 0;
+uint32_t cardTriedAt = 0;
+constexpr uint32_t c_cardWaits[] = {2000, 5000, 15000, 60000, 300000}; // ms before each try; the last one stays
 std::vector<std::string> foundNetworks;
 #if defined(ARDUINO_ARCH_ESP32)
 std::string activeSsid, activePassword; // what the connection was started with
@@ -100,14 +103,59 @@ bool KeyboardView_320x240::ensureStorage(void)
     if (storage && mounted && storage->generation() != mountedGeneration) {
         mounted = false;
         cardLost = true;
-        ILOG_WARN("SD card gone; the Files screen mounts it again");
+        cardTries = 0;
+        cardTriedAt = lv_tick_get();
+        ILOG_WARN("SD card gone; it is mounted again in a moment");
     }
-    // a lost card is mounted again only when asked: each try would hold the user interface
+    // a lost card is mounted again by cardTask() or when asked, not here: each try holds the user interface
     if (storage && !mounted && !cardLost) {
         mounted = storage->mount() == IStorage::Status::Ok;
         mountedGeneration = storage->generation();
     }
     return mounted;
+}
+
+/**
+ * For a screen the user opened that needs the card: one that was lost gets one more try at once.
+ */
+bool KeyboardView_320x240::askStorage(void)
+{
+    if (ensureStorage())
+        return true;
+    if (!cardLost)
+        return false;
+    cardLost = false;
+    if (ensureStorage())
+        return true;
+    cardLost = true;
+    cardTriedAt = lv_tick_get();
+    return false;
+}
+
+/**
+ * A card gives wrong answers for a moment now and then (when Wi-Fi draws its most, for one) and is fine after that.
+ * It is mounted again by itself, less and less often. True when it just came back.
+ */
+bool KeyboardView_320x240::cardTask(void)
+{
+    if (storage && mounted && storage->generation() != mountedGeneration)
+        ensureStorage(); // notes that it is gone
+    if (!cardLost || mounted)
+        return false;
+    constexpr size_t last = sizeof(c_cardWaits) / sizeof(c_cardWaits[0]) - 1;
+    if (lv_tick_elaps(cardTriedAt) < c_cardWaits[std::min<size_t>(cardTries, last)])
+        return false;
+    if (cardTries < last)
+        cardTries++;
+    if (!askStorage())
+        return false;
+    ILOG_INFO("SD card mounted again");
+    return true;
+}
+
+const char *KeyboardView_320x240::noCardText(void) const
+{
+    return cardLost ? "The SD card is not responding" : "No SD card";
 }
 
 // -------- Wi-Fi --------

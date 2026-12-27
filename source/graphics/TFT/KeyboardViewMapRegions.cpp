@@ -107,8 +107,8 @@ void KeyboardView_320x240::mapRegionsTile(std::string &value, std::string &sub, 
 
 void KeyboardView_320x240::openMapRegions(bool rescan)
 {
-    if (rescan && !ensureStorage()) {
-        toast("No SD card");
+    if (rescan && !askStorage()) {
+        toast(noCardText());
         return;
     }
     mapregions::setStorage(storage);
@@ -601,6 +601,12 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
 
 void KeyboardView_320x240::regionsTask(void)
 {
+    if (cardTask()) {
+        // the archives of the map were open on the card as it was before
+        regionCount = -1;
+        rechooseMap(mapStyleShown());
+        toast("SD card reconnected");
+    }
     if (!wifiUp) {
         mapregions::suspend(true); // it goes on by itself when Wi-Fi is back
         mapregions::closeTiles();

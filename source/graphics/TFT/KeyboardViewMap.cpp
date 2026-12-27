@@ -731,8 +731,8 @@ void KeyboardView_320x240::openMapMenu(void)
  */
 void KeyboardView_320x240::openMapStyles(void)
 {
-    if (!ensureStorage()) {
-        toast("No SD card");
+    if (!askStorage()) {
+        toast(noCardText());
         return;
     }
     std::vector<std::string> items;

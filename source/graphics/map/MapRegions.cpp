@@ -613,6 +613,14 @@ struct Run {
     uint32_t wait = 0, waitSince = 0; // ms
     uint64_t triedAt = 0;             // how far it was at the last trouble
     std::string trouble;
+    // the card failed: gone on with once it answers again, from the last place where the file was closed, which is
+    // as far as the card surely has it
+    bool noCard = false;
+    uint32_t askedCard = 0;
+    uint64_t safeBytes = 0;
+    Sha256 safeSha;
+    size_t safeEntries = 0;
+    uint32_t safeTile = 0;
     uint32_t files = 0; // of Contournado's area, with those that are on the card already
     // a part of OpenFreeMap
     uint32_t tile = 0;
@@ -639,6 +647,7 @@ struct Half {
     Sha256 sha;
 } half;
 constexpr uint8_t c_tries = 8;       // in a row without getting on
+constexpr uint64_t c_safeEvery = 8 * 1000 * 1000; // bytes between two places where the file is closed
 constexpr uint32_t c_longWait = 60000; // ms, the longest pause between two of them
 std::string lastMessage;
 std::vector<Area> queue; // the areas still to come
@@ -736,6 +745,58 @@ bool again(const std::string &error)
     ILOG_WARN("map download: %s: %s, again in %u s", run.name.c_str(), error.c_str(), (unsigned)(run.wait / 1000));
 #endif
     return true;
+}
+
+// a write failed: true when the download goes on once the card answers, false when the card is full
+bool cardFailed(void)
+{
+    StorageInfo info;
+    const bool answers = store->info(info);
+    if (answers && info.statsValid && info.free < 2000000)
+        return false;
+    run.out.reset();
+    if (run.source == "openfreemap") {
+        run.entries.resize(run.safeEntries);
+        run.dataBytes = run.safeBytes;
+        run.tile = std::max(run.safeTile, run.jobs[0].first);
+        run.done = run.tile - run.jobs[0].first;
+    } else {
+        const Job &job = run.jobs[run.job];
+        half.path = job.path, half.sha256 = job.sha256;
+        half.written = run.safeBytes, half.sha = run.safeSha;
+        run.done -= std::min(run.done, run.written);
+        run.written = 0;
+    }
+    run.triedAt = run.done;
+    if (!again("SD card not responding"))
+        return false;
+    if (!answers) {
+        run.noCard = true;
+        run.askedCard = lv_tick_get();
+        run.tries = 0;
+    }
+    return true;
+}
+
+// the file is closed and opened again: what came until here is on the card, whatever happens to it next
+bool keepSafe(const std::string &part)
+{
+    run.out.reset();
+    run.out = store->open(part.c_str(), OpenMode::Append);
+    return run.out != nullptr;
+}
+
+// goes on writing at that place; what a failed card has behind it is written over
+bool openAt(const std::string &part, uint64_t at)
+{
+    auto there = store->open(part.c_str(), OpenMode::Read);
+    const bool enough = there && there->size() >= at;
+    there.reset();
+    if (enough)
+        run.out = store->open(part.c_str(), OpenMode::Append);
+    if (run.out && !run.out->seek(at))
+        run.out.reset();
+    return run.out != nullptr;
 }
 
 bool waiting(void)
@@ -983,12 +1044,33 @@ bool stepTile(void)
     Job &job = run.jobs[0];
     if (waiting())
         return true;
+    if (!run.out) { // the card is back
+        if (!openAt(run.partPath + ".part", pmtiles::HEADER_BYTES + run.dataBytes)) {
+            const uint8_t blank[pmtiles::HEADER_BYTES] = {};
+            run.entries.clear();
+            run.dataBytes = run.safeBytes = 0;
+            run.safeEntries = 0;
+            run.tile = run.safeTile = job.first;
+            run.done = 0;
+            run.out = store->open((run.partPath + ".part").c_str(), OpenMode::Write);
+            if (!run.out || run.out->write(blank, sizeof(blank)) != (int32_t)sizeof(blank)) {
+                if (cardFailed())
+                    return true;
+                fail("the SD card is full or not responding");
+                return false;
+            }
+        }
+    }
     // no connection for a long while: the part ends with the tiles it has, and the next one continues there
     const bool early = run.tries > c_tries;
     if (run.tile >= job.last || run.dataBytes >= c_partBytes || early) {
         // done: the part ends here, the next begins where it stopped
+        const uint32_t lastTile = job.last;
         job.last = run.tile;
         if (!closePart()) {
+            job.last = lastTile;
+            if (!early && cardFailed())
+                return true;
             fail("could not write to the SD card");
             return false;
         }
@@ -1043,6 +1125,8 @@ bool stepTile(void)
             return false;
         }
         if (run.out->write(tile.data(), (uint32_t)tile.size()) != (int32_t)tile.size()) {
+            if (cardFailed())
+                return true;
             fail("the SD card is full or not responding");
             return false;
         }
@@ -1054,6 +1138,17 @@ bool stepTile(void)
     run.trouble.clear();
     run.tile++;
     run.done++;
+    if (run.tile % 100 == 0) {
+        if (!keepSafe(run.partPath + ".part")) {
+            if (cardFailed())
+                return true;
+            fail("the SD card is full or not responding");
+            return false;
+        }
+        run.safeEntries = run.entries.size();
+        run.safeBytes = run.dataBytes;
+        run.safeTile = run.tile;
+    }
     return true;
 }
 
@@ -1069,12 +1164,7 @@ bool stepFile(uint32_t budgetMs)
             const std::string part = job.path + ".part";
             run.written = 0;
             if (half.path == job.path && half.sha256 == job.sha256 && half.written <= job.bytes) {
-                auto there = store->open(part.c_str(), OpenMode::Read);
-                const bool same = there && there->size() == half.written;
-                there.reset();
-                if (same)
-                    run.out = store->open(part.c_str(), OpenMode::Append);
-                if (run.out) {
+                if (half.written && openAt(part, half.written)) {
                     run.sha = half.sha;
                     run.written = half.written;
                     run.done += run.written;
@@ -1091,9 +1181,13 @@ bool stepFile(uint32_t budgetMs)
                 run.sha.reset();
             }
             if (!run.out) {
+                if (cardFailed())
+                    return true;
                 fail("cannot write to the SD card");
                 return false;
             }
+            run.safeBytes = run.written;
+            run.safeSha = run.sha;
         }
         if (run.written < job.bytes && !get.begin(job.url, error, job.bytes - run.written, run.written)) {
             const bool whole = run.written && (error == "Answer 416" || error == "Answer 200");
@@ -1163,6 +1257,8 @@ bool stepFile(uint32_t budgetMs)
             return false;
         }
         if (run.out->write(buffer.data(), (uint32_t)n) != n) {
+            if (cardFailed())
+                return true;
             fail("the SD card is full or not responding");
             return false;
         }
@@ -1171,6 +1267,16 @@ bool stepFile(uint32_t budgetMs)
         run.trouble.clear();
         const uint64_t before = run.done;
         run.done += (uint64_t)n;
+        if (run.written - run.safeBytes >= c_safeEvery) {
+            if (!keepSafe(job.path + ".part")) {
+                if (cardFailed())
+                    return true;
+                fail("the SD card is full or not responding");
+                return false;
+            }
+            run.safeBytes = run.written;
+            run.safeSha = run.sha;
+        }
         if (run.total && before * 20 / run.total != run.done * 20 / run.total)
             ILOG_INFO("map download: %s, %s, %u%% of %u MB", run.name.c_str(), job.label.c_str(), (unsigned)(run.done * 100 / run.total),
                       (unsigned)(run.total >> 20));
@@ -1638,6 +1744,16 @@ bool step(void)
 {
     if (!run.active || !store)
         return false;
+    if (run.noCard) {
+        StorageInfo info;
+        if (lv_tick_elaps(run.askedCard) < 2000)
+            return true;
+        run.askedCard = lv_tick_get();
+        if (!store->info(info))
+            return true;
+        run.noCard = false;
+        run.wait = 0;
+    }
     if (run.source == "openfreemap")
         stepTile();
     else
