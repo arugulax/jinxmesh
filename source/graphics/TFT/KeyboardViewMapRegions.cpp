@@ -6,6 +6,7 @@
 #include "util/BoxNeighbors.h"
 #include "util/ILog.h"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <set>
@@ -33,6 +34,9 @@ uint32_t nextTried = 0;          // when the next area of the queue was last beg
 int regionCount = -1; // regions on the card, for the tile; -1: not read yet
 bool wasRunning = false;
 bool wasDeleting = false;
+uint32_t deleteAgain = 0;             // when a deletion the card refused is tried once more; 0: not
+uint8_t deleteTries = 0;
+std::atomic<bool> cardAtWork{false}; // read by the task that puts the processor to sleep
 uint32_t cardSeen = 0; // the mount of the card on which a deletion begun before was looked for
 uint32_t shownAt = 0;         // when the list was last brought up to date
 
@@ -628,11 +632,25 @@ void KeyboardView_320x240::regionsTask(void)
             cardSeen = storage->generation() + 1;
             mapcard::resume(*storage);
         }
+        if (deleteAgain && (int32_t)(lv_tick_get() - deleteAgain) >= 0) {
+            deleteAgain = 0;
+            mapcard::resume(*storage);
+        }
         mapcard::step(*storage, c_deleteFor);
     }
     const bool deleting = mapcard::progress().running;
-    if (wasDeleting && !deleting && mapcard::progress().failed)
-        toast("The card would not delete some map files", 4000);
+    if (wasDeleting && !deleting) {
+        // one bad answer of the card is not the end of it: some more tries, from where it stopped
+        if (mapcard::progress().files > 50)
+            deleteTries = 0;
+        if (!mapcard::progress().failed)
+            deleteTries = 0;
+        else if (++deleteTries <= 5)
+            deleteAgain = (lv_tick_get() + 10000) | 1;
+        else
+            toast("The card would not delete some files", 4000);
+    }
+    cardAtWork = deleting || deleteAgain;
     // the list, while it shows, follows the work: once a second, and at once when it starts or ends
     const bool changed = wasRunning != running || wasDeleting != deleting;
     if ((changed || ((running || deleting) && lv_tick_elaps(shownAt) > 1000)) && menu == Menu::Pick &&
@@ -646,6 +664,15 @@ void KeyboardView_320x240::regionsTask(void)
         dirty = true;
     wasRunning = running;
     wasDeleting = deleting;
+}
+
+/**
+ * Asked by the firmware before the processor sleeps: asleep in the middle of it, the card answers with errors, and the
+ * thousands of files of a deleted map would take days of short waking moments. A download keeps it awake by its Wi-Fi.
+ */
+extern "C" bool jinxmesh_card_at_work(void)
+{
+    return cardAtWork;
 }
 
 #endif

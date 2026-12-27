@@ -7,7 +7,7 @@
 
 /**
  * A small JSON reader for the map catalogs (Contournado's lists, OpenFreeMap's TileJSON): the whole text in,
- * a tree out. Numbers are doubles; \u escapes outside ASCII become '?'.
+ * a tree out. Numbers are doubles; \u escapes become UTF-8.
  */
 namespace minijson
 {
@@ -94,9 +94,28 @@ class Parser
                 case 'u': {
                     if (end - p < 5)
                         return false;
-                    const long code = strtol(std::string(p + 1, 4).c_str(), nullptr, 16);
-                    out += code > 0 && code < 128 ? (char)code : '?';
+                    uint32_t code = (uint32_t)strtoul(std::string(p + 1, 4).c_str(), nullptr, 16);
                     p += 4;
+                    // a character past the first 65536 comes as two of these
+                    if (code >= 0xD800 && code < 0xDC00 && end - p > 6 && p[1] == '\\' && p[2] == 'u') {
+                        const uint32_t low = (uint32_t)strtoul(std::string(p + 3, 4).c_str(), nullptr, 16);
+                        if (low >= 0xDC00 && low < 0xE000) {
+                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            p += 6;
+                        }
+                    }
+                    if (!code || (code >= 0xD800 && code < 0xE000)) {
+                        out += '?';
+                    } else if (code < 0x80) {
+                        out += (char)code;
+                    } else {
+                        if (code >= 0x10000)
+                            out += (char)(0xF0 | code >> 18);
+                        if (code >= 0x800)
+                            out += (char)(code >= 0x10000 ? 0x80 | (code >> 12 & 0x3F) : 0xE0 | code >> 12);
+                        out += (char)(code >= 0x800 ? 0x80 | (code >> 6 & 0x3F) : 0xC0 | code >> 6);
+                        out += (char)(0x80 | (code & 0x3F));
+                    }
                     break;
                 }
                 default:

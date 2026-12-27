@@ -240,8 +240,8 @@ void KeyboardView_320x240::wifiTask(void)
 
 #if defined(ARDUINO_ARCH_ESP32)
     // A Wi-Fi link costs more than everything else together and keeps the processor from sleeping. Behind a dark
-    // screen only the upload page uses it; without that the link goes and comes back with the screen.
-    if (wifiStarted && screenOff && !uploading && !scanning && lv_tick_elaps(screenOffAt) >= c_wifiParkTime) {
+    // screen only the upload page and a map download use it; without those the link goes and comes back with the screen.
+    if (wifiStarted && screenOff && !uploading && !scanning && !mapregions::progress().busy() && lv_tick_elaps(screenOffAt) >= c_wifiParkTime) {
         wifiParked = true;
         applyWifi();
     }
