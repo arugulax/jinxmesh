@@ -204,6 +204,9 @@ bool doPreflightSleep(bool deepSleep)
         return true;
 }
 
+// of the keyboard view (device-ui), where that is built in
+extern "C" bool jinxmesh_card_at_work(void) __attribute__((weak));
+
 /**
  * Light sleep stops the CPU, not what the CPU was in the middle of. Two things are worth staying up for:
  *
@@ -228,6 +231,9 @@ bool lightSleepHeldOff()
 #endif
     // a file is coming in over the serial console: asleep, the processor would stop answering in the middle
     if (jinxFilesActive())
+        return true;
+    // the display's task deletes a folder of thousands of files from the card
+    if (jinxmesh_card_at_work && jinxmesh_card_at_work())
         return true;
     // A packet that waits for its acknowledgment is sent again after some seconds, by a timer that does not run
     // while the processor sleeps. With a wait of a minute before sleep that hardly mattered; with seconds it does.
