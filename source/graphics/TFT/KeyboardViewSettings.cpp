@@ -585,7 +585,7 @@ void KeyboardView_320x240::renderTakeover(void)
             for (int n = 0; n < 3; n++) {
                 lv_obj_t *pill = box(panel, x0 + n * (w + gap), y, w, 32, n == chooserPick ? c_focusTint : c_raised);
                 focusFrame(pill, n == chooserPick, 6);
-                lv_obj_center(label(pill, 0, 0, 0, font16, n == chooserPick ? c_focus : c_text, names[n]));
+                lv_obj_center(label(pill, 0, 0, 0, font12, n == chooserPick ? c_focus : c_text, names[n]));
             }
             char hint[64];
             if (chooserHeld) {
