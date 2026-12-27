@@ -246,6 +246,36 @@ async function resetDevice(device) {
   tool(`device ${device.id}: reset`);
 }
 
+// Into the bootloader of the chip. RTS holds the chip in reset, DTR pulls the pin that asks for the bootloader, and
+// asserting both does neither: letting go of the one and pulling the other must come close together. How close they
+// get depends on the computer, so it is done over and over, in the ways that differ, until the chip says it waits.
+function bootloaderReset(port, transport) {
+  const both = (dtr, rts) => port.setSignals({ dataTerminalReady: dtr, requestToSend: rts });
+  const ways = [
+    () => both(true, false),
+    async () => { const first = port.setSignals({ requestToSend: false }); await port.setSignals({ dataTerminalReady: true }); await first; },
+    async () => { const first = port.setSignals({ dataTerminalReady: true }); await port.setSignals({ requestToSend: false }); await first; },
+  ];
+  return {
+    async reset() {
+      for (let n = 0; n < 15; n++) {
+        transport.flushInput();
+        await both(false, true);
+        await sleep(n % 2 ? 250 : 100);
+        await ways[n % ways.length]();
+        await sleep(n < 9 ? 120 : 500);
+        await both(false, false);
+        await sleep(80);
+        const said = String.fromCharCode(...transport.peek());
+        if (said.includes("waiting for download")) {
+          tool(`in the bootloader at try ${n + 1}`);
+          return;
+        }
+      }
+    },
+  };
+}
+
 // Hand the port to esptool-js for one job, then give it back to the monitor if that was running.
 async function withLoader(device, baud, work) {
   const monitored = device.state === "open" ? device.baud : 0;
@@ -256,6 +286,7 @@ async function withLoader(device, baud, work) {
   const transport = new Transport(device.port, false);
   try {
     const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal: loaderTerminal });
+    loader.resetConstructors.classicReset = () => bootloaderReset(device.port, transport);
     await loader.main();
     const result = await work(loader);
     await loader.after("hard_reset");
