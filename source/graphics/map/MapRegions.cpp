@@ -3,6 +3,7 @@
 #include "graphics/map/TlsRoots.h"
 #include "graphics/map/pmtiles.hpp"
 #include "util/ILog.h"
+#include "util/MemoryRoom.h"
 #include "util/MiniJson.h"
 #include "util/Sha256.h"
 #include "lvgl.h"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -309,8 +311,26 @@ class Get
     bool text(const std::string &url, std::string &out, size_t most, std::string &error)
     {
         out.clear();
+        return each(url, most, error, [&out, &error](const char *data, size_t n) {
+            if (out.size() + n > out.capacity()) {
+                // in steps of its own: doubling asks for the most just when there is the least
+                const size_t more = out.size() + std::max(n, std::min<size_t>(std::max<size_t>(out.size(), 4096), 64 * 1024));
+                if (!memoryRoom(more)) {
+                    error = "Out of memory";
+                    return false;
+                }
+                out.reserve(more);
+            }
+            out.append(data, n);
+            return true;
+        });
+    }
+    // the whole answer, a piece at a time to take, which returns false (and says why in error) to end it
+    bool each(const std::string &url, size_t most, std::string &error, const std::function<bool(const char *, size_t)> &take)
+    {
         if (!begin(url, error, most))
             return false;
+        size_t sum = 0;
 
         uint8_t buffer[1024];
         // a small answer is here within the minute; one that trickles in byte by byte would hold the caller
@@ -327,9 +347,13 @@ class Get
                 break;
             if (n == 0)
                 continue; // read() slept a little
-            out.append((const char *)buffer, n);
-            if (out.size() > most) {
+            sum += (size_t)n;
+            if (sum > most) {
                 error = "Answer too long";
+                end();
+                return false;
+            }
+            if (!take((const char *)buffer, (size_t)n)) {
                 end();
                 return false;
             }
@@ -1264,6 +1288,29 @@ bool update(const Installed &region, std::string &error)
     }
     error = region.area + " is no longer in Contournado's list";
     return false;
+}
+
+bool fetchTo(IStorage &storage, const std::string &path, const std::string &url, size_t most, std::string &error, bool *gone)
+{
+    Get one;
+    std::unique_ptr<IFile> file;
+    const bool ok = one.each(url, most, error, [&](const char *data, size_t n) {
+        if (!file)
+            file = storage.open(path.c_str(), OpenMode::Write);
+        if (file && file->write(data, (uint32_t)n) == (int32_t)n)
+            return true;
+        error = "The card is full or failed";
+        return false;
+    });
+    if (ok && !file)
+        file = storage.open(path.c_str(), OpenMode::Write); // an empty answer is an empty file
+    const bool there = file != nullptr;
+    file.reset();
+    if (!ok && there)
+        storage.remove(path.c_str());
+    if (gone)
+        *gone = !ok && (error == "Answer 204" || error == "Answer 404");
+    return ok && there;
 }
 
 bool fetch(const std::string &url, std::string &out, size_t most, std::string &error, bool *gone)

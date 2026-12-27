@@ -1,5 +1,6 @@
 #include "graphics/map/VectorTileService.h"
 #include "util/ILog.h"
+#include "util/MemoryRoom.h"
 #include "util/MvtArchive.h"
 #include "graphics/map/MapRegions.h"
 #include "util/Gunzip.h"
@@ -184,7 +185,9 @@ std::string cachePath(uint8_t z, uint32_t x, uint32_t y)
 }
 
 // the cached tile, unpacked; an empty file is a tile with nothing in it (sea, nothing mapped)
-bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out);
+// there: the file is on the card, whether or not it could be read
+bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out, bool &there);
+void waitWith(uint64_t key);
 
 // Hillshade. Each elevation tile is turned once into a grid of shades, one a pixel (-90 darker .. +35 lighter),
 // kept in memory and on the card beside the elevation archives (<maps>/elevation/shade/z/x/y.bin); a map tile then
@@ -988,10 +991,13 @@ bool VectorTileService::loadMvt(const char *name, void *img)
     const uint8_t cz = (uint8_t)std::min<uint32_t>(z, c_onlineMaxZoom);
     const uint32_t cx = x >> (z - cz), cy = y >> (z - cz);
     bool found = false;
-    if (!onlineFolder.empty() && cachedTile(cz, cx, cy, mvtBytes)) {
+    bool there = false;
+    if (!onlineFolder.empty() && cachedTile(cz, cx, cy, mvtBytes, there)) {
         tz = cz, tx = cx, ty = cy;
         found = true;
     }
+    else if (there)
+        waitWith(tileKey(cz, cx, cy)); // no memory for it just now: not asked for over and over
     if (!found)
         found = baseTiles.tile((uint8_t)z, x, y, mvtBytes, tz, tx, ty);
     if (onlineOn && !onlineFolder.empty() && (!found || tz < cz)) {
@@ -1212,15 +1218,30 @@ bool VectorTileService::save(const char *name, void *img, size_t len)
 
 namespace
 {
-bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
+// a tile that did not come, or cannot be drawn now: left alone for a while
+void waitWith(uint64_t key)
 {
+    std::lock_guard<std::mutex> guard(fetchLock);
+    // Each entry is a small block of internal RAM: the ones past their pause go, and a long time without
+    // an uplink cannot pile up more than a few hundred.
+    for (auto it = fetchFailed.begin(); it != fetchFailed.end();)
+        it = lv_tick_elaps(it->second) > c_fetchPause ? fetchFailed.erase(it) : std::next(it);
+    if (fetchFailed.size() >= 256)
+        fetchFailed.clear();
+    fetchFailed[key] = lv_tick_get();
+}
+
+bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out, bool &there)
+{
+    there = false;
     if (onlineFolder.empty() || !store)
         return false;
     auto file = store->open(cachePath(z, x, y).c_str(), OpenMode::Read);
     if (!file)
         return false;
     const uint64_t size = file->size();
-    if (size > 4u * 1024 * 1024)
+    there = true;
+    if (size > 4u * 1024 * 1024 || (size > out.capacity() && !memoryRoom((size_t)size)))
         return false;
     // the size is the file's: when the memory is not there for it, that is no tile, rather than an abort
 #if defined(__cpp_exceptions)
@@ -1239,7 +1260,12 @@ bool cachedTile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &out)
         uint8_t *plain = decompressGzip(out.data(), out.size(), plainSize);
         if (!plain)
             return false;
-        bool kept = true;
+        std::vector<uint8_t>().swap(out); // the packed one goes first: there may be no room for all three
+        bool kept = memoryRoom(plainSize);
+        if (!kept) {
+            lv_free(plain);
+            return false;
+        }
 #if defined(__cpp_exceptions)
         try {
             out.assign(plain, plain + plainSize);
@@ -1288,23 +1314,6 @@ bool VectorTileService::fetchTile(const char *name)
     const std::string path = base + "/cache/" + std::to_string(cz) + "/" + std::to_string(cx) + "/" + std::to_string(cy) + ".pbf";
     if (store->exists(path.c_str()))
         return true; // another tile of the screen brought it
-    std::string url, error, body;
-    bool gone = false;
-    if (!mapregions::openFreeMapTiles(url, error) ||
-        (!mapregions::fetch(mapregions::expandTile(url, cz, cx, cy), body, 4u * 1024 * 1024, error, &gone) && !gone)) {
-        ILOG_DEBUG("OpenFreeMap tile %u/%u/%u: %s", (unsigned)cz, (unsigned)cx, (unsigned)cy, error.c_str());
-        std::lock_guard<std::mutex> guard(fetchLock);
-        // Each entry is a small block of internal RAM: the ones past their pause go, and a long time without
-        // an uplink cannot pile up more than a few hundred.
-        for (auto it = fetchFailed.begin(); it != fetchFailed.end();)
-            it = lv_tick_elaps(it->second) > c_fetchPause ? fetchFailed.erase(it) : std::next(it);
-        if (fetchFailed.size() >= 256)
-            fetchFailed.clear();
-        fetchFailed[tileKey(cz, cx, cy)] = lv_tick_get();
-        return false;
-    }
-    if (gone)
-        body.clear();
     // z/x/y below the folder, each made once
     std::string folder = base + "/cache";
     store->mkdir(folder.c_str());
@@ -1312,13 +1321,22 @@ bool VectorTileService::fetchTile(const char *name)
         folder += "/" + std::to_string(part);
         store->mkdir(folder.c_str());
     }
+    // straight to the card: far out a tile is half a megabyte, which this memory need not have in one piece
     const std::string part = path + ".part";
-    {
-        auto file = store->open(part.c_str(), OpenMode::Write);
-        if (!file || (!body.empty() && file->write(body.data(), (uint32_t)body.size()) != (int32_t)body.size()))
+    std::string url, error;
+    bool gone = false;
+    if (!mapregions::openFreeMapTiles(url, error) ||
+        (!mapregions::fetchTo(*store, part, mapregions::expandTile(url, cz, cx, cy), 4u * 1024 * 1024, error, &gone) && !gone)) {
+        ILOG_DEBUG("OpenFreeMap tile %u/%u/%u: %s", (unsigned)cz, (unsigned)cx, (unsigned)cy, error.c_str());
+        waitWith(tileKey(cz, cx, cy));
+        return false;
+    }
+    if (gone) {
+        auto file = store->open(part.c_str(), OpenMode::Write); // empty: nothing is there, and it is not asked for again
+        if (!file)
             return false;
     }
     store->rename(part.c_str(), path.c_str());
-    ILOG_DEBUG("OpenFreeMap tile %u/%u/%u fetched, %u bytes", (unsigned)cz, (unsigned)cx, (unsigned)cy, (unsigned)body.size());
+    ILOG_DEBUG("OpenFreeMap tile %u/%u/%u fetched", (unsigned)cz, (unsigned)cx, (unsigned)cy);
     return true;
 }

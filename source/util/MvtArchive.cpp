@@ -1,6 +1,7 @@
 #include "util/MvtArchive.h"
 #include "util/Gunzip.h"
 #include "util/ILog.h"
+#include "util/MemoryRoom.h"
 #include "lvgl.h"
 #include <cstring>
 #include <new>
@@ -51,7 +52,7 @@ bool MvtArchive::covers(double south, double west, double north, double east) co
 
 bool MvtArchive::directory(uint64_t offset, uint32_t length, pmtiles::directory &out)
 {
-    if (!length || length > c_maxDirectory)
+    if (!length || length > c_maxDirectory || !memoryRoom(length))
         return false;
     std::vector<uint8_t> raw;
     try {
@@ -88,7 +89,7 @@ bool MvtArchive::tile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &o
             return false;
         if (entry.run_length > 0) {
             // the tile itself
-            if (entry.length > c_maxTile)
+            if (entry.length > c_maxTile || !memoryRoom(entry.length))
                 return false;
             std::vector<uint8_t> raw;
             try {
@@ -107,7 +108,12 @@ bool MvtArchive::tile(uint8_t z, uint32_t x, uint32_t y, std::vector<uint8_t> &o
             uint8_t *plain = decompressGzip(raw.data(), raw.size(), size);
             if (!plain)
                 return false;
-            bool kept = true;
+            std::vector<uint8_t>().swap(raw); // the packed one goes first
+            bool kept = memoryRoom(size);
+            if (!kept) {
+                lv_free(plain);
+                return false;
+            }
             try {
                 out.assign(plain, plain + size);
             } catch (const std::bad_alloc &) {
