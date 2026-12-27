@@ -43,10 +43,10 @@ as they are, and every member needs the same ones, as for any channel.
 | TAK mode | On or off |
 | My team color | One of the fourteen colors of TAK |
 | My role | Team member, team lead, HQ, sniper, medic, forward observer, RTO, K9 |
-| Team channel | The channel position, alarms, and chat go out on; whoever has it is on the team. With "The first that shares my position" it is that channel, with its precision. The row turns orange when the channel shares no position: then no one sees the device |
+| Team channel | The channel position, alarms, and chat go out on; whoever has it is on the team. With "First channel that shares my position" it is that channel, with its precision. The row turns orange when the channel shares no position: then no one sees the device |
 | Invite a node | Sends the team to one other device (below) |
 | QR code for phones | The team's channel as a QR code for the Meshtastic app |
-| Save the team to the card, Load a team from the card | The team as a file (below) |
+| Save team to SD card, Load team from SD card | The team as a file (below) |
 
 The callsign is the device's long name (Settings, Device).
 
@@ -97,8 +97,8 @@ kept like any other message.
   arrives with such a key is offered as a plain channel, not as a team.
 - **A phone: QR code for phones.** Scan it with the Meshtastic app, then use ATAK with the Meshtastic plugin
   or the app's own TAK support.
-- **Several devices at a desk: the card.** "Save the team to the card" writes `/apps/team/team.cfg`; copy the
-  file to the other device's card and choose "Load a team from the card" there. The file holds the key of the
+- **Several devices at a desk: the card.** "Save team to SD card" writes `/apps/team/team.cfg`; copy the
+  file to the other device's card and choose "Load team from SD card" there. The file holds the key of the
   channel: whoever has it has the team.
 
 Leaving a team is switching TAK mode off, and removing the channel when the device is to forget it. Someone

@@ -291,7 +291,7 @@ Where things are kept, below `~/.cache/m9-tiles` (`M9_TILES` names another place
 
 Ways to copy (the card is built in): the device's upload page over Wi-Fi (about 300 kB a second),
 or the cable (about 3.5 MB a minute). `REFERENCE.md` has the details. The upload page asks on the device
-"Take files from <address>?" and is not encrypted: use it on a trusted network. Names with a `~` and a
+"Accept files from <address>?" and is not encrypted: use it on a trusted network. Names with a `~` and a
 digit are refused. A map downloaded by the device itself over https is accepted only when the server's
 certificate checks out; "The server's certificate could not be checked" points to a captive portal, a
 filter that intercepts https, or another network problem, and another network is the thing to try.

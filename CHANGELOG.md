@@ -6,6 +6,13 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+- Map downloads survive a bad connection. A connection that fails is tried again and the file picks up where it
+  stopped; Wi-Fi that drops pauses the download. The finished files of a region are kept across a restart, and
+  "Continue" fetches the rest. Checked against a test server that cuts connections, not yet on a device.
+- The online map closes its connection when the Map tab is left, so that a download has the memory for its own.
+- A Wi-Fi password shows while it is typed; Up hides it.
+- Clearer wording on all screens. Long messages and notes wrap inside the screen.
+
 ## 2026-12-04
 
 Builds: JinxMesh for Meshtastic `2026-12-04-1608`, JinxMesh for MeshCore `2026-12-04-1610`, JinxMesh for Reticulum

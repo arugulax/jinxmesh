@@ -141,7 +141,7 @@ Home" or "Remove from Home". On a full Home it asks which tile should make room.
   on the map (only the nodes heard on this channel), Channel settings, Search messages, Delete
   the messages.
 - OK held on a direct chat: Mark as read, Pin to top, Quick reply, Mute, Node details, Search
-  messages, Delete the chat.
+  messages, Delete chat.
 
 **Pinned chats** lead the list in the order you put them. New messages do not reorder them. A
 pinned chat offers Unpin, Move up and Move down in its menu, and the menu stays open so you can
@@ -155,7 +155,7 @@ messages come first, then the most recent.
   draft, Del removes a pending quote.
 - OK held on a picked message: Reply, React, Details.
 - OK held in the composer (or the Preset key): quick replies, sent right away; your draft stays.
-  The same list ends with "Emergency message (MECP)" and "Change this list".
+  The same list ends with "Emergency message (MECP)" and "Edit this list".
 - Drafts are kept per chat, up to 200 bytes. Each chat keeps 1,000 messages across restarts.
 
 **How far your message got.** Under your own messages a short status shows: "sending", "sent to
@@ -183,8 +183,8 @@ nodes** puts a green ring around both, so your own devices stand out.
 or why it failed. You can leave it with BACK; the answer shows when it comes.
 
 **Ping** asks the node for its position and goes out with the hop limit of Settings > Radio, so it
-crosses relays. Any answer counts: "... is reachable", or "... is reachable (it shares no position)"
-when the node answers that it has none to give. "... did not answer" means nothing came back. On a
+crosses relays. Any answer counts: "... is reachable", or "... is reachable (position not shared)"
+when the node answers that it has none to give. "... did not respond" means nothing came back. On a
 public channel a stock relay can drop the answer as a repeat of the node's last position report; on a
 private channel that does not happen.
 
@@ -208,7 +208,7 @@ a lower zoom level, Follow or Free, and Online while tiles are being fetched. Th
 right shows the node you are looking at with its distance, or how many nodes are on the map.
 
 **The map menu (OK held):** the target node, Show (the view), Map style, Layers, Drop a waypoint
-here, Waypoints, Show or hide my trail, Clear my trail, Fetch missing tiles over Wi-Fi.
+here, Waypoints, Show or hide my trail, Clear my trail, Download missing tiles over Wi-Fi.
 
 **Map styles.** Every folder below `/maps` on the SD card is a map style, and Map style lists
 them. There are two kinds:
@@ -226,23 +226,37 @@ background.
 Map style marks the style in use with ">" and "in use".
 
 **Maps, the map manager.** Settings > Maps, or the Maps tile, lists the regions you downloaded and
-every other map on the card with its kind and size. A loose tile set shows no size. The ">" marks
+every other map on the card with its kind and size. A set of individual tiles shows no size. The ">" marks
 the one on the map, and the title shows the free space on the card. A map that is no region offers
 **Show on the map** and **Delete**. Every deletion asks first. **Delete all maps** asks "Are you
 sure?" and removes every map, contour line, and hillshade, but leaves towns, roads, and waypoints.
 Nothing is deleted while a map download runs: stop the download first.
 
 A deleted map is gone from the list at once. Its files are cleared in the background, which can
-take minutes for thousands of loose tiles. Maps shows "Deleting: N files so far" meanwhile, and the
-work goes on after a restart. Until it is done, the files lie in the folder `/.deleted` on the card
+take minutes for thousands of individual tiles. Maps shows "Deleting: N files so far" meanwhile, and the
+work continues after a restart. Until it is done, the files lie in the folder `/.deleted` on the card
 and still take up space.
+
+**Downloading maps.** This needs Wi-Fi and a card. Settings > Maps offers:
+
+- **Download a region:** contour lines and hillshade of a state or province, from Contournado. With town data and a
+  position, the state you are in comes first ("Here: ..."), unless you have it already. After you pick a region, its
+  neighbors are offered: OK marks the ones you also want. They download one after another. A region's OpenFreeMap map
+  comes in parts of up to 50 MB, each started by you.
+- **Map, 25 miles around <town>:** the OpenFreeMap map of the area around you, as one download. It is offered when your
+  position is known and no map on the card covers it.
+
+A download continues behind a dark screen and pauses while the Map tab is open. When Wi-Fi drops, Maps says "Wi-Fi
+disconnected" and the download continues by itself once it is back. Other trouble with the connection is tried again for
+some minutes. After that the region is listed as "Paused": open it and choose **Continue**. A restart or **Stop** keeps
+the files of a region that are complete ("3 of 10 files"), and **Continue** in the region's menu fetches the rest.
 
 **Views.** A view limits which nodes the map shows: all nodes, your favorites, or the nodes heard
 on one channel. The radio keeps no member list for a channel, so a channel view shows nodes that
 have been *heard* on that channel. Someone who has the channel and has sent nothing does not
 appear until they do. Your own position, trail and waypoints are in every view.
 
-**Waypoints.** "Drop a waypoint here" asks for a name, then whether to keep it on this device or
+**Waypoints.** "Add a waypoint here" asks for a name, then whether to keep it on this device or
 share it on a channel. Waypoints sent by others, including from a paired phone, are added to the
 list. From the Waypoints list you can show one on the map, navigate to it, or delete it. A waypoint
 this device shared on a channel offers **Delete for everyone** (the others on that channel drop it
@@ -272,7 +286,7 @@ screen tells you where it goes.
 - **A node:** hold OK on it anywhere, then "Navigate to last reported position". You are offered
   a straight line (the arrow), by road, or on foot.
 - **Anything else:** press OK in Navigate while no route is active. The choices are Coordinates,
-  A waypoint, A saved route, and Plan a route of several stops.
+  A waypoint, Saved route, and Plan a route with several stops.
 - **Coordinates** are typed as decimal degrees, latitude first, for example `44.2601, -72.5754`
   or `44.2601 N 72.5754 W`.
 
@@ -283,8 +297,8 @@ screen tells you where it goes.
 - OK switches between the next turn and the list of all turns.
 - The route is drawn as a line on the map.
 - If you stay off the route for 8 seconds (70 m by car, 40 m on foot), a new route is found.
-- OK held: Show on the map, Route again, Switch between driving and on foot, Straight line,
-  Next stop, Back to the stop before, Somewhere else, End navigation.
+- OK held: Show on the map, Recalculate route, Switch between driving and on foot, Straight line,
+  Next stop, Previous stop, Other destination, End navigation.
 - BACK leaves the screen; the route stays until you end it.
 
 **Routes of several stops.** A route can have up to 1,024 stops. In the planner you add stops by
@@ -339,12 +353,11 @@ Writing takes four steps. BACK or Left goes one step back and keeps everything.
 3. **Details,** all optional: number of people, your position, the time, a call sign (remembered
    for next time), a reference, how long until you arrive, and a note. The top line counts bytes
    out of 200; only the note is ever cut.
-4. **Check and send:** the card as a receiver sees it and the exact line that goes on air. "To"
+4. **Review and send:** the card as a receiver sees it and the exact line that goes on air. "To"
    starts on the public channel, or on the chat you came from. For Urgent and Mayday you must
    hold OK to send, so a slip cannot raise an alarm.
 
-On a received card, OK held offers Show on the map, Point to it, Answer: Acknowledged, Answer
-with other phrases, and The line as it was sent.
+On a received card, OK held offers Show on the map, Show direction, Answer: Acknowledged, Reply with other phrases, and View original message.
 
 An Urgent or Mayday message that is not a drill alerts and wakes the screen even in a muted chat,
 unless the alert mode is Silent. Nothing is ever sent without a key press; there is no automatic
@@ -388,7 +401,7 @@ computer later.
 - The ping goes out on the first private channel that shares your position, unless you choose
   another. Only nodes that have the channel answer. The list marks public channels "(public)": on
   those few nodes answer, because stock relays drop such answers as repeats, and "Ping now" says
-  "(public: few answer)".
+  "(public: few responses)".
 - The menu also has Ping now, Mark this place (a numbered row in the log), and Send the log by
   Bluetooth.
 - It needs an SD card and the time, and stops by itself below 50 MB free.
@@ -407,12 +420,12 @@ The file holds positions and node names. Treat it accordingly.
 - Declination is taken from your GPS position by default, or you can type it (west is negative).
   Until one is known the heading is labeled "Magnetic north", afterwards "True north".
 - With a working compass, the pointer pages in Nearby, Town locator and MECP turn with the device
-  and say "Turns with you". Otherwise they say "North is up".
+  and say "Heading up". Otherwise they say "North up".
 
 ### Stopwatch
 
 - OK starts and stops. Space or Right takes a split while it runs. Up and Down scroll the splits.
-- OK held: Reset, Save the splits to the card, Clear the splits.
+- OK held: Reset, Save splits to SD card, Clear splits.
 - It measures to a tenth of a second and holds up to 99 splits. From three splits on, the fastest
   and slowest laps are named.
 - A restart ends it.
@@ -421,7 +434,7 @@ The file holds positions and node names. Treat it accordingly.
 
 - Type digits to set a length, read from the right as seconds, minutes, hours: `500` is 5:00,
   `13000` is 1:30:00. Del corrects, OK starts.
-- OK starts, pauses and resumes. OK held: Reset, Repeat on or off, Change the length (a list of
+- OK starts, pauses and resumes. OK held: Reset, Repeat on or off, Change duration (a list of
   common lengths and the last one used).
 - At zero the screen wakes and shows "Time is up" until you press a key, the keys flash if Flash
   is on, and the buzzer sounds unless sound is off. With Repeat on, the next round is already
@@ -469,8 +482,8 @@ description is in [TEAM.md](TEAM.md); this is the short form.
   its status is that of any message: "received" means the node itself confirmed it, not that anyone
   joined. The join prompt names the sender and gives the node number. In the chat the link is not
   shown: the line reads "Channel invitation from <name> (!<node number>)", or "Channel invitation sent"
-  under your own. The link is not stored, so after a restart the sender has to send it again. **QR code for phones** shows the channel for the Meshtastic app. **Save the team to the
-  card** and **Load a team from the card** move it as a file, which holds the channel's key.
+  under your own. The link is not stored, so after a restart the sender has to send it again. **QR code for phones** shows the channel for the Meshtastic app. **Save team to SD
+  card** and **Load team from SD card** move it as a file, which holds the channel's key.
   Invite a node and Save the team refuse a channel whose key is public in any form: the default
   key, also written out, or no key of its own on a public primary channel.
 
@@ -536,7 +549,7 @@ here without a restart.
   timer. You hear each tune as you move through the list. Besides the built-in tunes, the lists
   include your own from `/tones` on the card.
 - **System sounds** (start and shutdown tunes, GPS, keys) and **Screen on and off sound.**
-- **Flash the keys for a message, Wake the screen for a message, Warn near a country's border.**
+- **Flash keyboard for new messages, Wake screen for new messages, Country border alert.**
 - One row per channel: alerts as usual, muted, or a tune of its own.
 
 ### Device and Display
@@ -550,7 +563,7 @@ or 24-hour clock, keyboard light (Off, On, Auto), lock when the screen sleeps, n
 ### Position and Bluetooth
 
 - **GPS** on or off (the radio restarts), **Share every** (how often your position is
-  broadcast), **Announce me now** (sends your node info: "Node info sent"), **My position**
+  broadcast), **Announce now** (sends your node info: "Node info sent"), **My position**
   (coordinates, altitude, satellites).
 - One row per channel with the precision your position is shared at. The radio broadcasts only
   on the first channel that shares; the others answer when asked. Each row says which: "Broadcast"
@@ -639,9 +652,9 @@ onto it through the device, in one of three ways.
 | Bluetooth | Slow, and from the card only | Fetching logs |
 
 **Joining a network.** Settings > Wi-Fi and files > Network scans and lists what it finds; pick
-one and type the password. The password is typed behind stars and never shown again. Up to eight
+one and type the password. The password shows while you type it; Up hides it behind stars and shows it again. Once saved it is never shown. Up to eight
 networks are remembered, and out of reach of one the device takes the strongest of the others.
-If Wi-Fi was configured through a phone app instead, the page says "Run by the radio" and leaves
+If Wi-Fi was configured through a phone app instead, the page says "Managed by the radio" and leaves
 it alone.
 
 **The upload page.**
@@ -650,7 +663,7 @@ it alone.
    is new each time.
 2. Open that address in a browser on the same network, enter the code, and choose files and
    where they go.
-3. The first time a computer gives the right code, the M9 asks "Take files from <address>?". Answer
+3. The first time a computer gives the right code, the M9 asks "Accept files from <address>?". Answer
    on the device: Enter says yes, and Esc or anything else that closes the question says no. Until
    then the page waits. Each computer is asked on its own.
 4. Turn Receive files off when you are done. While it is on, the device does not sleep.
@@ -669,8 +682,7 @@ in the background, as described under Maps. Something in use is refused with a m
 example a file that is arriving, a map while a map download runs, or the road data while a route
 uses it. Sizes are counted in thousands (1 GB is 1,000 MB), as on the card's label. If the card stops answering
 (it was pulled without Eject), the device notices after a few failed reads and the list offers "Mount
-the card again". **Fetch missing tiles over
-Wi-Fi** in the map menu creates an online style that downloads the tiles you look at and keeps
+the card again". **Download missing tiles over Wi-Fi** in the map menu creates an online style that downloads the tiles you look at and keeps
 them on the card as a raster map.
 
 **Downloads from the internet** (the map lists and files, and the online tiles over https) are
@@ -722,9 +734,9 @@ What is different from the rest of this guide:
   a stamp, a piece of work that is costly to make and quick to check. The device makes its own in
   the background on its first start: 209 seconds on the M9 it was measured on, and it can take
   longer. It is made once per identity and kept. Until it exists, the Status row says "stamp in
-  work", the Home radio tile says "Stamp in work", and nodes on RNS 1.6.2 or later do not hear the
+  work", the Home radio tile says "Stamp in progress", and nodes on RNS 1.6.2 or later do not hear the
   device; nodes on older versions hear it at once. When the stamp is there the device announces
-  again by itself. The Status page shows "Network stamp: in work" with the tries so far, then its
+  again by itself. The Status page shows "Network stamp: in progress" with the tries so far, then its
   worth in bits (", improving" while the device works on a better one, which it does once).
 - **No region to set, and no channels.** Reticulum has no key that everyone shares, so there are
   only direct messages. The Chats tab lists people, not channels, and there are no channel tiles.
@@ -739,12 +751,12 @@ What is different from the rest of this guide:
 | Row | |
 |---|---|
 | My address | Your LXMF address, also as a QR code. It is what others type to write to you |
-| Name others see | Sent with every announce. Empty: the device's name. Up to 32 bytes |
-| Announce now, Announce by itself | Tells the network you are there |
+| Display name | Sent with every announce. Empty: the device's name. Up to 32 bytes |
+| Announce now, Automatic announce | Tells the network you are there |
 | Add a contact by address | For someone you have not heard yet |
 | Status | The links, the network stamp, what was heard, sent, and received, the propagation node, the airtime used, and what was not taken or not answered |
 | Send my position with messages | Whoever you write to sees where you are (Sideband's format) |
-| Propagation node, Collect held messages now, Collect by itself | A propagation node holds messages for whoever is away. "auto" takes the nearest one heard, shown as "(nearest, new)", and stays with a node once it has held or handed over a message, shown as "(used before)" |
+| Propagation node, Collect stored messages now, Automatic collection | A propagation node holds messages for whoever is away. "auto" takes the nearest one heard, shown as "(nearest, new)", and stays with a node once it has held or handed over a message, shown as "(used before)" |
 | LoRa radio, Frequency, Bandwidth, Spreading factor, Coding rate, Transmit power | The radio. Default 125 kHz, SF8, 4/5, 14 dBm, on 915.000 MHz or, when the device carries a Meshtastic region other than US, on the middle of that region's band (869.525 MHz for EU_868) with no more power than the region allows. Everyone on your network needs the same |
 | LoRa network name and passphrase, Server network name and passphrase | Close an interface to everyone without the same pair |
 | Server on Wi-Fi, Server port | A Reticulum TCP server to connect to, by host name or by address |
@@ -801,7 +813,7 @@ repeater.
 What is different from the rest of this guide:
 
 - **Region on first start.** MeshCore's radio settings differ by region, so on first start the device
-  asks "Where is this device?" and lists the 27 regions MeshCore's own apps offer, under their names
+  asks "Device location" and lists the 27 regions MeshCore's own apps offer, under their names
   there: "USA" (910.525 MHz, 62.5 kHz, SF7, 4/5), "Canada", "EU/UK (Narrow)", "Australia", "New
   Zealand (Narrow)", and the rest. A region sets frequency, bandwidth, spreading factor, coding
   rate, and the path hash size its mesh has agreed on. The radio stays off until you choose, and
@@ -810,10 +822,10 @@ What is different from the rest of this guide:
 - **Adverts only when asked.** Nothing adverts through the mesh by itself unless you choose an
   interval. After the first region choice the device tells you how to be found far away: **Advert
   through the mesh** in Settings > MeshCore. A device that was set to the old default of 12 hours is
-  now on "Only when asked"; choose 12 hours again if you want it.
+  now on "On request only"; choose 12 hours again if you want it.
 - **Nodes are contacts.** Whoever's advert was heard appears on the Nodes tab under its advertised
   name, repeaters and room servers included (marked as routers). Details shows the kind, the key,
-  and how it is reached. **Forget the path** in a contact's menu makes the next message find a new
+  and how it is reached. **Clear path** in a contact's menu makes the next message find a new
   one. Up to 200 contacts are kept. When the list is full, your favorites and everyone you have a
   direct chat with stay; of the others, the one heard longest ago gives way. New contacts are taken
   in at a limited rate: 20 at once, then one every 10 seconds. One that is refused is taken from a
@@ -823,8 +835,8 @@ What is different from the rest of this guide:
   message shows "sent" until the other side confirms it, then "received"; "not confirmed" when
   nobody answered. A direct message that arrives again (a retry) is shown once. A message that
   carries an old date is marked "[dated yyyy-mm-dd hh:mm UTC] " in front. A long message goes out in parts and is "received" when all parts are. A
-  message to a repeater, a room server, or a sensor is not sent: it shows "failed: needs a login",
-  and the node's details say "Cannot be written to: it needs a login". Logging in is not built.
+  message to a repeater, a room server, or a sensor is not sent: it shows "failed: login required",
+  and the node's details say "Cannot receive messages: login required". Logging in is not built.
 - **Channels** are the eight channel slots, as MeshCore channels:
 
 | The slot | Is |
@@ -835,7 +847,7 @@ What is different from the rest of this guide:
 
   To join or make one: **Settings > Channels > Add a hashtag or private channel**, type the name (with
   or without the `#`), then choose **Hashtag: open by its name**, **Private: new random key** (16 bytes,
-  as MeshCore's own apps use), or **Private: type a key**. A typed key is 32 hex digits, as MeshCore's
+  as MeshCore's own apps use), or **Private: enter a key**. A typed key is 32 hex digits, as MeshCore's
   apps show it, or base64, and must be 16 bytes. The list shows each channel as Public, Hashtag, or
   Private. A channel message is not confirmed: it shows "sent", and whether anyone got it is not
   known. A received message shows how many hops it took beside its time.
@@ -862,9 +874,9 @@ What is different from the rest of this guide:
 | Row | |
 |---|---|
 | My key | Your public key: who you are on the mesh. Also as a QR code with a `meshcore://` link that a MeshCore app adds you from |
-| Name others see | Sent with every advert. Empty: the device's name |
+| Display name | Sent with every advert. Empty: the device's name |
 | Advert to the neighbors, Advert through the mesh | Tells others you are there. Through the mesh is repeated by every repeater: use it rarely |
-| Advert by itself | How often an advert goes through the mesh by itself: Only when asked (the default), or every 12, 24, or 48 hours |
+| Automatic advert | How often an advert goes through the mesh by itself: On request only (the default), or every 12, 24, or 48 hours |
 | My position in adverts | Off by default. On: everyone who hears your adverts sees where you are |
 | Status | Radio, frames, messages, adverts, contacts, time on the air |
 | Region scope | The name of your mesh's region, if its repeaters ask for one (the `#` is optional). What you send through the mesh is then marked for that region. Empty: none. Private regions with a key of their own are not supported |

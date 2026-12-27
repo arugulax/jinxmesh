@@ -150,7 +150,7 @@ the loose tile. Tiles are 256 pixel PNG.
 
 **Fetching over Wi-Fi.** A style whose folder holds a file named `.url` (that exact name) fetches
 missing tiles and saves them as loose tiles. Its first line is a URL with `{z}`, `{x}` and `{y}`.
-"Fetch missing tiles over Wi-Fi" in the map menu creates the style `osm` with such a file. A
+"Download missing tiles over Wi-Fi" in the map menu creates the style `osm` with such a file. A
 style without the file never fetches. Tiles are fetched only while the map is open and Wi-Fi is
 connected. Untested on hardware.
 
@@ -301,7 +301,7 @@ The inbox has only been run in the simulator so far.
 | `R name` | A route of stops begins; stops sent before are forgotten. An empty name means it is not saved |
 | `S lat,lon,name` | The next stop, in order. At most 1,024 |
 | `G m` | End of the stops: save if named, open Navigate, start. `m` as above |
-| `K` | End of the stops: save only. The route is then under Navigate, "A saved route" |
+| `K` | End of the stops: save only. The route is then under Navigate, "Saved route" |
 
 Example: `S 44.1970,-72.5020,Barre`.
 
@@ -463,9 +463,10 @@ A pinned channel is kept by name because deleting a channel moves the later ones
 - **The sealing key** is 32 random bytes the device makes at first use and keeps in NVS
   (namespace `kbview`, entry `seal`), outside the file system. The settings file alone, a copy of
   it, or a file moved to another device does not give the password. When the key is gone (after
-  a full install) the Password row says "Type it again".
+  a full install) the Password row says "Enter again".
 - **The Wi-Fi driver's own storage** of network name and password is turned off.
-- **On the screen,** a stored password is never put back into an editor or onto a page.
+- **On the screen,** a stored password is never put back into an editor or onto a page. One that is being typed shows, and
+  Up hides it.
 - **Bluetooth PINs.** JinxMesh sets one-time PINs, so no PIN is stored. The firmware draws a new
   PIN for every pairing and hands it only to the screen, as a client notification whose text is
   `pairing:` and six digits (`pairing:` alone when the pairing has ended). The screen shows it
