@@ -73,7 +73,7 @@ void strays(IStorage &storage, const std::string &dir, const char *name, const s
     if (set.paths.empty())
         return;
     set.name = name;
-    set.kind = counted(set.paths.size(), "1 file of no region", "files of no region");
+    set.kind = counted(set.paths.size(), "1 unassigned file", "unassigned files");
     out.push_back(std::move(set));
 }
 
@@ -96,9 +96,9 @@ Set folderSet(IStorage &storage, const std::string &path, const std::string &nam
             packed = packed || endsWith(e.name, ".pmtiles");
         }
     }
-    set.kind = vector ? counted(vector, "vector map", "vector maps") : packed ? "packed tiles" : loose ? "loose tiles" : online ? "online" : "no map in it";
+    set.kind = vector ? counted(vector, "vector map", "vector maps") : packed ? "packed tiles" : loose ? "individual tiles" : online ? "online" : "no map data";
     if (loose && packed)
-        set.kind += " and loose ones";
+        set.kind += " and individual tiles";
     if (loose)
         set.bytes = 0; // the tiles are not counted, and the rest alone would mislead
     return set;
@@ -133,7 +133,7 @@ std::vector<Set> sets(IStorage &storage, const std::vector<std::string> &known)
             if (storage.exists((path + "/cache").c_str())) {
                 Set set;
                 set.name = "OpenFreeMap";
-                set.kind = "tiles looked at online";
+                set.kind = "cached online tiles";
                 set.paths = {path + "/cache"};
                 out.push_back(std::move(set));
             }

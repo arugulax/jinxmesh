@@ -142,7 +142,7 @@ std::string stampText(const jinxmesh_rns_status_t &s)
 {
     char buf[64];
     if (!s.stamp_value)
-        snprintf(buf, sizeof(buf), "Network stamp: in work, %.1f M tried", s.stamp_tries_k / 1000.0);
+        snprintf(buf, sizeof(buf), "Network stamp: in progress, %.1f M tried", s.stamp_tries_k / 1000.0);
     else
         snprintf(buf, sizeof(buf), "Network stamp: %.1f bits%s", s.stamp_value / 256.0, s.stamp_working ? ", improving" : "");
     return buf;
@@ -196,7 +196,7 @@ void KeyboardView_320x240::rnsTile(TileView &view) const
     char buf[40];
     view.value = linkText(s);
     if (s.running && !s.stamp_value)
-        snprintf(buf, sizeof(buf), "Stamp in work"); // not heard by Reticulum 1.6.2 and later until it is there
+        snprintf(buf, sizeof(buf), "Stamp in progress"); // not heard by Reticulum 1.6.2 and later until it is there
     else if (s.lora_online)
         snprintf(buf, sizeof(buf), "%.1f · SF%u", s.frequency_hz / 1e6, (unsigned)s.spreading_factor);
     else if (s.tcp_online)
@@ -230,22 +230,22 @@ void KeyboardView_320x240::rnsRows(Page of, std::vector<SettingRow> &rows) const
         if (!have)
             break;
         rows.push_back({Setting::RnsAddress, "My address", s.running ? grouped(s.address, 0, 8) + " ..." : "none", 0, !s.running});
-        rows.push_back({Setting::RnsName, "Name others see", s.name});
+        rows.push_back({Setting::RnsName, "Display name", s.name});
         rows.push_back({Setting::RnsAnnounce, "Announce now", ""});
         rows.push_back({Setting::RnsAddPeer, "Add a contact by address", ""});
         if (s.running && !s.stamp_value)
-            snprintf(buf, sizeof(buf), "%s · stamp in work", linkText(s).c_str());
+            snprintf(buf, sizeof(buf), "%s · stamp in progress", linkText(s).c_str());
         else
             snprintf(buf, sizeof(buf), "%s · %u heard", linkText(s).c_str(), (unsigned)s.peers);
         rows.push_back({Setting::RnsStatus, "Status", buf});
         rows.push_back({Setting::RnsSharePosition, "Send my position with messages", s.share_position ? "On" : "Off"});
-        rows.push_back({Setting::RnsCollect, "Collect held messages now", s.sync_result});
+        rows.push_back({Setting::RnsCollect, "Collect stored messages now", s.sync_result});
         rows.push_back({Setting::RnsNode, "Propagation node",
                         s.pnode[0] ? grouped(s.pnode, 0, 8) + (s.pnode_mode != 1 ? "" : s.pnode_proven ? " (used before)" : " (nearest, new)")
                                    : s.pnode_mode == 0 ? "None" : "None heard yet",
                         0, s.pnode_mode != 0 && !s.pnode[0]});
-        rows.push_back({Setting::RnsSync, "Collect by itself", s.pnode_mode != 2 ? "Needs a node set by hand" : intervalName(s.sync_s)});
-        rows.push_back({Setting::RnsInterval, "Announce by itself", intervalName(s.announce_s)});
+        rows.push_back({Setting::RnsSync, "Automatic collection", s.pnode_mode != 2 ? "Requires a manually set node" : intervalName(s.sync_s)});
+        rows.push_back({Setting::RnsInterval, "Automatic announce", intervalName(s.announce_s)});
         rows.push_back({Setting::RnsLora, "LoRa radio", !s.lora_enabled ? "Off" : s.lora_online ? "On" : "Not answering", 0,
                         s.lora_enabled && !s.lora_online});
         rows.push_back({Setting::RnsFrequency, "Frequency", megahertz(s.frequency_hz)});
@@ -311,38 +311,38 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
     }
     case Setting::RnsName:
         if (have)
-            openEditor(Setting::RnsName, "Name others see", s.name, 32, "Name", "Sent with every announce. Empty: the device's name");
+            openEditor(Setting::RnsName, "Display name", s.name, 32, "Name", "Sent with every announce. Empty: the device's name");
         return true;
     case Setting::RnsAnnounce:
         toast(jinxmesh_rns_announce && jinxmesh_rns_announce() == 1 ? "Announced" : "Reticulum is not running");
         return true;
     case Setting::RnsAddPeer:
         openEditor(Setting::RnsAddPeer, "LXMF address of the contact", "", 34, "32 letters and digits",
-                   "As the other side shows it; spaces do not matter");
+                   "As shown on the other device; spaces are ignored");
         return true;
     case Setting::RnsSharePosition:
         if (have && jinxmesh_rns_set)
             toast(jinxmesh_rns_set("share_position", s.share_position ? "0" : "1") == 1
-                      ? (s.share_position ? "Your position stays here" : "Whoever you write to sees where you are")
+                      ? (s.share_position ? "Your position is not shared" : "Your position is visible to everyone you message")
                       : "Not saved",
                   3000);
         dirty = true;
         return true;
     case Setting::RnsCollect:
-        toast(jinxmesh_rns_collect && jinxmesh_rns_collect() == 1 ? "Asking the propagation node" : "Reticulum is not running");
+        toast(jinxmesh_rns_collect && jinxmesh_rns_collect() == 1 ? "Contacting the propagation node" : "Reticulum is not running");
         return true;
     case Setting::RnsNode:
         if (have)
             openEditor(Setting::RnsNode, "Propagation node", s.pnode_mode == 2 ? s.pnode : s.pnode_mode == 1 ? "auto" : "none", 34,
-                       "auto, none or an address", "It holds messages for whoever is away. After a restart");
+                       "auto, none, or an address", "Stores messages for recipients who are offline. Applies after a restart");
         return true;
     case Setting::RnsSync:
         if (!have)
             return true;
         for (uint32_t seconds : c_intervals)
-            add(seconds ? intervalName(seconds) : "Only when asked", seconds, seconds == s.sync_s);
-        openPicker(Setting::RnsSync, "Collect by itself", std::move(items), std::move(values), current,
-                   "Only from a node set by hand. After a restart");
+            add(seconds ? intervalName(seconds) : "On request only", seconds, seconds == s.sync_s);
+        openPicker(Setting::RnsSync, "Automatic collection", std::move(items), std::move(values), current,
+                   "Only from a manually set node. Applies after a restart");
         return true;
     case Setting::RnsStatus: {
         if (!have)
@@ -376,12 +376,12 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             snprintf(buf, sizeof(buf), "Node %.8s: %u hops, stamp %u bits", s.pnode, (unsigned)s.pnode_hops, (unsigned)s.pnode_cost);
             lines.push_back(buf);
             if (s.pnode_mode == 1 && !s.pnode_proven)
-                lines.push_back("Picked from announces; it has not held a message yet.");
-            snprintf(buf, sizeof(buf), "%u left with it · %u collected", (unsigned)s.held, (unsigned)s.collected);
+                lines.push_back("Selected from announces; no messages stored yet.");
+            snprintf(buf, sizeof(buf), "%u stored there · %u collected", (unsigned)s.held, (unsigned)s.collected);
             lines.push_back(buf);
         }
         if (s.rejected) {
-            snprintf(buf, sizeof(buf), "%u not taken (bad signature, malformed, too long)", (unsigned)s.rejected);
+            snprintf(buf, sizeof(buf), "%u rejected (bad signature, malformed, too long)", (unsigned)s.rejected);
             lines.push_back(buf);
         }
         if (s.lora_enabled && s.airtime_limit) {
@@ -390,11 +390,11 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             lines.push_back(buf);
         }
         if (s.link_requests_dropped) {
-            snprintf(buf, sizeof(buf), "%u link requests not answered (too many)", (unsigned)s.link_requests_dropped);
+            snprintf(buf, sizeof(buf), "%u link requests declined (too many)", (unsigned)s.link_requests_dropped);
             lines.push_back(buf);
         }
         if (s.queued) {
-            snprintf(buf, sizeof(buf), "%u waiting to go out", (unsigned)s.queued);
+            snprintf(buf, sizeof(buf), "%u waiting to be sent", (unsigned)s.queued);
             lines.push_back(buf);
         }
         lines.push_back(s.transport ? "This device relays for others, without checking stamps." : "This device does not relay for others.");
@@ -406,24 +406,24 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             return true;
         for (uint32_t seconds : c_intervals)
             add(intervalName(seconds), seconds, seconds == s.announce_s);
-        openPicker(Setting::RnsInterval, "Announce by itself", std::move(items), std::move(values), current,
-                   "An announce tells the network where this device is. After a restart");
+        openPicker(Setting::RnsInterval, "Automatic announce", std::move(items), std::move(values), current,
+                   "An announce makes this device reachable on the network. Applies after a restart");
         return true;
     case Setting::RnsLora:
         if (have)
-            openPicker(Setting::RnsLora, "LoRa radio", {"On", "Off"}, {1, 0}, s.lora_enabled ? 0 : 1, "After a restart");
+            openPicker(Setting::RnsLora, "LoRa radio", {"On", "Off"}, {1, 0}, s.lora_enabled ? 0 : 1, "Applies after a restart");
         return true;
     case Setting::RnsTransport:
         if (have)
             openPicker(Setting::RnsTransport, "Relay for others", {"Off", "On"}, {0, 1}, s.transport ? 1 : 0,
-                       "On: a transport node. It costs battery. After a restart");
+                       "On: acts as a transport node and uses more battery. Applies after a restart");
         return true;
     case Setting::RnsFrequency:
         if (!have)
             return true;
         snprintf(buf, sizeof(buf), "%.3f", s.frequency_hz / 1e6);
         openEditor(Setting::RnsFrequency, "Frequency in MHz", buf, 9, "915.000",
-                   "The same on every device of the network. After a restart");
+                   "Must match on every device in the network. Applies after a restart");
         return true;
     case Setting::RnsBandwidth:
         if (!have)
@@ -431,7 +431,7 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
         for (uint32_t hz : c_bandwidths)
             add(kilohertz(hz), hz, hz == s.bandwidth_hz);
         openPicker(Setting::RnsBandwidth, "Bandwidth", std::move(items), std::move(values), current,
-                   "The same on every device of the network. After a restart");
+                   "Must match on every device in the network. Applies after a restart");
         return true;
     case Setting::RnsSpread:
         if (!have)
@@ -441,7 +441,7 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             add(buf, sf, sf == s.spreading_factor);
         }
         openPicker(Setting::RnsSpread, "Spreading factor", std::move(items), std::move(values), current,
-                   "Higher reaches further and is slower. After a restart");
+                   "Higher values increase range and reduce speed. Applies after a restart");
         return true;
     case Setting::RnsCoding:
         if (!have)
@@ -450,7 +450,7 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             snprintf(buf, sizeof(buf), "4/%u", (unsigned)cr);
             add(buf, cr, cr == s.coding_rate);
         }
-        openPicker(Setting::RnsCoding, "Coding rate", std::move(items), std::move(values), current, "After a restart");
+        openPicker(Setting::RnsCoding, "Coding rate", std::move(items), std::move(values), current, "Applies after a restart");
         return true;
     case Setting::RnsPower:
         if (!have)
@@ -460,30 +460,30 @@ bool KeyboardView_320x240::rnsSetting(const SettingRow &row)
             add(buf, (uint32_t)power, power == s.power_dbm);
         }
         openPicker(Setting::RnsPower, "Transmit power", std::move(items), std::move(values), current,
-                   "Keep to what is legal where you are. After a restart");
+                   "Follow local regulations. Applies after a restart");
         return true;
     case Setting::RnsLoraNetwork:
     case Setting::RnsTcpNetwork:
         if (have)
             openEditor(row.id, "Network name", row.id == Setting::RnsLoraNetwork ? s.lora_network : s.tcp_network, 32, "None",
-                       "With the passphrase it closes the interface to others. After a restart");
+                       "Used with the passphrase to restrict access to the interface. Applies after a restart");
         return true;
     case Setting::RnsLoraPassphrase:
     case Setting::RnsTcpPassphrase:
         // never shown again: typed anew each time
-        openEditor(row.id, "Passphrase", "", 64, "None", "Empty takes it away. It is not shown again. After a restart");
-        popup.secret = true; // stars while it is typed, as for the Wi-Fi password
+        openEditor(row.id, "Passphrase", "", 64, "None", "Leave empty to remove. It is not shown again. Applies after a restart");
+        popup.secret = true; // can be hidden while it is typed, as the Wi-Fi password
         return true;
     case Setting::RnsServer:
         if (have)
             openEditor(Setting::RnsServer, "Reticulum server on Wi-Fi", s.tcp_host, 63, "Address or name",
-                       "A TCP server interface of rnsd. Empty: none. After a restart");
+                       "A TCP server interface of rnsd. Leave empty for none. Applies after a restart");
         return true;
     case Setting::RnsPort:
         if (!have)
             return true;
         snprintf(buf, sizeof(buf), "%u", (unsigned)s.tcp_port);
-        openEditor(Setting::RnsPort, "Server port", buf, 5, "4242", "After a restart");
+        openEditor(Setting::RnsPort, "Server port", buf, 5, "4242", "Applies after a restart");
         return true;
     default:
         return false;
@@ -525,7 +525,7 @@ bool KeyboardView_320x240::rnsPick(Setting what, uint32_t value)
     }
     char text[16];
     snprintf(text, sizeof(text), "%u", (unsigned)value);
-    toast(jinxmesh_rns_set(key, text) == 1 ? "Saved. It applies after a restart" : "Not saved", 3000);
+    toast(jinxmesh_rns_set(key, text) == 1 ? "Saved. Applies after a restart" : "Not saved", 3000);
     dirty = true;
     return true;
 }
@@ -557,23 +557,23 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text, uint32
                                                                : "tcp_passphrase";
         // a passphrase goes in as typed: spaces at its ends are part of it
         const bool secret = what == Setting::RnsLoraPassphrase || what == Setting::RnsTcpPassphrase;
-        toast(jinxmesh_rns_set && jinxmesh_rns_set(key, secret ? text.c_str() : value.c_str()) == 1 ? "Saved. It applies after a restart"
+        toast(jinxmesh_rns_set && jinxmesh_rns_set(key, secret ? text.c_str() : value.c_str()) == 1 ? "Saved. Applies after a restart"
                                                                                                    : "Too long",
               3000);
         break;
     }
     case Setting::RnsNode:
-        toast(jinxmesh_rns_set && jinxmesh_rns_set("pnode", value.c_str()) == 1 ? "Saved. It applies after a restart"
-                                                                               : "Type auto, none or a 32 digit address",
+        toast(jinxmesh_rns_set && jinxmesh_rns_set("pnode", value.c_str()) == 1 ? "Saved. Applies after a restart"
+                                                                               : "Enter auto, none, or a 32-digit address",
               3000);
         break;
     case Setting::RnsServer:
-        toast(jinxmesh_rns_set && jinxmesh_rns_set("tcp_host", value.c_str()) == 1 ? "Saved. It applies after a restart" : "Not saved",
+        toast(jinxmesh_rns_set && jinxmesh_rns_set("tcp_host", value.c_str()) == 1 ? "Saved. Applies after a restart" : "Not saved",
               3000);
         break;
     case Setting::RnsPort:
-        toast(jinxmesh_rns_set && jinxmesh_rns_set("tcp_port", value.c_str()) == 1 ? "Saved. It applies after a restart"
-                                                                                  : "A port is a number from 1 to 65535",
+        toast(jinxmesh_rns_set && jinxmesh_rns_set("tcp_port", value.c_str()) == 1 ? "Saved. Applies after a restart"
+                                                                                  : "Enter a port from 1 to 65535",
               3000);
         break;
     case Setting::RnsFrequency: {
@@ -582,9 +582,9 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text, uint32
         char hz[16];
         snprintf(hz, sizeof(hz), "%u", (unsigned)(mhz * 1e6 + 0.5));
         if (end == value.c_str() || mhz < 137.0 || mhz > 1020.0 || !jinxmesh_rns_set || jinxmesh_rns_set("frequency_hz", hz) != 1)
-            toast("Type a frequency in MHz, like 915.000", 3000);
+            toast("Enter a frequency in MHz, such as 915.000", 3000);
         else
-            toast("Saved. It applies after a restart", 3000);
+            toast("Saved. Applies after a restart", 3000);
         break;
     }
     case Setting::RnsPaper: {
@@ -593,7 +593,7 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text, uint32
         if (value.empty())
             break;
         if (!jinxmesh_rns_paper || jinxmesh_rns_paper(target, value.c_str(), uri, sizeof(uri)) <= 0) {
-            toast("Not yet: its announce must be heard once first", 3000);
+            toast("Not available until its announce is received", 3000);
             break;
         }
         openInfo("Paper message", {"For " + chatName(target), "Scan it into", "Sideband or", "another LXMF", "program."}, uri);
@@ -607,7 +607,7 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text, uint32
         }
         uint32_t node = 0;
         if (address.size() != 32 || !jinxmesh_rns_add_peer || jinxmesh_rns_add_peer(address.c_str(), "", &node) != 1) {
-            toast("An address is 32 letters a-f and digits", 3000);
+            toast("An address has 32 characters: digits and letters a-f", 3000);
             break;
         }
         // a contact from the start: it is kept although nothing was heard from it yet
@@ -618,7 +618,7 @@ bool KeyboardView_320x240::rnsEdit(Setting what, const std::string &text, uint32
             favorites.insert(node);
             controller->sendAdminMessage(msg, ownNode);
         }
-        toast("Added. Its name comes with its first announce", 3000);
+        toast("Added. The name appears after the first announce", 3000);
         break;
     }
     default:
@@ -636,7 +636,7 @@ std::string KeyboardView_320x240::rnsPathOf(uint32_t nodeNum) const
     if (!jinxmesh_rns_path || nodeNum == ownNode)
         return "";
     if (jinxmesh_rns_path(nodeNum, &hops) != 1)
-        return "No path known: OK held, Find a path";
+        return "No known path. Hold OK, then Find a path";
     char buf[40];
     snprintf(buf, sizeof(buf), hops <= 1 ? "Path: direct" : "Path: %u hops", (unsigned)hops);
     return buf;

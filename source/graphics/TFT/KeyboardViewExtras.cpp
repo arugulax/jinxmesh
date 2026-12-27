@@ -781,7 +781,7 @@ void KeyboardView_320x240::openControl(size_t focus)
     add("Lock the screen", "", RowLock);
 
     std::vector<uint32_t> rows = values;
-    openPicker(Setting::Control, "Control center", std::move(items), std::move(values), -1, "Left and Right change, OK steps");
+    openPicker(Setting::Control, "Control center", std::move(items), std::move(values), -1, "Left, Right: adjust   OK: next");
     for (size_t i = 0; i < rows.size(); i++) {
         if (rows[i] == focus)
             popup.focus = i;
@@ -831,7 +831,7 @@ void KeyboardView_320x240::controlStep(uint32_t row, int32_t step)
         return;
     case RowWifi:
         if (network.wifi_enabled) {
-            toast("Wi-Fi is run by the radio");
+            toast("Wi-Fi is managed by the radio");
             break;
         }
         if (!prefs.wifi && prefs.ssid.empty()) {
@@ -1064,12 +1064,12 @@ void KeyboardView_320x240::openMentions(void)
                 jumps.push_back(Jump{key, msg.id, msg.time});
         }
     }
-    openJumps(Setting::Mentions, "Mentions of you", "Nobody has mentioned you");
+    openJumps(Setting::Mentions, "Mentions of you", "No mentions yet");
 }
 
 void KeyboardView_320x240::openSearch(const std::string &text)
 {
-    openEditor(Setting::Search, "Search messages", text, 40, "Word or name", "Looks through every chat");
+    openEditor(Setting::Search, "Search messages", text, 40, "Word or name", "Searches all chats");
 }
 
 /**
@@ -1201,7 +1201,7 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
             prefs.quickOwn = false;
             prefs.quick.clear();
             savePrefs();
-            toast("The built-in replies are back");
+            toast("Default replies restored");
             openQuickList();
         } else if (value == 1000) {
             openEditor(Setting::QuickText, "New quick reply", "", c_quickLength, "Text", "", UINT32_MAX);
@@ -1226,7 +1226,7 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
         if (target >= replies.size())
             return true;
         if (value == 1) {
-            openEditor(Setting::QuickText, "Quick reply", replies[target], c_quickLength, "Text", "Empty removes it", target);
+            openEditor(Setting::QuickText, "Quick reply", replies[target], c_quickLength, "Text", "Leave empty to remove", target);
             return true;
         }
         int32_t focus = (int32_t)target;
@@ -1331,20 +1331,20 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
             if (!msg.own && msg.hops == 0)
                 lines.push_back("Heard directly: no hops");
             else if (!msg.own && msg.hops != 0xFF) {
-                snprintf(buf, sizeof(buf), msg.hops == 1 ? "Came over %u hop" : "Came over %u hops", (unsigned)msg.hops);
+                snprintf(buf, sizeof(buf), msg.hops == 1 ? "Received over %u hop" : "Received over %u hops", (unsigned)msg.hops);
                 lines.push_back(buf);
             } else if (!msg.own) {
-                lines.push_back("Hops: the message did not say");
+                lines.push_back("Hops: not reported");
             }
             if (msg.id) {
                 snprintf(buf, sizeof(buf), "Packet %08x", (unsigned)msg.id);
                 lines.push_back(buf);
             } else {
-                lines.push_back("Stored without a packet id");
+                lines.push_back("Stored without a packet ID");
             }
             if (msg.replyId) {
                 const std::string quote = quoteOf(convKey, msg.replyId, true);
-                lines.push_back(quote.empty() ? std::string("Answers a message that is gone") : "Answers " + quote);
+                lines.push_back(quote.empty() ? std::string("Reply to a deleted message") : "Answers " + quote);
             }
             size_t reactions = 0;
             for (const Reaction &reaction : chat.reactions) {
@@ -1450,7 +1450,7 @@ bool KeyboardView_320x240::extraEdit(Setting what, const std::string &text, uint
         }
     }
     const std::string title = "Found \"" + trimmedText(text) + "\"";
-    openJumps(Setting::SearchResults, title.c_str(), "Nothing found");
+    openJumps(Setting::SearchResults, title.c_str(), "No results");
     return true;
 }
 
@@ -1462,7 +1462,7 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
     switch (row.id) {
     case Setting::KeyLight:
         openPicker(Setting::KeyLight, "Keyboard light", {c_lightNames[0], c_lightNames[1], c_lightNames[2]}, {}, prefs.keyLight,
-                   ("Auto lights the keys for " + lightTimeName(prefs.keyLightSecs) + " after a key press").c_str());
+                   ("Auto lights the keyboard for " + lightTimeName(prefs.keyLightSecs) + " after a key press").c_str());
         return true;
     case Setting::AlertMode: {
         // the row of the Sounds page: the keyboard light for a message, on or off; the sound has its own rows
@@ -1495,8 +1495,8 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
         dirty = true;
         return true;
     case Setting::Theme:
-        openPicker(Setting::Theme, "Look", {"Dark", "Light", "By the time of day"}, {},
-                   prefs.lookMode == 1 ? 2 : prefs.light ? 1 : 0, "By the time: light by day, dark by night");
+        openPicker(Setting::Theme, "Look", {"Dark", "Light", "By time of day"}, {},
+                   prefs.lookMode == 1 ? 2 : prefs.light ? 1 : 0, "By time of day: light by day, dark by night");
         return true;
     case Setting::DayStart:
     case Setting::NightStart: {
@@ -1511,7 +1511,7 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
             items.push_back(dayTimeName((uint16_t)minute, twelveHour()));
             values.push_back(minute);
         }
-        openPicker(row.id, row.id == Setting::DayStart ? "The light look starts at" : "The dark look starts at", std::move(items),
+        openPicker(row.id, row.id == Setting::DayStart ? "Light theme starts at" : "Dark theme starts at", std::move(items),
                    std::move(values), current, "");
         return true;
     }
@@ -1521,8 +1521,8 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
         for (const Backdrop &backdrop : c_backdrops)
             items.push_back(backdrop.name);
         const bool dark = row.id == Setting::BackdropDark;
-        openPicker(row.id, dark ? "Backdrop of the dark look" : "Backdrop of the light look", std::move(items), {},
-                   dark ? prefs.backdropDark : prefs.backdropLight, "The colors behind everything; None is plain");
+        openPicker(row.id, dark ? "Dark theme background" : "Light theme background", std::move(items), {},
+                   dark ? prefs.backdropDark : prefs.backdropLight, "Background colors; None is plain");
         return true;
     }
     case Setting::LargeText:
@@ -1541,8 +1541,8 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
             items.push_back(lightTimeName(seconds));
             values.push_back(seconds);
         }
-        openPicker(Setting::KeyLightTime, "Keys stay lit for", std::move(items), std::move(values), current,
-                   "After the last key, with the keyboard light on Auto");
+        openPicker(Setting::KeyLightTime, "Keyboard light duration", std::move(items), std::move(values), current,
+                   "After the last key press, with the keyboard light on Auto");
         return true;
     }
     default:
@@ -1557,7 +1557,7 @@ void KeyboardView_320x240::extraRows(Page of, std::vector<SettingRow> &rows) con
 {
     switch (of) {
     case Page::Root: {
-        std::string value = network.wifi_enabled ? "Wi-Fi by the radio" : !prefs.wifi ? "Wi-Fi off" : wifiUp ? wifiAddress() : "Connecting";
+        std::string value = network.wifi_enabled ? "Wi-Fi managed by the radio" : !prefs.wifi ? "Wi-Fi off" : wifiUp ? wifiAddress() : "Connecting";
         if (uploading)
             value = "Receiving · " + wifiAddress();
         auto system = std::find_if(rows.begin(), rows.end(), [](const SettingRow &row) { return row.id == Setting::PageSystem; });
@@ -1568,22 +1568,22 @@ void KeyboardView_320x240::extraRows(Page of, std::vector<SettingRow> &rows) con
         if (KeyboardLight::available()) {
             rows.push_back({Setting::KeyLight, "Keyboard light", c_lightNames[std::min<uint8_t>(prefs.keyLight, 2)]});
             if (prefs.keyLight == 2)
-                rows.push_back({Setting::KeyLightTime, "Keys stay lit for", lightTimeName(prefs.keyLightSecs)});
+                rows.push_back({Setting::KeyLightTime, "Keyboard light duration", lightTimeName(prefs.keyLightSecs)});
         }
-        rows.push_back({Setting::LockOnSleep, "Lock when the screen sleeps", prefs.lockOnSleep ? "On" : "Off"});
+        rows.push_back({Setting::LockOnSleep, "Lock when the screen turns off", prefs.lockOnSleep ? "On" : "Off"});
         rows.push_back({Setting::ChatNames, "Names in chats", prefs.longNames ? "Long" : "Short"});
         rows.push_back({Setting::QuickList, "Quick replies", std::to_string(quickReplies().size())});
         {
             // the look and what belongs to it lead the page
             std::vector<SettingRow> look;
-            look.push_back({Setting::Theme, "Look", prefs.lookMode == 1 ? "By the time of day" : prefs.light ? "Light" : "Dark"});
+            look.push_back({Setting::Theme, "Look", prefs.lookMode == 1 ? "By time of day" : prefs.light ? "Light" : "Dark"});
             if (prefs.lookMode == 1) {
-                look.push_back({Setting::DayStart, "Light look from", dayTimeName(prefs.dayStart, twelveHour())});
-                look.push_back({Setting::NightStart, "Dark look from", dayTimeName(prefs.nightStart, twelveHour())});
+                look.push_back({Setting::DayStart, "Light theme from", dayTimeName(prefs.dayStart, twelveHour())});
+                look.push_back({Setting::NightStart, "Dark theme from", dayTimeName(prefs.nightStart, twelveHour())});
             }
-            look.push_back({Setting::BackdropDark, "Backdrop, dark look",
+            look.push_back({Setting::BackdropDark, "Dark theme background",
                             c_backdrops[std::min<uint8_t>(prefs.backdropDark, c_backdropCount - 1)].name});
-            look.push_back({Setting::BackdropLight, "Backdrop, light look",
+            look.push_back({Setting::BackdropLight, "Light theme background",
                             c_backdrops[std::min<uint8_t>(prefs.backdropLight, c_backdropCount - 1)].name});
             look.push_back({Setting::LargeText, "Larger text", prefs.largeText ? "On" : "Off"});
             rows.insert(rows.begin(), look.begin(), look.end());
@@ -1593,9 +1593,9 @@ void KeyboardView_320x240::extraRows(Page of, std::vector<SettingRow> &rows) con
         std::vector<SettingRow> added;
         // behind the rows about sound, before the channels
         if (KeyboardLight::available())
-            added.push_back({Setting::AlertMode, "Flash the keys for a message", prefs.keyFlash ? "On" : "Off"});
-        added.push_back({Setting::WakeOnMessage, "Wake the screen for a message", prefs.wake ? "On" : "Off"});
-        added.push_back({Setting::BorderWarning, "Warn near a country's border", prefs.borderWarn ? "On" : "Off"});
+            added.push_back({Setting::AlertMode, "Flash keyboard for new messages", prefs.keyFlash ? "On" : "Off"});
+        added.push_back({Setting::WakeOnMessage, "Wake screen for new messages", prefs.wake ? "On" : "Off"});
+        added.push_back({Setting::BorderWarning, "Country border alert", prefs.borderWarn ? "On" : "Off"});
         auto channel = std::find_if(rows.begin(), rows.end(), [](const SettingRow &row) { return row.id == Setting::ChannelMute; });
         rows.insert(channel, added.begin(), added.end());
         break;

@@ -34,7 +34,8 @@ const char *const c_hillshadeList = "https://github.com/Contournado/contournado/
 const char *const c_ofmTileJson = "https://tiles.openfreemap.org/planet/latest";
 const char *const c_userAgent = "JinxMesh/2.8 (offline map download; https://github.com/arugulax/jinxmesh)";
 const char *const c_list = "/maps/regions.json";
-const char *const c_upToDate = ": the newest maps are on the card";
+const char *const c_noWifi = "Wi-Fi disconnected";
+const char *const c_upToDate = ": already up to date";
 const char *const c_aroundCode = "here-"; // the code of an area that is a circle around where the device was
 
 IStorage *store = nullptr;
@@ -47,7 +48,8 @@ class Get
   public:
     ~Get() { end(); }
     // most: the simulator gives up an answer longer than this (it holds the whole answer in memory)
-    bool begin(const std::string &url, std::string &error, uint64_t most = UINT64_MAX)
+    // from: only the bytes from there on, to go on with a file that was cut off
+    bool begin(const std::string &url, std::string &error, uint64_t most = UINT64_MAX, uint64_t from = 0)
     {
         end();
         // the addresses of files and lists come out of other lists: nothing but https is asked for
@@ -73,20 +75,31 @@ class Get
             error = tlsroots::c_failed;
             return false;
         }
-        tls->clearError();
         tls->setHandshakeTimeout(20);
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setReuse(true);
         http.setTimeout(15000);
-        if (!http.begin(*tls, String(url.c_str()))) {
-            error = "Cannot reach " + url;
-            return false;
-        }
-        http.setUserAgent(c_userAgent);
-        static const char *wanted[] = {"Transfer-Encoding"};
-        http.collectHeaders(wanted, 1);
-        const int code = http.GET();
-        if (code != HTTP_CODE_OK) {
+        for (bool again = false;; again = true) {
+            // a line that stayed open from the answer before may have been closed by the server since: that shows only
+            // when it is used, and says nothing of the server. Then once more, over a new one
+            const bool kept = linked;
+            tls->clearError();
+            if (!http.begin(*tls, String(url.c_str()))) {
+                error = "Cannot reach " + url;
+                return false;
+            }
+            http.setUserAgent(c_userAgent);
+            if (from)
+                http.addHeader("Range", ("bytes=" + std::to_string(from) + "-").c_str());
+            static const char *wanted[] = {"Transfer-Encoding", "Content-Range"};
+            http.collectHeaders(wanted, 2);
+            linked = true;
+            int code = http.GET();
+            if (code == (from ? HTTP_CODE_PARTIAL_CONTENT : HTTP_CODE_OK)) {
+                if (!from || http.header("Content-Range").startsWith(("bytes " + std::to_string(from) + "-").c_str()))
+                    break;
+                code = HTTP_CODE_RANGE_NOT_SATISFIABLE; // another piece than the one asked for
+            }
             char why[96] = "";
             const int tlsError = code < 0 ? tls->lastError(why, sizeof(why)) : 0;
             if (tlsroots::certificateError(tlsError)) {
@@ -96,7 +109,10 @@ class Get
                 error = "Answer " + std::to_string(code);
             }
             http.end();
-            return false;
+            if (code != HTTP_CODE_NO_CONTENT)
+                drop(); // the rest of an answer nobody reads would be taken for the next one
+            if (code >= 0 || !kept || again)
+                return false;
         }
         length = http.getSize();
         chunked = http.header("Transfer-Encoding").equalsIgnoreCase("chunked");
@@ -139,13 +155,27 @@ class Get
             return s * n;
         });
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
+        cut = false;
+        if (from)
+            curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, (curl_off_t)from);
         const CURLcode result = curl_easy_perform(curl);
         long code = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+        curl_off_t announced = -1;
+        curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &announced);
         curl_easy_cleanup(curl);
-        if (result != CURLE_OK || code != 200) {
-            error = tooLong ? "Answer too long"
+        const long wanted = from ? 206 : 200;
+        if (result != CURLE_OK && !tooLong && code == wanted && !body.empty()) {
+            // as on the device: what came before the line broke is handed out, then the read fails
+            cut = true;
+            length = announced;
+            open = true;
+            return true;
+        }
+        if (result != CURLE_OK || code != wanted) {
+            error = tooLong ? "Unexpected response size"
                     : result == CURLE_PEER_FAILED_VERIFICATION || result == CURLE_SSL_CACERT_BADFILE ? tlsroots::c_failed
+                    : result == CURLE_RANGE_ERROR ? "Answer 200" // all of it instead of the rest, as the device sees it
                     : result != CURLE_OK ? curl_easy_strerror(result)
                                          : "Answer " + std::to_string(code);
             body.clear();
@@ -156,7 +186,7 @@ class Get
         open = true;
         return true;
 #else
-        error = "No network here";
+        error = "No network available";
         return false;
 #endif
     }
@@ -195,8 +225,10 @@ class Get
         got += n;
         return n;
 #elif defined(ARCH_PORTDUINO)
-        if (at >= body.size())
+        if (at >= body.size()) {
+            broken = cut;
             return -1;
+        }
         const uint32_t n = std::min<uint32_t>(room, (uint32_t)(body.size() - at));
         memcpy(buffer, body.data() + at, n);
         at += n;
@@ -294,8 +326,14 @@ class Get
     void end(void)
     {
 #if defined(ARDUINO_ARCH_ESP32)
-        if (open)
+        if (open) {
+            // the line is used again only when the answer was read to its end: what is left of it would be taken for
+            // the next one
+            const bool whole = !broken && (chunked ? chunksDone : length >= 0 && got >= length);
             http.end();
+            if (!whole)
+                drop();
+        }
         stream = nullptr;
 #elif defined(ARCH_PORTDUINO)
         body.clear();
@@ -306,6 +344,19 @@ class Get
         broken = false;
         got = 0;
         length = -1;
+    }
+    // closes the line too, which gives back the memory of its encryption
+    void drop(void)
+    {
+#if defined(ARDUINO_ARCH_ESP32)
+        if (linked && tls)
+            tls->stop();
+        linked = false;
+        open = false;
+        stream = nullptr;
+#else
+        end();
+#endif
     }
     // the whole answer, for small ones (lists, tiles)
     bool text(const std::string &url, std::string &out, size_t most, std::string &error)
@@ -338,7 +389,7 @@ class Get
         const uint32_t since = lv_tick_get();
         for (;;) {
             if (lv_tick_elaps(since) > 60000) {
-                error = "Too slow";
+                error = "The server is too slow";
                 end();
                 return false;
             }
@@ -349,7 +400,7 @@ class Get
                 continue; // read() slept a little
             sum += (size_t)n;
             if (sum > most) {
-                error = "Answer too long";
+                error = "Unexpected response size";
                 end();
                 return false;
             }
@@ -361,7 +412,7 @@ class Get
         const bool ok = !failed();
         end();
         if (!ok)
-            error = "Cut off";
+            error = "Connection lost";
         return ok;
     }
 
@@ -373,12 +424,13 @@ class Get
     WiFiClient *stream = nullptr;
     uint32_t idleSince = 0;
     bool chunked = false, chunksDone = false;
+    bool linked = false; // a line may be open, in use or kept for the next answer
     uint32_t chunkLeft = 0;
 #elif defined(ARCH_PORTDUINO)
     std::string body;
     size_t at = 0;
     uint64_t limit = UINT64_MAX;
-    bool tooLong = false;
+    bool tooLong = false, cut = false;
 #endif
     int64_t length = -1, got = 0;
     bool open = false, broken = false;
@@ -556,6 +608,12 @@ struct Run {
     Sha256 sha;
     uint64_t written = 0;
     bool started = false;
+    // trouble with the connection: tried again after a while
+    uint8_t tries = 0;
+    uint32_t wait = 0, waitSince = 0; // ms
+    uint64_t triedAt = 0;             // how far it was at the last trouble
+    std::string trouble;
+    uint32_t files = 0; // of Contournado's area, with those that are on the card already
     // a part of OpenFreeMap
     uint32_t tile = 0;
     struct Entry {
@@ -574,6 +632,14 @@ struct Run {
     std::vector<std::string> paths, sums;
 } run;
 Get get; // the connection of the download under way
+// a file that was cut off and could not be ended: gone on with from here, when the same one is asked for again
+struct Half {
+    std::string path, sha256;
+    uint64_t written = 0;
+    Sha256 sha;
+} half;
+constexpr uint8_t c_tries = 8;       // in a row without getting on
+constexpr uint32_t c_longWait = 60000; // ms, the longest pause between two of them
 std::string lastMessage;
 std::vector<Area> queue; // the areas still to come
 Area current;            // the one under way, from Contournado
@@ -590,13 +656,30 @@ void finish(const std::string &message)
     ILOG_INFO("map download: %s", message.c_str());
 }
 
-void fail(const std::string &why)
+void dropHalf(void)
+{
+    if (!half.path.empty())
+        store->remove((half.path + ".part").c_str());
+    half = Half();
+}
+
+// keep: only the connection was at fault, what came of the file is good
+void fail(const std::string &why, bool keep = false)
 {
     // a file that was not finished is not left as one that looks whole
     if (!run.partPath.empty())
         store->remove((run.partPath + ".part").c_str());
-    if (run.job < run.jobs.size() && !run.jobs[run.job].path.empty())
-        store->remove((run.jobs[run.job].path + ".part").c_str());
+    if (run.job < run.jobs.size() && !run.jobs[run.job].path.empty()) {
+        const Job &job = run.jobs[run.job];
+        if (keep && run.out && run.written) {
+            half.path = job.path, half.sha256 = job.sha256;
+            half.written = run.written, half.sha = run.sha;
+        } else if (run.out || half.path == job.path) {
+            run.out.reset();
+            store->remove((job.path + ".part").c_str());
+            half = Half();
+        }
+    }
     if (run.source == "contournado" && !current.code.empty()) {
         // again when the user says so (goOn), and what comes after it waits as well
         queue.insert(queue.begin(), current);
@@ -604,6 +687,63 @@ void fail(const std::string &why)
         queueHeld = true;
     }
     finish(run.name + ": " + why);
+}
+
+// the same for the person who reads it: the numbers are HTTP's, below 0 those of the ESP32's HTTPClient
+std::string said(const std::string &error)
+{
+    if (error.compare(0, 7, "Answer ") != 0)
+        return error;
+    const int code = atoi(error.c_str() + 7);
+    if (code == -1)
+        return "No connection to the server";
+    if (code == -11)
+        return "No response from the server";
+    if (code < 0)
+        return "Connection lost";
+    if (code == 404 || code == 410)
+        return "Not found on the server";
+    return "Server error " + std::to_string(code);
+}
+
+// what is not there will not be there in a minute either
+bool lasting(const std::string &error)
+{
+    return error == "Answer 404" || error == "Answer 410" || error == "Not an https address";
+}
+
+// the connection failed: true when it is tried again, after a pause that grows while nothing comes
+bool again(const std::string &error)
+{
+    get.end();
+    get.drop();
+    run.started = false;
+    if (lasting(error))
+        return false;
+    const uint64_t at = run.done;
+    if (at > run.triedAt)
+        run.tries = 0;
+    run.triedAt = at;
+    if (++run.tries > c_tries)
+        return false;
+    run.wait = std::min<uint32_t>(c_longWait, 1000u << run.tries);
+    run.waitSince = lv_tick_get();
+    run.trouble = said(error);
+#if defined(ARDUINO_ARCH_ESP32)
+    ILOG_WARN("map download: %s: %s, again in %u s (Wi-Fi %d dBm, %u bytes of internal RAM free)", run.name.c_str(), error.c_str(),
+              (unsigned)(run.wait / 1000), (int)WiFi.RSSI(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+#else
+    ILOG_WARN("map download: %s: %s, again in %u s", run.name.c_str(), error.c_str(), (unsigned)(run.wait / 1000));
+#endif
+    return true;
+}
+
+bool waiting(void)
+{
+    if (run.wait && lv_tick_elaps(run.waitSince) < run.wait)
+        return true;
+    run.wait = 0;
+    return false;
 }
 
 std::string expand(std::string url, uint8_t z, uint32_t x, uint32_t y)
@@ -710,8 +850,18 @@ bool saveRegion(bool partDone)
             r->tiles = run.areaTiles;
         }
     } else {
-        r->paths = run.paths;
-        r->sha256 = run.sums;
+        std::vector<std::string> paths = run.paths, sums = run.sums;
+        // not all here yet: the older files of the area stay its own until the new ones take their place
+        if (run.paths.size() < run.files)
+            for (size_t i = 0; i < r->paths.size() && i < r->sha256.size(); i++)
+                if (std::find(paths.begin(), paths.end(), r->paths[i]) == paths.end()) {
+                    paths.push_back(r->paths[i]);
+                    sums.push_back(r->sha256[i]);
+                }
+        r->paths = paths;
+        r->sha256 = sums;
+        r->nextTile = (uint32_t)run.paths.size();
+        r->tiles = run.files;
     }
     r->bytes = 0;
     for (const std::string &p : r->paths) {
@@ -728,7 +878,7 @@ bool enoughRoom(uint64_t bytes, std::string &error, uint64_t freed = 0)
     StorageInfo info;
     if (store && store->info(info) && info.statsValid && info.free && info.free + freed < bytes + bytes / 20 + 1000000) {
         char text[96];
-        snprintf(text, sizeof(text), "Not enough room on the card: %.0f MB needed, %.0f MB free", bytes / 1e6, info.free / 1e6);
+        snprintf(text, sizeof(text), "Not enough space on the SD card: %.0f MB needed, %.0f MB free", bytes / 1e6, info.free / 1e6);
         error = text;
         return false;
     }
@@ -739,11 +889,13 @@ bool ofmTemplate(std::string &tileUrl, std::string &version, std::string &error)
 {
     Get get;
     std::string text;
-    if (!get.text(c_ofmTileJson, text, 64 * 1024, error))
+    if (!get.text(c_ofmTileJson, text, 64 * 1024, error)) {
+        error = said(error);
         return false;
+    }
     minijson::Value tj;
     if (!minijson::parse(text, tj) || tj["tiles"].size() == 0) {
-        error = "OpenFreeMap's TileJSON was not understood";
+        error = "Invalid response from OpenFreeMap";
         return false;
     }
     tileUrl = tj["tiles"].at(0).str();
@@ -762,7 +914,7 @@ bool partUsable(const std::string &area, const std::string &name, double west, d
     if (plainName(area) && area.size() <= 30 && west >= -180 && west < east && east <= 180 && south >= -90 && south < north &&
         north <= 90)
         return true;
-    error = name + ": the list's code or bounds of this area cannot be used";
+    error = name + ": invalid region data";
     return false;
 }
 
@@ -770,7 +922,7 @@ bool startPart(const std::string &area, const std::string &name, double west, do
                uint32_t first, std::string &error)
 {
     if (run.active) {
-        error = "A download runs already";
+        error = "A download is already in progress";
         return false;
     }
     if (!partUsable(area, name, west, south, east, north, error))
@@ -782,7 +934,7 @@ bool startPart(const std::string &area, const std::string &name, double west, do
         return false;
     const TileRanges ranges(west, south, east, north, area.compare(0, strlen(c_aroundCode), c_aroundCode) == 0);
     if (first >= ranges.count()) {
-        error = "This map is complete";
+        error = "This map is already complete";
         return false;
     }
     run = Run();
@@ -810,7 +962,7 @@ bool startPart(const std::string &area, const std::string &name, double west, do
     run.out = store->open((run.partPath + ".part").c_str(), OpenMode::Write);
     if (!run.out) {
         run.active = false;
-        error = "Cannot write to the card";
+        error = "Cannot write to the SD card";
         return false;
     }
     uint8_t blank[pmtiles::HEADER_BYTES] = {};
@@ -829,22 +981,28 @@ bool isAround(const std::string &area)
 bool stepTile(void)
 {
     Job &job = run.jobs[0];
-    if (run.tile >= job.last || run.dataBytes >= c_partBytes) {
+    if (waiting())
+        return true;
+    // no connection for a long while: the part ends with the tiles it has, and the next one continues there
+    const bool early = run.tries > c_tries;
+    if (run.tile >= job.last || run.dataBytes >= c_partBytes || early) {
         // done: the part ends here, the next begins where it stopped
         job.last = run.tile;
         if (!closePart()) {
-            fail("the part could not be written");
+            fail("could not write to the SD card");
             return false;
         }
         run.out.reset();
         if (!store->rename((run.partPath + ".part").c_str(), run.partPath.c_str()) || !saveRegion(true)) {
-            fail("the part could not be written");
+            fail("could not write to the SD card");
             return false;
         }
         const bool all = job.last >= run.areaTiles;
-        char text[120];
+        char text[160];
         const unsigned parts = (run.areaTiles + c_partTiles - 1) / c_partTiles;
-        if (all)
+        if (early)
+            snprintf(text, sizeof(text), "%.40s: %.60s. Select Continue to resume", run.name.c_str(), run.trouble.c_str());
+        else if (all)
             snprintf(text, sizeof(text), "%s: OpenFreeMap map complete", run.name.c_str());
         else
             snprintf(text, sizeof(text), "%s: OpenFreeMap part %u of about %u done", run.name.c_str(),
@@ -865,7 +1023,15 @@ bool stepTile(void)
             run.done++;
             return true;
         }
-        fail("tile " + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ": " + error);
+        if (again(error))
+            return true;
+        if (!run.entries.empty()) {
+            run.tries = c_tries + 1; // the part ends here, see above
+            run.wait = 0;
+            run.trouble = said(error);
+            return true;
+        }
+        fail("tile " + std::to_string(z) + "/" + std::to_string(x) + "/" + std::to_string(y) + ": " + said(error));
         return false;
     }
     if (!tile.empty()) {
@@ -873,11 +1039,11 @@ bool stepTile(void)
         if (run.entries.empty())
             run.gzipped = gz;
         if (gz != run.gzipped) {
-            fail("tiles came packed in two ways");
+            fail("inconsistent tile compression");
             return false;
         }
         if (run.out->write(tile.data(), (uint32_t)tile.size()) != (int32_t)tile.size()) {
-            fail("the card is full or failed");
+            fail("the SD card is full or not responding");
             return false;
         }
         run.entries.push_back({pmtiles::zxy_to_tileid(z, x, y), run.dataBytes, (uint32_t)tile.size()});
@@ -885,6 +1051,7 @@ bool stepTile(void)
         run.minZoom = std::min(run.minZoom, z);
         run.maxZoom = std::max(run.maxZoom, z);
     }
+    run.trouble.clear();
     run.tile++;
     run.done++;
     return true;
@@ -895,21 +1062,53 @@ bool stepFile(uint32_t budgetMs)
 {
     Job &job = run.jobs[run.job];
     if (!run.started) {
+        if (waiting())
+            return true;
         std::string error;
-        const size_t slash = job.path.rfind('/');
-        store->mkdir("/maps");
-        store->mkdir(job.path.substr(0, slash).c_str());
-        run.out = store->open((job.path + ".part").c_str(), OpenMode::Write);
         if (!run.out) {
-            fail("cannot write to the card");
+            const std::string part = job.path + ".part";
+            run.written = 0;
+            if (half.path == job.path && half.sha256 == job.sha256 && half.written <= job.bytes) {
+                auto there = store->open(part.c_str(), OpenMode::Read);
+                const bool same = there && there->size() == half.written;
+                there.reset();
+                if (same)
+                    run.out = store->open(part.c_str(), OpenMode::Append);
+                if (run.out) {
+                    run.sha = half.sha;
+                    run.written = half.written;
+                    run.done += run.written;
+                    run.triedAt = run.done;
+                    half = Half();
+                }
+            }
+            if (!run.out) {
+                dropHalf();
+                const size_t slash = job.path.rfind('/');
+                store->mkdir("/maps");
+                store->mkdir(job.path.substr(0, slash).c_str());
+                run.out = store->open(part.c_str(), OpenMode::Write);
+                run.sha.reset();
+            }
+            if (!run.out) {
+                fail("cannot write to the SD card");
+                return false;
+            }
+        }
+        if (run.written < job.bytes && !get.begin(job.url, error, job.bytes - run.written, run.written)) {
+            const bool whole = run.written && (error == "Answer 416" || error == "Answer 200");
+            if (again(error)) {
+                if (whole) { // a server that does not give the rest of a file: all of it, then
+                    run.out.reset();
+                    run.done -= std::min(run.done, run.written);
+                    run.triedAt = run.done;
+                    run.written = 0;
+                }
+                return true;
+            }
+            fail(said(error), !whole);
             return false;
         }
-        if (!get.begin(job.url, error, job.bytes)) {
-            fail(error);
-            return false;
-        }
-        run.sha.reset();
-        run.written = 0;
         run.started = true;
     }
     buffer.resize(16 * 1024);
@@ -920,20 +1119,22 @@ bool stepFile(uint32_t budgetMs)
             return true; // nothing yet
         if (n < 0) {
             // the end of the file
-            const bool broken = get.failed();
             get.end();
-            run.out.reset();
             // no file goes in place without its size and checksum (startContournado takes none that has neither)
-            if (broken || run.written != job.bytes) {
-                fail(job.label + " was cut off");
+            if (run.written != job.bytes) {
+                if (again("Connection lost"))
+                    return true;
+                fail(job.label + ": connection lost", true);
                 return false;
             }
+            run.out.reset();
             if (run.sha.hex() != job.sha256) {
-                fail(job.label + " does not match its checksum");
+                store->remove((job.path + ".part").c_str());
+                fail(job.label + " failed the checksum verification");
                 return false;
             }
             if (!store->rename((job.path + ".part").c_str(), job.path.c_str())) {
-                fail(job.label + " could not be put in its place on the card");
+                fail(job.label + " could not be saved to the SD card");
                 return false;
             }
             run.paths.push_back(job.path);
@@ -941,7 +1142,7 @@ bool stepFile(uint32_t budgetMs)
             run.started = false;
             if (++run.job >= run.jobs.size()) {
                 if (!saveRegion(false)) {
-                    fail("the list of regions could not be written");
+                    fail("the region list could not be saved");
                     return false;
                 }
                 // hillshade only where one came, ready-made or as elevation to shade from
@@ -953,19 +1154,21 @@ bool stepFile(uint32_t budgetMs)
                 finish(run.name + (shaded ? ": contour lines and hillshade ready" : ": contour lines ready"));
                 return false;
             }
+            saveRegion(false); // what is here is known as the area's, also when the rest comes another day
             return true;
         }
         // more than the list says is not the file: it stops here and not when the card is full
         if (run.written + (uint64_t)n > job.bytes) {
-            fail(job.label + " is longer than its list says");
+            fail(job.label + " has an unexpected size");
             return false;
         }
         if (run.out->write(buffer.data(), (uint32_t)n) != n) {
-            fail("the card is full or failed");
+            fail("the SD card is full or not responding");
             return false;
         }
         run.sha.update(buffer.data(), (size_t)n);
         run.written += (uint64_t)n;
+        run.trouble.clear();
         const uint64_t before = run.done;
         run.done += (uint64_t)n;
         if (run.total && before * 20 / run.total != run.done * 20 / run.total)
@@ -995,13 +1198,16 @@ void setStorage(IStorage *storage)
 bool countries(std::vector<Country> &out, std::string &error)
 {
     out.clear();
+    suspend(); // the memory holds one secure connection, not two; the download goes on after this
     Get get;
     std::string text;
-    if (!get.text(c_catalog, text, 64 * 1024, error))
+    if (!get.text(c_catalog, text, 64 * 1024, error)) {
+        error = said(error);
         return false;
+    }
     minijson::Value root;
     if (!minijson::parse(text, root) || root.type != minijson::Value::Array) {
-        error = "Contournado's list was not understood";
+        error = "Invalid response from Contournado";
         return false;
     }
     for (const minijson::Value &c : root.items)
@@ -1012,13 +1218,16 @@ bool countries(std::vector<Country> &out, std::string &error)
 bool areas(const Country &country, std::vector<Area> &out, std::string &error)
 {
     out.clear();
+    suspend();
     Get get;
     std::string text;
-    if (!get.text(country.catalog, text, 512 * 1024, error))
+    if (!get.text(country.catalog, text, 512 * 1024, error)) {
+        error = said(error);
         return false;
+    }
     minijson::Value root;
     if (!minijson::parse(text, root)) {
-        error = "Contournado's list was not understood";
+        error = "Invalid response from Contournado";
         return false;
     }
     for (const minijson::Value &a : root["areas"].items) {
@@ -1055,6 +1264,7 @@ bool hillshade(Area &area)
     }
     char url[200];
     snprintf(url, sizeof(url), c_hillshadeList, country.c_str(), area.code.c_str());
+    suspend();
     Get get;
     std::string text, why;
     minijson::Value root;
@@ -1091,7 +1301,7 @@ std::vector<Installed> installed(void)
 bool startContournado(const Area &area, std::string &error)
 {
     if (run.active) {
-        error = "A download runs already";
+        error = "A download is already in progress";
         return false;
     }
     run = Run();
@@ -1113,14 +1323,14 @@ bool startContournado(const Area &area, std::string &error)
         Job job;
         job.sha256 = f.sha256;
         if (!plainName(f.name) || f.bytes == 0 || f.bytes > c_mostFileBytes || !checksum(job.sha256)) {
-            error = area.name + ": Contournado's list has no usable name, size or checksum for a file";
+            error = area.name + ": invalid file information from Contournado";
             return false;
         }
         any = true;
         job.url = f.url;
         job.bytes = f.bytes;
         job.path = std::string(contours ? "/maps/contours/" : elevation ? "/maps/elevation/" : "/maps/hillshade/") + f.name;
-        job.label = contours ? "the contour lines" : elevation ? "the elevation" : "the hillshade";
+        job.label = contours ? "contour lines" : elevation ? "elevation" : "hillshade";
         if (had && std::find(had->sha256.begin(), had->sha256.end(), job.sha256) != had->sha256.end() &&
             store->exists(job.path.c_str())) {
             run.paths.push_back(job.path);
@@ -1131,14 +1341,20 @@ bool startContournado(const Area &area, std::string &error)
         run.total += f.bytes;
     }
     if (!any) {
-        error = "Contournado has no map files for " + area.name;
+        error = "No Contournado maps available for " + area.name;
         return false;
     }
     if (run.jobs.empty()) {
         error = area.name + c_upToDate;
         return false;
     }
-    if (!enoughRoom(run.total, error))
+    run.files = (uint32_t)(run.paths.size() + run.jobs.size());
+    // what is there of the file that was cut off needs no room again
+    uint64_t there = 0;
+    for (const Job &job : run.jobs)
+        if (half.path == job.path && half.sha256 == job.sha256)
+            there = half.written;
+    if (!enoughRoom(run.total - std::min(there, run.total), error))
         return false;
     run.active = true;
     current = area;
@@ -1160,12 +1376,21 @@ bool startNext(std::string &error)
     error.clear();
     if (run.active || queue.empty())
         return false;
+    static uint8_t asked = 0;
+    static uint32_t askedAt = 0;
+    if (asked && lv_tick_elaps(askedAt) < std::min<uint32_t>(c_longWait, 1000u << asked))
+        return false;
     if (!hillshade(queue.front())) {
+        askedAt = lv_tick_get();
+        if (++asked <= c_tries)
+            return false; // again in a while
+        asked = 0;
         // without its list the hillshade would be missing and nobody told
-        error = queue.front().name + ": the hillshade list could not be read";
+        error = queue.front().name + ": the hillshade list is not available";
         queueHeld = true;
         return false;
     }
+    asked = 0;
     const Area area = queue.front();
     queue.erase(queue.begin());
     if (startContournado(area, error))
@@ -1188,6 +1413,8 @@ void dropWaiting(void)
 {
     queue.clear();
     queueHeld = false;
+    if (store && !run.active)
+        dropHalf();
 }
 
 uint32_t openFreeMapTiles(double west, double south, double east, double north)
@@ -1235,14 +1462,14 @@ bool update(const Installed &region, std::string &error)
         if (!ofmTemplate(tileUrl, version, error))
             return false;
         if (version == region.version && region.complete()) {
-            error = region.name + ": the newest OpenFreeMap map is on the card";
+            error = region.name + ": already up to date";
             return false;
         }
         if (version != region.version) {
             // a newer map: its parts come again from the first, each started by the user. The old one goes
             // only when the new one can begin: no other download under way, and room once the old is gone
             if (run.active) {
-                error = "A download runs already";
+                error = "A download is already in progress";
                 return false;
             }
             if (!partUsable(region.area, region.name, region.west, region.south, region.east, region.north, error) ||
@@ -1271,7 +1498,7 @@ bool update(const Installed &region, std::string &error)
                 continue;
             // without the hillshade list, a new download would drop the hillshade on the card from the region
             if (!hillshade(a)) {
-                error = region.name + ": the hillshade list could not be read";
+                error = region.name + ": the hillshade list is not available";
                 return false;
             }
             bool changed = false;
@@ -1280,22 +1507,32 @@ bool update(const Installed &region, std::string &error)
                     std::find(region.sha256.begin(), region.sha256.end(), f.sha256) == region.sha256.end())
                     changed = true;
             if (!changed) {
-                error = region.name + ": the newest contour lines are on the card";
+                error = region.name + ": already up to date";
                 return false;
             }
             return startContournado(a, error);
         }
     }
-    error = region.area + " is no longer in Contournado's list";
+    error = region.area + " is no longer available from Contournado";
     return false;
+}
+
+static std::mutex tileLock;
+static std::unique_ptr<Get> tileGet;
+
+void closeTiles(void)
+{
+    // held while a tile is on its way: then the next call does it
+    std::unique_lock<std::mutex> guard(tileLock, std::try_to_lock);
+    if (guard.owns_lock())
+        tileGet.reset();
 }
 
 bool fetchTo(IStorage &storage, const std::string &path, const std::string &url, size_t most, std::string &error, bool *gone)
 {
     // kept from one call to the next: the tiles of a screen come over one connection, without a handshake each
-    static std::mutex lock;
-    static std::unique_ptr<Get> kept;
-    std::lock_guard<std::mutex> guard(lock);
+    std::lock_guard<std::mutex> guard(tileLock);
+    std::unique_ptr<Get> &kept = tileGet;
     if (!kept)
         kept.reset(new (std::nothrow) Get());
     if (!kept) {
@@ -1308,7 +1545,7 @@ bool fetchTo(IStorage &storage, const std::string &path, const std::string &url,
             file = storage.open(path.c_str(), OpenMode::Write);
         if (file && file->write(data, (uint32_t)n) == (int32_t)n)
             return true;
-        error = "The card is full or failed";
+        error = "The SD card is full or not responding";
         return false;
     });
     if (ok && !file)
@@ -1380,14 +1617,21 @@ void cancel(void)
         fail("stopped");
 }
 
-void suspend(void)
+void suspend(bool noWifi)
 {
     if (!run.active)
         return;
-    const bool back = !current.code.empty();
-    fail("Wi-Fi is gone");
-    if (back)
-        queueHeld = false;
+    if (noWifi && run.trouble != c_noWifi) {
+        run.trouble = c_noWifi;
+        lastMessage = run.name + ": " + c_noWifi;
+        ILOG_INFO("map download: %s", lastMessage.c_str());
+    }
+    // the file stays open and nothing of it is lost: the next step() asks for the rest
+    get.end();
+    get.drop();
+    run.started = false;
+    if (noWifi)
+        run.wait = 0, run.tries = 0;
 }
 
 bool step(void)
@@ -1410,6 +1654,8 @@ Progress progress(void)
     if (run.active)
         p.what = run.name + (run.source == "openfreemap" ? ": OpenFreeMap" : run.job < run.jobs.size() ? ": " + run.jobs[run.job].label : "");
     p.message = lastMessage;
+    if (run.active)
+        p.trouble = run.trouble;
     p.waiting = queue.size();
     p.held = queueHeld;
     if (!queue.empty())

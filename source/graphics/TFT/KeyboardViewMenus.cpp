@@ -27,7 +27,6 @@ constexpr int32_t c_editWidth = 292; // editor panel
 constexpr size_t c_infoRows = 9;     // lines of an info sheet on screen
 constexpr int32_t c_infoPitch = 16;  // line distance on an info sheet
 constexpr int32_t c_qrSize = 160;    // fits 53 modules at 3 px, enough for a channel link
-constexpr size_t c_noteWrap = 38;    // notes longer than this take two lines
 constexpr uint32_t c_pinSettleTime = 3000; // ms without a change of the channels before the pins are looked at
 
 lv_obj_t *wrapped(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, uint32_t color, const char *text)
@@ -206,12 +205,16 @@ void KeyboardView_320x240::handleMenuKey(uint32_t key)
             if (popup.text.size() < popup.maxLen) {
                 popup.text.insert(popup.caret, 1, (char)key);
                 popup.caret++;
-                popup.peek = popup.secret;
+                popup.peek = popup.secret && popup.stars;
                 popup.peekStart = lv_tick_get();
             }
             break;
         }
         popup.peek = false;
+        if (popup.secret && (key == LV_KEY_UP || key == LV_KEY_DOWN)) {
+            popup.stars = !popup.stars;
+            break;
+        }
         if (key == LV_KEY_BACKSPACE || key == LV_KEY_LEFT) {
             size_t to = popup.caret;
             if (to > 0)
@@ -346,7 +349,10 @@ void KeyboardView_320x240::renderMenu(void)
     }
     case Menu::Edit: {
         char buf[16];
-        const int32_t noteHeight = popup.note.empty() ? 0 : popup.note.size() > c_noteWrap + 4 ? 34 : 20;
+        lv_point_t noteSize = {};
+        if (!popup.note.empty())
+            lv_text_get_size(&noteSize, popup.note.c_str(), font12, 0, 0, c_editWidth - 20, LV_TEXT_FLAG_NONE);
+        const int32_t noteHeight = noteSize.y ? noteSize.y + 6 : 0;
         const int32_t h = 86 + noteHeight;
         lv_obj_t *panel = box(overlay, (c_width - c_editWidth) / 2, 34, c_editWidth, h, c_raised);
         outline(panel, c_scrollbar, 1, 6);
@@ -354,14 +360,17 @@ void KeyboardView_320x240::renderMenu(void)
         lv_obj_t *field = box(panel, 8, 24, c_editWidth - 18, 30, c_ground);
         outline(field, c_focus, 2, 5);
         popup.caret = std::min(popup.caret, popup.text.size());
-        // a password shows as stars, one for one, so the caret needs no translation
-        std::string shown = popup.secret ? std::string(popup.text.size(), '*') : popup.text;
-        if (popup.secret && popup.peek && popup.caret > 0)
+        // a password shows as it is typed, or, after Up or Down, as stars, one for one, so the caret needs no translation
+        std::string shown = popup.secret && popup.stars ? std::string(popup.text.size(), '*') : popup.text;
+        if (popup.secret && popup.stars && popup.peek && popup.caret > 0)
             shown[popup.caret - 1] = popup.text[popup.caret - 1];
         lv_obj_t *input = textInput(field, shown.c_str(), popup.caret, popup.placeholder.c_str(), true);
         lv_obj_set_pos(input, 6, 4);
         lv_obj_set_width(input, c_editWidth - 34);
-        label(panel, 10, 60, 150, font12, c_focusMuted, "OK: save   Back: cancel");
+        label(panel, 10, 60, c_editWidth - 64, font12, c_focusMuted,
+              !popup.secret  ? "OK: save   Back: cancel"
+              : popup.stars ? "OK: save   Up: show   Back: cancel"
+                            : "OK: save   Up: hide   Back: cancel");
         snprintf(buf, sizeof(buf), "%u/%u", (unsigned)popup.text.size(), (unsigned)popup.maxLen);
         label(panel, c_editWidth - 80, 60, 70, font12, popup.text.size() >= popup.maxLen ? c_focus : c_muted, buf,
               LV_TEXT_ALIGN_RIGHT);
@@ -432,14 +441,14 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
             openNodeDetail(target);
             break;
         case 21:
-            openEditor(Setting::RnsPaper, "Paper message", "", 80, "A short text", "It is shown as a QR code for the other side to scan",
+            openEditor(Setting::RnsPaper, "Paper message", "", 80, "A short text", "Shown as a QR code for the recipient to scan",
                        target);
             break;
         case 22:
             mcNodeAction(22, target);
             break;
         case 20:
-            toast(rnsFindPath(target) ? "Asked the network. Look at Details in a moment" : "Reticulum is not running", 3000);
+            toast(rnsFindPath(target) ? "Request sent. Check Details shortly" : "Reticulum is not running", 3000);
             break;
         case 3:
             showOnMap(target);
@@ -455,12 +464,12 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
                 msg.which_payload_variant = meshtastic_AdminMessage_remove_favorite_node_tag;
                 msg.remove_favorite_node = target;
                 favorites.erase(target);
-                toast((name + " is no longer a favorite").c_str());
+                toast((name + " removed from favorites").c_str());
             } else {
                 msg.which_payload_variant = meshtastic_AdminMessage_set_favorite_node_tag;
                 msg.set_favorite_node = target;
                 favorites.insert(target);
-                toast((name + " is a favorite now").c_str());
+                toast((name + " added to favorites").c_str());
             }
             controller->sendAdminMessage(msg, ownNode);
             if (mapView == c_viewFavorites)
@@ -471,7 +480,7 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
                 msg.which_payload_variant = meshtastic_AdminMessage_remove_ignored_node_tag;
                 msg.remove_ignored_node = target;
                 ignoredNodes.erase(target);
-                toast((name + " is heard again").c_str());
+                toast((name + " is no longer ignored").c_str());
             } else {
                 msg.which_payload_variant = meshtastic_AdminMessage_set_ignored_node_tag;
                 msg.set_ignored_node = target;
@@ -486,7 +495,7 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
             msg.toggle_muted_node = target;
             controller->sendAdminMessage(msg, ownNode);
             if (mutedNodes.erase(target)) {
-                toast((name + " alerts again").c_str());
+                toast((name + " is no longer muted").c_str());
             } else {
                 mutedNodes.insert(target);
                 toast((name + " is muted").c_str());
@@ -513,18 +522,18 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
             colors[0] = "Automatic";
             const auto set = nodeColors.find(target);
             openPicker(Setting::NodeColor, ("Color of " + name).c_str(), std::move(colors), {},
-                       set == nodeColors.end() ? 0 : set->second, "Of its chip in the lists and its mark on the map", target);
+                       set == nodeColors.end() ? 0 : set->second, "Used in lists and on the map", target);
             break;
         }
         case 14:
             if (!ownedNodes.erase(target)) {
                 if (ownedNodes.size() >= 32) {
-                    toast("32 nodes of one's own are the most");
+                    toast("Limit of 32 own nodes reached");
                     break;
                 }
                 ownedNodes.insert(target);
             }
-            toast((name + (ownedNodes.count(target) ? " is one of my nodes" : " is not one of my nodes")).c_str());
+            toast((name + (ownedNodes.count(target) ? " added to my nodes" : " removed from my nodes")).c_str());
             savePrefs();
             dropMarker(target); // drawn again with or without the ring
             placeMarker(target);
@@ -532,11 +541,11 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         case 12:
             openPicker(Setting::NodeNavigate, ("To " + name).c_str(),
                        {"Straight line: the arrow", "By road, driving", "On foot, roads and trails"}, {0, 1, 2}, -1,
-                       "Roads and trails need /geo/roads.bin on the card", target);
+                       "Roads and trails require /geo/roads.bin on the SD card", target);
             break;
         case 8:
             openPicker(Setting::NodeRemove, ("Remove " + name + "?").c_str(), confirmItems("Remove the node"), {0, 1}, -1,
-                       "It comes back when it is heard again", target);
+                       "The node returns when it is heard again", target);
             break;
         default:
             break;
@@ -549,7 +558,7 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
         } else if (nodeColors.count(target) || nodeColors.size() < 64) {
             nodeColors[target] = (uint8_t)value;
         } else {
-            toast("64 nodes with a color are the most");
+            toast("Limit of 64 node colors reached");
             return true;
         }
         savePrefs();
@@ -647,7 +656,7 @@ bool KeyboardView_320x240::applyMenuPick(Setting what, uint32_t value, uint32_t 
                 } else {
                     *at = Tile::Empty;
                     savePrefs();
-                    toast((chatName(target) + " is off Home").c_str());
+                    toast((chatName(target) + " removed from Home").c_str());
                 }
             }
             break;
@@ -745,13 +754,13 @@ void KeyboardView_320x240::openNodeMenu(uint32_t nodeNum)
     }
     if (!own && rnsBuild()) {
         // a favorite is a contact here: kept when the list of those heard is thinned out
-        add(favorites.count(nodeNum) ? "Remove from contacts" : "Keep as a contact", 6);
+        add(favorites.count(nodeNum) ? "Remove from contacts" : "Add to contacts", 6);
         add("Find a path", 20);
         add("Paper message (QR code)", 21);
     } else if (!own && mcBuild()) {
         // a favorite is a contact that is kept; a path that stopped working is forgotten by hand
         add(favorites.count(nodeNum) ? "Remove from favorites" : "Add to favorites", 6);
-        add("Forget the path", 22);
+        add("Clear path", 22);
         add(mutedNodes.count(nodeNum) ? "Unmute" : "Mute", 9);
         add("Color", 13);
         add(ignoredNodes.count(nodeNum) ? "Stop ignoring" : "Ignore", 7);
@@ -764,7 +773,7 @@ void KeyboardView_320x240::openNodeMenu(uint32_t nodeNum)
         if (signalLog.count(nodeNum))
             add("Signal history", 10);
         add("Color", 13);
-        add(ownedNodes.count(nodeNum) ? "Not one of my nodes" : "One of my nodes", 14);
+        add(ownedNodes.count(nodeNum) ? "Remove from my nodes" : "Add to my nodes", 14);
         add(ignoredNodes.count(nodeNum) ? "Stop ignoring" : "Ignore", 7);
         add("Remove", 8);
     }
@@ -860,7 +869,7 @@ void KeyboardView_320x240::openNodeDetail(uint32_t nodeNum)
     flag(favorites.count(nodeNum), "Favorite");
     flag(ignoredNodes.count(nodeNum), "Ignored");
     flag(node->viaMqtt, "Via MQTT");
-    flag(node->unmessagable, "Takes no messages");
+    flag(node->unmessagable, "Does not accept messages");
     flag(node->hasBadKey, "Key mismatch");
     flag(node->user.is_licensed, "Licensed operator");
     if (!flags.empty())
@@ -924,18 +933,18 @@ void KeyboardView_320x240::startTraceRoute(uint32_t nodeNum)
                                     return;
                                 const uint32_t target = (uint32_t)(uintptr_t)req.cookie;
                                 traceRequest = 0;
-                                if (!traceInfo(target, {"No answer within 60 seconds.", "",
-                                                        "The node may be off or out of reach, or it",
-                                                        "does not answer trace routes."}))
-                                    toast((chatName(target) + ": no trace route answer").c_str(), 3000);
+                                if (!traceInfo(target, {"No response within 60 seconds.", "",
+                                                        "The node may be off, out of range, or",
+                                                        "not respond to trace routes."}))
+                                    toast((chatName(target) + ": no trace route response").c_str(), 3000);
                             });
     controller->traceRoute(nodeNum, node->channel, lora.hop_limit ? (uint8_t)lora.hop_limit : 3, traceRequest);
     // the answer takes its time and may never come: a popup that stays says so, a toast is gone after 2 seconds
     closeMenu();
     char hops[40];
     snprintf(hops, sizeof(hops), "Sent with up to %u hops.", (unsigned)(lora.hop_limit ? lora.hop_limit : 3));
-    if (!traceInfo(nodeNum, {"Asking for the route.", hops, "", "Waiting for the answer, up to 60 seconds.",
-                             "Back: go on, the answer shows when it comes"}))
+    if (!traceInfo(nodeNum, {"Requesting the route.", hops, "", "Waiting up to 60 seconds for a response.",
+                             "Back: close. The result appears when received"}))
         toast(("Tracing the route to " + chatName(nodeNum)).c_str());
 }
 
@@ -968,7 +977,7 @@ void KeyboardView_320x240::startPing(uint32_t nodeNum)
                                           if (event != ResponseHandler::timeout)
                                               return;
                                           pingTarget = pingRequest = 0;
-                                          toast((chatName((uint32_t)(uintptr_t)req.cookie) + " did not answer").c_str(), 3000);
+                                          toast((chatName((uint32_t)(uintptr_t)req.cookie) + " did not respond").c_str(), 3000);
                                       });
     controller->requestPosition(nodeNum, node->channel, pingRequest, lora.hop_limit ? lora.hop_limit : 3);
     toast(("Pinging " + chatName(nodeNum)).c_str());
@@ -1001,7 +1010,7 @@ void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const mesh
     lines.push_back(hop("> ", target, route.snr_towards, route.snr_towards_count, route.route_count));
     if (route.route_back_count || route.snr_back_count) {
         lines.push_back("");
-        lines.push_back("Way back:");
+        lines.push_back("Return path:");
         lines.push_back(chatName(target));
         for (pb_size_t i = 0; i < route.route_back_count; i++)
             lines.push_back(hop("> ", route.route_back[i], route.snr_back, route.snr_back_count, i));
@@ -1036,12 +1045,12 @@ void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const mesh
         if (!failed) {
             // an acknowledgment is not the route, but it tells how far the request got
             if (traceShown && id == traceRequest && routing.which_variant == meshtastic_Routing_error_reason_tag)
-                traceInfo(target, {"Asking for the route.",
-                                   from == target     ? "The node has the request."
-                                   : from == ownNode ? "Sent; a neighbor passed it on."
-                                                     : "Sent; the mesh passed it on.",
-                                   "", "Waiting for the answer, up to 60 seconds.",
-                                   "Back: go on, the answer shows when it comes"});
+                traceInfo(target, {"Requesting the route.",
+                                   from == target     ? "The node received the request."
+                                   : from == ownNode ? "Sent; relayed by a neighbor."
+                                                     : "Sent; relayed by the mesh.",
+                                   "", "Waiting up to 60 seconds for a response.",
+                                   "Back: close. The result appears when received"});
             return;
         }
         requests.removeRequest(id, ResponseHandler::TraceRouteRequest);
@@ -1049,16 +1058,16 @@ void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const mesh
         const char *why = "The radio reports an error.";
         switch (routing.error_reason) {
         case meshtastic_Routing_Error_MAX_RETRANSMIT:
-            why = "Nobody passed it on: no neighbor heard it.";
+            why = "Not relayed: no neighbor heard it.";
             break;
         case meshtastic_Routing_Error_NO_CHANNEL:
             why = "No channel in common with that node.";
             break;
         case meshtastic_Routing_Error_NO_RESPONSE:
-            why = "The node got it and does not answer.";
+            why = "The node received it but did not respond.";
             break;
         case meshtastic_Routing_Error_DUTY_CYCLE_LIMIT:
-            why = "The radio has used up its airtime.";
+            why = "The radio reached its airtime limit.";
             break;
         case meshtastic_Routing_Error_RATE_LIMIT_EXCEEDED:
             why = "Too many requests: wait 30 seconds.";
@@ -1077,9 +1086,9 @@ void KeyboardView_320x240::handleResponse(uint32_t from, uint32_t id, const mesh
         pingTarget = pingRequest = 0;
         // a node that shares no position says so itself: it has no answer, but it was reached
         if (failed && from == target && routing.error_reason == meshtastic_Routing_Error_NO_RESPONSE)
-            toast((chatName(target) + " is reachable (it shares no position)").c_str(), 4000);
+            toast((chatName(target) + " is reachable (position not shared)").c_str(), 4000);
         else
-            toast((chatName(target) + (failed ? " did not answer" : " is reachable")).c_str(), 3000);
+            toast((chatName(target) + (failed ? " did not respond" : " is reachable")).c_str(), 3000);
     }
 }
 
@@ -1095,7 +1104,7 @@ void KeyboardView_320x240::handlePositionResponse(uint32_t from, uint32_t reques
     if (isNeighbor)
         snprintf(buf, sizeof(buf), "%s answered: SNR %.1f dB, RSSI %d", chatName(from).c_str(), rx_snr, (int)rx_rssi);
     else
-        snprintf(buf, sizeof(buf), "%s answered over the mesh", chatName(from).c_str());
+        snprintf(buf, sizeof(buf), "%s responded over the mesh", chatName(from).c_str());
     toast(buf, 4000);
 }
 
@@ -1148,7 +1157,7 @@ void KeyboardView_320x240::openChatMenu(uint32_t key)
         add("Channel settings", 4);
         add("Search messages", 7);
         if (any)
-            add("Delete the messages", 3);
+            add("Delete messages", 3);
         openPicker(Setting::ChatMenu, ("# " + chatName(key)).c_str(), std::move(items), std::move(values), -1, "", key);
     } else {
         if (unread)
@@ -1159,7 +1168,7 @@ void KeyboardView_320x240::openChatMenu(uint32_t key)
         if (nodeStore.find(key))
             add("Node details", 5);
         add("Search messages", 7);
-        add("Delete the chat", 3);
+        add("Delete chat", 3);
         openPicker(Setting::ChatMenu, chatName(key).c_str(), std::move(items), std::move(values), -1, "", key);
     }
 }
@@ -1231,11 +1240,11 @@ void KeyboardView_320x240::setPinned(uint32_t key, bool on)
     const std::string name = pinName(key);
     const auto it = std::find(pins.begin(), pins.end(), name);
     if (on && it != pins.end()) {
-        toast("A channel of that name is pinned"); // two channels of one name share the pin of the first
+        toast("A channel with that name is already pinned"); // two channels of one name share the pin of the first
         return;
     }
     if (on && pins.size() >= c_maxPins) {
-        toast("No room for another pinned chat");
+        toast("Limit of pinned chats reached");
         return;
     }
     if (on)
@@ -1326,10 +1335,10 @@ void KeyboardView_320x240::openQuickReplies(uint32_t key)
     }
     std::vector<std::string> items = quickReplies();
     items.push_back("Emergency message (MECP) ..."); // not a reply: opens the four steps that write one
-    items.push_back("Change this list ...");
+    items.push_back("Edit this list ...");
     const bool open = inConversation && convKey == key;
     openPicker(Setting::QuickReply, ("Quick reply to " + std::string(key < c_max_channels ? "# " : "") + chatName(key)).c_str(),
-               std::move(items), {}, -1, open ? "Sent right away; your draft stays" : "Sent right away", key);
+               std::move(items), {}, -1, open ? "Sent immediately; your draft is kept" : "Sent immediately", key);
 }
 
 /**
@@ -1346,10 +1355,10 @@ void KeyboardView_320x240::openQuickList(int32_t focus)
         values.push_back(1000);
     }
     if (prefs.quickOwn) {
-        items.push_back("Back to the built-in list");
+        items.push_back("Restore default list");
         values.push_back(1001);
     }
-    openPicker(Setting::QuickList, "Quick replies", std::move(items), std::move(values), -1, "OK: change, move or remove");
+    openPicker(Setting::QuickList, "Quick replies", std::move(items), std::move(values), -1, "OK: edit, move, or remove");
     if (menu == Menu::Pick && focus >= 0 && (size_t)focus < popup.values.size())
         popup.focus = (size_t)focus;
 }

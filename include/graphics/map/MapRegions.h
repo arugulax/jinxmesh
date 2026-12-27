@@ -37,13 +37,15 @@ struct Installed {
     std::vector<std::string> sha256;
     uint64_t bytes = 0;
     double west = 0, south = 0, east = 0, north = 0;
-    uint32_t nextTile = 0, tiles = 0; // OpenFreeMap: where the next part begins, of how many tiles
-    bool complete(void) const { return source != "openfreemap" || nextTile >= tiles; }
+    // OpenFreeMap: where the next part begins, of how many tiles. Contournado: how many of its files are here, of how many
+    uint32_t nextTile = 0, tiles = 0;
+    bool complete(void) const { return nextTile >= tiles; }
 };
 struct Progress {
     bool running = false;
     std::string what;       // "Vermont: contour lines"
     uint64_t done = 0, total = 0;
+    std::string trouble;    // why nothing comes right now, while it is tried again; else empty
     std::string message;    // the last outcome, for a toast; cleared by takeMessage()
     size_t waiting = 0;     // areas that come after it
     std::string next;       // the first of them
@@ -63,7 +65,7 @@ std::vector<Installed> installed(void);
 // starts the download of Contournado's files of an area (contour lines, elevation)
 bool startContournado(const Area &area, std::string &error);
 // more areas, one after another: they wait here (in memory), and startNext() begins the first of them. An area whose
-// download failed or lost its Wi-Fi goes back to the front. False: nothing began; error says why, empty when only
+// download failed goes back to the front. False: nothing began; error says why, empty when only
 // nothing was new
 void enqueue(const Area &area);
 bool startNext(std::string &error);
@@ -83,8 +85,11 @@ constexpr uint64_t c_partBytes = 49ull * 1000 * 1000;
 bool update(const Installed &region, std::string &error);
 bool remove(const Installed &region);
 void cancel(void);
-// Wi-Fi is gone: the area starts again once it is back
-void suspend(void);
+// lets go of the connection, for Wi-Fi that is gone or for others that need its memory. Nothing is lost: the next step()
+// goes on where it was
+void suspend(bool noWifi = false);
+// closes the connection that fetchTo() keeps for the next tile
+void closeTiles(void);
 // moves the download on; call often (it takes a few tens of milliseconds at most). True while one runs.
 bool step(void);
 // one small download (a tile, a list), on any task: the whole answer in out; false and error on failure.

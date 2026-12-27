@@ -102,7 +102,7 @@ void KeyboardView_320x240::mapRegionsTile(std::string &value, std::string &sub, 
         regionCount = (int)mapregions::installed().size();
     }
     value = regionCount > 0 ? std::to_string(regionCount) : "--";
-    sub = regionCount == 1 ? "region · OK: open" : regionCount > 1 ? "regions · OK: open" : "OK: get maps";
+    sub = regionCount == 1 ? "region · OK: open" : regionCount > 1 ? "regions · OK: open" : "OK: download maps";
 }
 
 void KeyboardView_320x240::openMapRegions(bool rescan)
@@ -118,7 +118,7 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
         std::vector<std::string> known;
         for (const mapregions::Installed &r : regionList)
             known.insert(known.end(), r.paths.begin(), r.paths.end());
-        if (mapregions::progress().running)
+        if (mapregions::progress().running || mapregions::progress().waiting)
             known.push_back(mapcard::c_partFiles);
         setList = mapcard::sets(*storage, known);
         StorageInfo info;
@@ -135,7 +135,7 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
                  (unsigned)(p.total ? p.done * 100 / p.total : 0));
         if (p.what.find("OpenFreeMap") != std::string::npos)
             snprintf(text, sizeof(text), "Stop: %s, tile %u of %u", p.what.c_str(), (unsigned)p.done, (unsigned)p.total);
-        items.push_back(text);
+        items.push_back(p.trouble.empty() ? std::string(text) : text + (" · " + p.trouble));
         values.push_back(c_regionStop);
     } else {
         items.push_back("Download a region");
@@ -147,7 +147,7 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
         }
     }
     if (p.waiting) {
-        items.push_back((p.held ? "On hold: " : "Then: ") + p.next + (p.waiting > 1 ? " and " + std::to_string(p.waiting - 1) + " more" : ""));
+        items.push_back((p.held ? "Paused: " : "Next: ") + p.next + (p.waiting > 1 ? " and " + std::to_string(p.waiting - 1) + " more" : ""));
         values.push_back(c_waiting);
     }
     for (size_t i = 0; i < regionList.size(); i++) {
@@ -157,6 +157,8 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
             char part[40];
             snprintf(part, sizeof(part), ", %u/%u", (unsigned)partsOf(r.nextTile), (unsigned)partsOf(r.tiles));
             line += part;
+        } else if (!r.complete()) {
+            line += ", " + std::to_string(r.nextTile) + " of " + std::to_string(r.tiles) + " files";
         }
         items.push_back(line);
         values.push_back((uint32_t)i);
@@ -193,8 +195,8 @@ void KeyboardView_320x240::askMapDelete(uint32_t what, const std::string &name)
         return;
     }
     const bool all = what == c_deleteAll;
-    openPicker(Setting::MapDelete, all ? "Are you sure?" : ("Delete " + name + "?").c_str(), {"Cancel", all ? "Yes, delete all maps" : "Delete it"},
-               {0, 1}, -1, all ? "Every map, contour line, and hillshade on the card. Towns, roads, and waypoints stay" : "", what);
+    openPicker(Setting::MapDelete, all ? "Are you sure?" : ("Delete " + name + "?").c_str(), {"Cancel", all ? "Yes, delete all maps" : "Delete"},
+               {0, 1}, -1, all ? "Deletes all maps, contour lines, and hillshade. Towns, roads, and waypoints are kept" : "", what);
 }
 
 void KeyboardView_320x240::deleteMaps(uint32_t what)
@@ -219,7 +221,7 @@ void KeyboardView_320x240::deleteMaps(uint32_t what)
         name = r.name + ": " + sourceName(r.source);
         gone = mapregions::remove(r);
     }
-    toast(gone ? (name + " deleted").c_str() : "The card would not delete it", 3000);
+    toast(gone ? (name + " deleted").c_str() : "Could not delete from the SD card", 3000);
     regionCount = -1;
     rechooseMap(style);
     openMapRegions();
@@ -242,7 +244,7 @@ void KeyboardView_320x240::openRegionCountries(void)
     // the state this device is in, unless its maps are here
     const std::string here = stateHere();
     const bool have = std::any_of(regionList.begin(), regionList.end(), [&here](const mapregions::Installed &r) {
-        return r.source == "contournado" && (r.area == here || r.area.compare(0, here.size() + 1, here + "-") == 0);
+        return r.source == "contournado" && r.complete() && (r.area == here || r.area.compare(0, here.size() + 1, here + "-") == 0);
     });
     if (!here.empty() && !have) {
         std::string state = here.substr(here.size() - 2);
@@ -314,7 +316,7 @@ std::vector<size_t> KeyboardView_320x240::areasHere(void)
     out.erase(std::remove_if(out.begin(), out.end(),
                              [](size_t i) {
                                  return std::any_of(regionList.begin(), regionList.end(), [i](const mapregions::Installed &r) {
-                                     return r.source == "contournado" && r.area == areaList[i].code;
+                                     return r.source == "contournado" && r.complete() && r.area == areaList[i].code;
                                  });
                              }),
               out.end());
@@ -344,7 +346,7 @@ bool KeyboardView_320x240::openAreas(size_t country)
         values.push_back((uint32_t)i);
     }
     openPicker(Setting::MapArea, countryList[country].name.c_str(), std::move(items), std::move(values), -1,
-               "Sizes: contour lines; the hillshade is looked up when you pick one");
+               "Sizes are for contour lines. Hillshade is added when you select a region");
     return true;
 }
 
@@ -361,7 +363,7 @@ void KeyboardView_320x240::pickArea(size_t index)
     if (partsOf(tiles) == 1)
         snprintf(ofm, sizeof(ofm), "Map, 1 part");
     openPicker(Setting::MapAreaSource, a.name.c_str(), {"Contours + hillshade, " + megabytes(a.mapBytes()), ofm}, {0, 1}, -1,
-               "Contours: Contournado. Map: OpenFreeMap, up to 50 MB a part, each part started by you");
+               "Contours: Contournado. Map: OpenFreeMap, up to 50 MB per part, started one at a time");
 }
 
 /**
@@ -397,17 +399,17 @@ void KeyboardView_320x240::openMoreAreas(size_t focus)
     for (size_t i : areaOffered) {
         const mapregions::Area &a = areaList[i];
         const bool have = std::any_of(regionList.begin(), regionList.end(),
-                                      [&a](const mapregions::Installed &r) { return r.source == "contournado" && r.area == a.code; });
-        items.push_back((areaMarked.count(i) ? "[x] " : "[ ] ") + a.name + (have ? ", on the card" : areaAsked.count(i) || a.shadeAsked ? ", " + megabytes(a.mapBytes()) : ""));
+                                      [&a](const mapregions::Installed &r) { return r.source == "contournado" && r.complete() && r.area == a.code; });
+        items.push_back((areaMarked.count(i) ? "[x] " : "[ ] ") + a.name + (have ? ", downloaded" : areaAsked.count(i) || a.shadeAsked ? ", " + megabytes(a.mapBytes()) : ""));
         values.push_back((uint32_t)i);
     }
     if (!areaAll && areaOffered.size() + 1 < areaList.size()) {
         items.push_back("More regions");
         values.push_back(c_allAreas);
     }
-    openPicker(Setting::MapAreaMore, areaAll ? "Which others?" : "And the ones next to it?", std::move(items), std::move(values), -1,
-               !freeBytes || bytes < freeBytes ? ("OK marks. They come one after another" + freeText).c_str()
-                                               : ("Too much for the card" + freeText).c_str());
+    openPicker(Setting::MapAreaMore, areaAll ? "Select additional regions" : "Add neighboring regions?", std::move(items), std::move(values), -1,
+               !freeBytes || bytes < freeBytes ? ("OK: select. Regions download one at a time" + freeText).c_str()
+                                               : ("Not enough space on the SD card" + freeText).c_str());
     popup.focus = std::min(focus, popup.items.size() - 1);
 }
 
@@ -421,7 +423,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
             const bool more = mapregions::progress().waiting > 0;
             mapregions::dropWaiting();
             mapregions::cancel();
-            toast(more ? "Downloads stopped, the waiting ones too" : "Download stopped");
+            toast(more ? "All downloads stopped" : "Download stopped");
         } else if (value == c_around) {
             const mapregions::Area area = aroundHere();
             std::string error = "No position yet";
@@ -433,11 +435,11 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
                 toast(error.c_str(), 4000);
         } else if (value == c_waiting) {
             const mapregions::Progress p = mapregions::progress();
-            openPicker(Setting::MapWaiting, (p.held ? "On hold: " + p.next : "Waiting: " + p.next).c_str(),
-                       p.held ? std::vector<std::string>{"Go on", "Take them off the list"} : std::vector<std::string>{"Back", "Take them off the list"},
-                       {0, 1}, -1, p.held ? "The download before did not finish" : "They come one after another, while Wi-Fi is on");
+            openPicker(Setting::MapWaiting, (p.held ? "Paused: " + p.next : "Waiting: " + p.next).c_str(),
+                       p.held ? std::vector<std::string>{"Continue", "Remove from queue"} : std::vector<std::string>{"Back", "Remove from queue"},
+                       {0, 1}, -1, p.held ? "The previous download did not complete" : "Regions download one at a time while Wi-Fi is on");
         } else if (value == c_deleting) {
-            toast("It goes on by itself, also after a restart", 3000);
+            toast("It continues by itself, also after a restart", 3000);
         } else if (value == c_deleteAll) {
             askMapDelete(c_deleteAll, "all maps");
         } else if (value >= c_set && value - c_set < setList.size()) {
@@ -459,11 +461,17 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
                 char text[48];
                 snprintf(text, sizeof(text), "Download part %u of %u", (unsigned)partsOf(r.nextTile) + 1,
                          (unsigned)partsOf(r.tiles));
-                items.push_back(text);
+                // a part that ended early is continued, not a new one
+                items.push_back(r.nextTile % mapregions::c_partTiles ? "Continue" : text);
                 values.push_back(2);
+            } else if (!r.complete()) {
+                items.push_back("Continue");
+                values.push_back(0);
             }
-            items.push_back("Update map");
-            values.push_back(0);
+            if (r.complete() || r.source == "openfreemap") {
+                items.push_back("Update map");
+                values.push_back(0);
+            }
             items.push_back("Delete");
             values.push_back(1);
             openPicker(Setting::MapRegionMenu, (r.name + ": " + sourceName(r.source)).c_str(), std::move(items),
@@ -496,7 +504,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
             prefs.mapStyle = s.name;
             savePrefs();
             rechooseMap(s.name); // before the map was opened first: it opens with it
-            toast((s.name + " is the map now").c_str());
+            toast((s.name + " is now the active map").c_str());
         }
         return true;
     }
@@ -547,7 +555,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
             for (size_t i : areaMarked)
                 bytes += areaList[i].mapBytes();
             if (freeBytes && bytes >= freeBytes) {
-                toast(("Too much for the card" + freeText).c_str(), 3000);
+                toast(("Not enough space on the SD card" + freeText).c_str(), 3000);
                 openMoreAreas();
                 return true;
             }
@@ -558,7 +566,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
                     mapregions::enqueue(areaList[i]);
             const size_t count = areaMarked.size() + 1;
             nextTried = 0;
-            toast(count == 1 ? (areaList[areaChosen].name + ": downloading").c_str() : (std::to_string(count) + " regions, one after another").c_str());
+            toast(count == 1 ? (areaList[areaChosen].name + ": downloading").c_str() : (std::to_string(count) + " regions queued").c_str());
         } else if (value < areaList.size()) {
             if (!areaMarked.erase(value))
                 areaMarked.insert(value);
@@ -579,7 +587,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         }
         std::string error;
         if (mapregions::progress().busy())
-            toast("A download runs already");
+            toast("A download is already in progress");
         else if (mapregions::startOpenFreeMap(a, error))
             toast((a.name + ": downloading").c_str());
         else
@@ -594,8 +602,12 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
 void KeyboardView_320x240::regionsTask(void)
 {
     if (!wifiUp) {
-        mapregions::suspend(); // it goes on by itself when Wi-Fi is back
-    } else if (!mapShown) {
+        mapregions::suspend(true); // it goes on by itself when Wi-Fi is back
+        mapregions::closeTiles();
+    } else if (mapShown) {
+        mapregions::suspend(); // the map's own tiles need the memory
+    } else {
+        mapregions::closeTiles(); // and the other way round
         const mapregions::Progress p = mapregions::progress();
         if (!p.running && p.waiting && !p.held && mounted && (!nextTried || lv_tick_elaps(nextTried) > 1500)) {
             // asks for the hillshade of the area first, which takes a moment
@@ -648,7 +660,7 @@ void KeyboardView_320x240::regionsTask(void)
         else if (++deleteTries <= 5)
             deleteAgain = (lv_tick_get() + 10000) | 1;
         else
-            toast("The card would not delete some files", 4000);
+            toast("Some files could not be deleted from the SD card", 4000);
     }
     cardAtWork = deleting || deleteAgain;
     // the list, while it shows, follows the work: once a second, and at once when it starts or ends

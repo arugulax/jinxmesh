@@ -468,7 +468,7 @@ void KeyboardView_320x240::showOnMap(uint32_t nodeNum)
         loadMap();
     if (!inMapView(nodeNum, mapView)) {
         setMapView(c_viewAll);
-        toast("Map shows all nodes again");
+        toast("Map shows all nodes");
     }
     map->setLocked(false);
     if (MapTileSettings::getZoomLevel() < std::min(c_zoomShow, mapZoomMax))
@@ -543,7 +543,7 @@ void KeyboardView_320x240::handleMapKey(uint32_t key)
         if (next)
             showOnMap(next);
         else
-            toast(mapView == c_viewAll ? "No node has shared a position" : "No node of this view has shared a position");
+            toast(mapView == c_viewAll ? "No nodes have shared a position" : "No nodes in this view have shared a position");
         break;
     }
     case 'v':
@@ -561,7 +561,7 @@ void KeyboardView_320x240::handleMapKey(uint32_t key)
         const auto at = std::find(views.begin(), views.end(), mapView);
         setMapView(at == views.end() || at + 1 == views.end() ? c_viewAll : *(at + 1));
         char buf[48];
-        snprintf(buf, sizeof(buf), "%s · %u with a position", mapViewName(mapView).c_str(), (unsigned)mapViewCount(mapView));
+        snprintf(buf, sizeof(buf), "%s · %u with position", mapViewName(mapView).c_str(), (unsigned)mapViewCount(mapView));
         toast(buf);
         break;
     }
@@ -607,7 +607,7 @@ void KeyboardView_320x240::renderMap(void)
         lv_obj_align(chip(mapHud, 0, 0, view, c_focus), LV_ALIGN_TOP_RIGHT, -4, 24);
 
     if (!mapTiles)
-        lv_obj_align(chip(mapHud, 0, 0, mounted ? "No map yet: hold OK, Map style" : "No SD card, no map tiles", c_focusMuted),
+        lv_obj_align(chip(mapHud, 0, 0, mounted ? "No map. Hold OK, then Map style" : "No SD card for map tiles", c_focusMuted),
                      LV_ALIGN_TOP_MID, 0, filtered && target ? 46 : 26);
     if (styleUrl.find("openstreetmap") != std::string::npos)
         lv_obj_align(chip(mapHud, 0, 0, "(c) OpenStreetMap", c_muted), LV_ALIGN_TOP_RIGHT, -4, h - 40);
@@ -714,15 +714,15 @@ void KeyboardView_320x240::openMapMenu(void)
     add("Map style", 1);
     if (VectorTileService::inUse())
         add("Layers", 8);
-    add("Drop a waypoint here", 2);
+    add("Add a waypoint here", 2);
     snprintf(buf, sizeof(buf), "Waypoints (%u)", (unsigned)waypoints.size());
     add(buf, 3);
     add(prefs.breadcrumbs ? "Hide my trail" : "Show my trail", 4);
     if (!breadcrumbs.empty())
         add("Clear my trail", 5);
-    add(prefs.tileDownload ? "Stop fetching missing tiles" : "Fetch missing tiles over Wi-Fi", 6);
+    add(prefs.tileDownload ? "Stop downloading missing tiles" : "Download missing tiles over Wi-Fi", 6);
     if (!VectorTileService::inUse())
-        add(prefs.contourOverlay ? "Contour lines over this map: on" : "Contour lines over this map: off", 11);
+        add(prefs.contourOverlay ? "Contour lines: on" : "Contour lines: off", 11);
     openPicker(Setting::MapMenu, "Map", std::move(items), std::move(values), -1, "", mapTarget);
 }
 
@@ -901,7 +901,7 @@ void KeyboardView_320x240::openMapViews(void)
             add(i);
     }
     openPicker(Setting::MapView, "Show on the map", std::move(items), std::move(values), current,
-               "A channel: the nodes heard on it");
+               "A channel shows the nodes heard on it");
 }
 
 // -------- waypoints --------
@@ -1063,7 +1063,7 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             }
             char note[40];
             snprintf(note, sizeof(note), "%.5f, %.5f", dropLatitude * 1e-7, dropLongitude * 1e-7);
-            openEditor(Setting::WaypointName, "Name the waypoint", "", sizeof(((meshtastic_Waypoint *)0)->name) - 1, "Name", note);
+            openEditor(Setting::WaypointName, "Waypoint name", "", sizeof(((meshtastic_Waypoint *)0)->name) - 1, "Name", note);
             break;
         }
         case 3:
@@ -1088,10 +1088,10 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             prefs.tileDownload = !prefs.tileDownload;
             savePrefs();
             applyTileDownload();
-            toast(!prefs.tileDownload    ? "Tiles come from the SD card only"
-                  : !wifiUp              ? "On: starts once Wi-Fi is connected"
-                  : styleUrl.empty()     ? "On: this map style has no online source"
-                                         : "Fetching missing tiles",
+            toast(!prefs.tileDownload    ? "Tiles are read from the SD card only"
+                  : !wifiUp              ? "On. Starts when Wi-Fi is connected"
+                  : styleUrl.empty()     ? "On. This map style has no online source"
+                                         : "Downloading missing tiles",
                   3000);
             break;
         case 11: {
@@ -1100,8 +1100,8 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             selectMapStyle(MapTileSettings::getTileStyle());
             map->forceRedraw();
             toast(!prefs.contourOverlay                ? "Contour lines off"
-                  : VectorTileService::overlayInUse() ? "Contour lines from the vector maps on the card"
-                                                      : "On, but the card has no vector maps (.jmv) to take them from",
+                  : VectorTileService::overlayInUse() ? "Contour lines are read from the vector maps on the SD card"
+                                                      : "On, but the SD card has no vector maps (.jmv)",
                   3000);
             break;
         }
@@ -1129,7 +1129,7 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
     case Setting::MapView:
         setMapView((uint8_t)value);
         if (mapView != c_viewAll && !mapViewCount(mapView))
-            toast(mapView == c_viewFavorites ? "No favorite has shared a position" : "Nobody heard on this channel has shared a position",
+            toast(mapView == c_viewFavorites ? "No favorites have shared a position" : "No nodes heard on this channel have shared a position",
                   3000);
         return true;
     case Setting::MapStyle: {
@@ -1164,7 +1164,7 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             map->setZoom(std::clamp(zoom, mapZoomMin, mapZoomMax));
         map->forceRedraw();
         if (!styleUrl.empty() && !downloading)
-            toast(prefs.tileDownload ? "New tiles arrive once Wi-Fi is connected" : "Fetching missing tiles is turned off", 3000);
+            toast(prefs.tileDownload ? "Tiles will download when Wi-Fi is connected" : "Downloading missing tiles is off", 3000);
         dirty = true;
         return true;
     }
@@ -1191,7 +1191,7 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             const uint32_t requestId = requests.addRequest(value, ResponseHandler::noRequest);
             const bool sent =
                 controller->sendWaypoint(UINT32_MAX, (uint8_t)value, lora.hop_limit ? lora.hop_limit : 3, requestId, waypoint);
-            toast(sent ? ("Shared on " + chatName(value)).c_str() : "Saved, but it could not be sent");
+            toast(sent ? ("Shared on " + chatName(value)).c_str() : "Saved, but could not be sent");
         } else {
             toast("Waypoint saved");
         }
@@ -1252,7 +1252,7 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
                 const uint32_t requestId = requests.addRequest(shared->second, ResponseHandler::noRequest);
                 sent = controller->sendWaypoint(UINT32_MAX, shared->second, lora.hop_limit ? lora.hop_limit : 3, requestId, waypoint);
                 if (!sent) {
-                    toast("It could not be sent: the waypoint is kept");
+                    toast("Could not be sent. The waypoint was not deleted");
                     return true;
                 }
             }
@@ -1261,7 +1261,7 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             waypoints.erase(waypoints.begin() + target);
             savePrefs();
             placeWaypoints();
-            toast(sent ? ("Waypoint deleted, also for everyone on # " + where).c_str() : "Waypoint deleted", sent ? 4000 : 2000);
+            toast(sent ? ("Waypoint deleted for everyone on # " + where).c_str() : "Waypoint deleted", sent ? 4000 : 2000);
         }
         return true;
     default:
@@ -1277,7 +1277,7 @@ bool KeyboardView_320x240::mapEdit(Setting what, const std::string &text, uint32
     const size_t first = text.find_first_not_of(' ');
     dropName = first == std::string::npos ? "Waypoint" : text.substr(first, text.find_last_not_of(' ') - first + 1);
 
-    std::vector<std::string> items{"Keep it on this device"};
+    std::vector<std::string> items{"Save on this device only"};
     std::vector<uint32_t> values{c_keepLocal};
     for (uint32_t i = 0; i < c_max_channels; i++) {
         if (channels[i].role == meshtastic_Channel_Role_DISABLED)
@@ -1288,7 +1288,7 @@ bool KeyboardView_320x240::mapEdit(Setting what, const std::string &text, uint32
         items.push_back("Share on " + chatName(i));
         values.push_back(i);
     }
-    openPicker(Setting::WaypointShare, dropName.c_str(), std::move(items), std::move(values), -1, "Everyone on that channel sees it");
+    openPicker(Setting::WaypointShare, dropName.c_str(), std::move(items), std::move(values), -1, "Visible to everyone on that channel");
     return true;
 }
 
@@ -1450,7 +1450,7 @@ void KeyboardView_320x240::borderFix(int32_t latitude, int32_t longitude)
         return;
     }
     if (crossed) {
-        toast("You have crossed the border of a country", 12000);
+        toast("You have crossed a country border", 12000);
         playAlarm();
         borderStep = 3;
         return;
@@ -1465,9 +1465,9 @@ void KeyboardView_320x240::borderFix(int32_t latitude, int32_t longitude)
     borderStep = step;
     char text[72];
     if (imperialUnits())
-        snprintf(text, sizeof(text), "Border of a country %u ft to the %s", (unsigned)lround(meters / 0.3048 / 10) * 10, geo::cardinal(bearing));
+        snprintf(text, sizeof(text), "Country border %u ft to the %s", (unsigned)lround(meters / 0.3048 / 10) * 10, geo::cardinal(bearing));
     else
-        snprintf(text, sizeof(text), "Border of a country %u m to the %s", (unsigned)lround(meters / 10) * 10, geo::cardinal(bearing));
+        snprintf(text, sizeof(text), "Country border %u m to the %s", (unsigned)lround(meters / 10) * 10, geo::cardinal(bearing));
     toast(text, 10000);
     playAlarm();
 }
@@ -1484,7 +1484,7 @@ void KeyboardView_320x240::openMapLayers(int32_t focus)
         items.push_back(std::string(names[i]) + (prefs.mapLayersOff & (1u << i) ? ": off" : ": on"));
         values.push_back(i);
     }
-    openPicker(Setting::MapLayers, "Map layers", std::move(items), std::move(values), focus, "OK turns one on or off; Back when done");
+    openPicker(Setting::MapLayers, "Map layers", std::move(items), std::move(values), focus, "OK: turn on or off   Back: done");
 }
 
 void KeyboardView_320x240::applyMapLayers(void)

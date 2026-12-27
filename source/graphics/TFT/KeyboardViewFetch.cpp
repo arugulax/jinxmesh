@@ -75,12 +75,12 @@ void KeyboardView_320x240::handleStoreForward(const meshtastic_MeshPacket &p)
             sfExpected = count;
             sfTaken = sfKnown = 0;
             toast(count ? (chatName(p.from) + " sends " + std::to_string(count) + (count == 1 ? " message" : " messages")).c_str()
-                        : (chatName(p.from) + " has nothing that was missed").c_str(),
+                        : (chatName(p.from) + " has no missed messages").c_str(),
                   5000);
         }
         break;
     case meshtastic_StoreAndForward_RequestResponse_ROUTER_BUSY:
-        toast((chatName(p.from) + " is busy with someone else. Try again shortly.").c_str(), 5000);
+        toast((chatName(p.from) + " is busy. Try again shortly.").c_str(), 5000);
         break;
     case meshtastic_StoreAndForward_RequestResponse_ROUTER_ERROR:
         toast((chatName(p.from) + " could not answer the request").c_str(), 5000);
@@ -114,7 +114,7 @@ void KeyboardView_320x240::handleStoreForward(const meshtastic_MeshPacket &p)
         }
         if (sfExpected && sfTaken + sfKnown >= sfExpected) {
             toast((std::to_string(sfTaken) + (sfTaken == 1 ? " missed message" : " missed messages") + " fetched" +
-                   (sfKnown ? ", " + std::to_string(sfKnown) + " were here already" : ""))
+                   (sfKnown ? ", " + std::to_string(sfKnown) + " were already received" : ""))
                       .c_str(),
                   5000);
             sfExpected = 0;
@@ -139,7 +139,7 @@ void KeyboardView_320x240::openFetch(uint32_t fromChat)
         values.push_back(span.minutes);
     }
     openPicker(Setting::FetchSpan, "Fetch missed messages of", std::move(items), std::move(values), 1,
-               "Asks a store-and-forward server; it sends all channels it kept", fromChat);
+               "Requests from a store-and-forward server, for all channels it stores", fromChat);
 }
 
 bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t target)
@@ -163,7 +163,7 @@ bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t targ
             sfChannel = i;
     }
     if (sfChannel == c_max_channels) {
-        openInfo("Fetch missed messages", {"A store-and-forward server", "answers only on a private", "channel, and this device", "has none.", "",
+        openInfo("Fetch missed messages", {"A store-and-forward server", "responds only on a private", "channel, and this device", "has none.", "",
                                            "Add the channel you share", "with the server first."});
         return true;
     }
@@ -203,11 +203,11 @@ bool KeyboardView_320x240::fetchPick(Setting what, uint32_t value, uint32_t targ
         }
     }
     if (items.empty()) {
-        openInfo("Fetch missed messages", {"No store-and-forward server", "has been heard, and there is", "no other node to try."});
+        openInfo("Fetch missed messages", {"No store-and-forward server", "has been heard, and no", "other node is available."});
         return true;
     }
-    openPicker(Setting::FetchServer, known.empty() ? "No server heard yet. Ask which node?" : "Ask which server?", std::move(items),
-               std::move(values), -1, known.empty() ? "Routers and favorites first; only a server answers" : "");
+    openPicker(Setting::FetchServer, known.empty() ? "No server heard yet. Select a node" : "Select a server", std::move(items),
+               std::move(values), -1, known.empty() ? "Routers and favorites first; only servers respond" : "");
     return true;
 }
 

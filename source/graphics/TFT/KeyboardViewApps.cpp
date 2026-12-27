@@ -90,7 +90,7 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
     switch (tile) {
     case Tile::Time:
         view.value = "--:--";
-        view.sub = "No time yet";
+        view.sub = "Time not set";
         if (validTime(time)) {
             time_t t = time;
             struct tm tm;
@@ -105,7 +105,7 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
         // the number of unread messages is the badge; the tile itself says where the newest one is
         const uint32_t unread = totalUnread();
         view.badge = unread;
-        view.value = "All read";
+        view.value = "No unread messages";
         view.sub = "No new messages";
         view.accent = unread > 0;
         if (!unread)
@@ -168,7 +168,7 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
                 snprintf(buf, sizeof(buf), "%u satellites", (unsigned)own->position.satellites);
                 view.sub = buf;
             } else {
-                view.sub = "Position known";
+                view.sub = "Located";
             }
         }
         break;
@@ -262,7 +262,7 @@ KeyboardView_320x240::TileView KeyboardView_320x240::tileView(Tile tile)
             // a channel: who wrote last and what, and how much of it is unread
             const uint8_t channel = channelOfTile(tile);
             view.value = "Quiet";
-            view.sub = channelInfo[channel].enabled ? "No messages yet" : "Channel is off";
+            view.sub = channelInfo[channel].enabled ? "No messages yet" : "Channel disabled";
             const auto chat = conversations.find(channel);
             if (chat != conversations.end() && !chat->second.messages.empty()) {
                 const Message &last = chat->second.messages.back();
@@ -299,7 +299,7 @@ void KeyboardView_320x240::openTile(Tile tile)
         if (nodeStore.find(ownNode))
             openNodeDetail(ownNode);
         else
-            toast("Nothing known about this device yet");
+            toast("No information about this device yet");
         break;
     case Tile::Nodes:
         switchTab(Tab::Nodes);
@@ -336,7 +336,7 @@ void KeyboardView_320x240::openTile(Tile tile)
         if (channelInfo[channelOfTile(tile)].enabled)
             openChat(channelOfTile(tile));
         else
-            toast("This channel is switched off");
+            toast("This channel is disabled");
         break;
     case Tile::Nearby:
         openApp(App::Nearby);
@@ -509,7 +509,7 @@ void KeyboardView_320x240::openApp(App which, bool fromList)
     closeMenu();
     if (which == App::Mecp && rnsBuild()) {
         // MECP sends on a channel, and Reticulum has none: the message would go nowhere
-        toast("Not on Reticulum: MECP needs a channel", 3000);
+        toast("Not available on Reticulum: MECP requires a channel", 3000);
         return;
     }
     if (which == App::List) {
@@ -621,17 +621,17 @@ constexpr uint8_t c_appArrange = 2, c_appNearby = 3, c_appRadio = 5, c_appMecp =
                   c_appTimer = 13, c_appNavigate = 14, c_appTeam = 16;
 
 // the Apps list, in its order
-const AppRow c_apps[] = {{c_appMecp, "MECP", "Emergency messages in plain words"},
-                         {c_appTeam, "Team", "TAK mode: your team on the mesh"},
-                         {c_appNearby, "Nearby", "Who is close, how far, which way"},
-                         {c_appNavigate, "Navigate", "By road or trail to a node, turn by turn"},
-                         {c_appTown, "Town locator", "Which town this is, and the towns around"},
-                         {c_appCompass, "Compass", "Which way the device points"},
-                         {c_appTrip, "Trip", "Distance and time of this outing"},
-                         {c_appWardrive, "Wardrive", "Log where the mesh is heard, to the card"},
+const AppRow c_apps[] = {{c_appMecp, "MECP", "Send and read emergency messages"},
+                         {c_appTeam, "Team", "TAK mode: team positions and chat"},
+                         {c_appNearby, "Nearby", "Nearby nodes with distance and bearing"},
+                         {c_appNavigate, "Navigate", "Turn-by-turn directions"},
+                         {c_appTown, "Town locator", "Current town and nearby towns"},
+                         {c_appCompass, "Compass", "Heading of this device"},
+                         {c_appTrip, "Trip", "Distance and time of the current trip"},
+                         {c_appWardrive, "Wardrive", "Log mesh coverage to the SD card"},
                          {c_appStopwatch, "Stopwatch", "Elapsed time with splits"},
-                         {c_appTimer, "Timer", "Counts down and says when it is over"},
-                         {c_appRadio, "RF monitor", "Channel use, counters, who is heard"},
+                         {c_appTimer, "Timer", "Countdown with alert"},
+                         {c_appRadio, "RF monitor", "Channel use, counters, and heard nodes"},
                          {c_appArrange, "Home manager", "Choose and order the tiles"}};
 
 constexpr size_t c_appRows = 7; // rows of the Apps list on screen
@@ -718,7 +718,7 @@ void KeyboardView_320x240::openAppMenu(void)
         if (appsFocus - count < plugins.size()) {
             const PluginInfo &plugin = plugins[appsFocus - count];
             openInfo(plugin.name.c_str(), {plugin.about.empty() ? "A plugin" : plugin.about,
-                                           plugin.onCard ? "From /plugins/" + plugin.id + ".lua on the card" : "Comes with the firmware"});
+                                           plugin.onCard ? "From /plugins/" + plugin.id + ".lua on the SD card" : "Included with the firmware"});
         }
         return;
     }
@@ -746,13 +746,13 @@ void KeyboardView_320x240::addTile(Tile tile)
     if (free != homeTiles.end()) {
         *free = tile;
         savePrefs();
-        toast((tileTitle(tile) + " is on Home now").c_str());
+        toast((tileTitle(tile) + " added to Home").c_str());
         return;
     }
     std::vector<std::string> items;
     for (size_t slot = 0; slot < c_homeSlots; slot++)
         items.push_back(tileTitle(homeTiles[slot]));
-    openPicker(Setting::TileSlot, "Home is full. Replace which tile?", std::move(items), {}, -1, "", (uint32_t)tile);
+    openPicker(Setting::TileSlot, "Home is full. Select a tile to replace", std::move(items), {}, -1, "", (uint32_t)tile);
 }
 
 void KeyboardView_320x240::handleAppKey(uint32_t key)
@@ -854,8 +854,8 @@ void KeyboardView_320x240::activateApp(void)
                 items.push_back(isChannelTile((Tile)tile) ? "# " + tileTitle((Tile)tile) : tileTitle((Tile)tile));
                 values.push_back(tile);
             }
-            openPicker(Setting::TilePick, "Tile for this place", std::move(items), std::move(values), current,
-                       "A tile that is on Home swaps places", (uint32_t)arrangeFocus);
+            openPicker(Setting::TilePick, "Select a tile", std::move(items), std::move(values), current,
+                       "Selecting a tile already on Home swaps the two", (uint32_t)arrangeFocus);
         }
         break;
     case App::Nearby:
@@ -926,7 +926,7 @@ void KeyboardView_320x240::holdApp(void)
 std::string KeyboardView_320x240::appState(App which) const
 {
     if (which == App::Mecp && rnsBuild())
-        return "Off: it needs a channel, Reticulum has none"; // the Home tile shows the first word
+        return "Not available: Reticulum has no channels"; // the Home tile shows the first word
     switch (which) {
     case App::Team: {
         if (!prefs.takMode)
@@ -934,7 +934,7 @@ std::string KeyboardView_320x240::appState(App which) const
         const size_t alerts = takAlerts();
         if (alerts)
             return std::to_string(alerts) + (alerts == 1 ? " alert" : " alerts");
-        return takMembers.empty() ? "TAK mode on, no one heard" : std::to_string(takMembers.size()) + " on the team";
+        return takMembers.empty() ? "TAK mode on, no members heard" : std::to_string(takMembers.size()) + " on the team";
     }
     case App::Nearby: {
         const TileView tile = nearbyTile();
@@ -988,7 +988,7 @@ bool KeyboardView_320x240::appsPick(Setting what, uint32_t value, uint32_t targe
         if (value == 2 && target < (uint32_t)Tile::Count) {
             std::vector<std::string> colors(std::begin(c_paletteNames), std::end(c_paletteNames));
             openPicker(Setting::TileColor, ("Color of " + tileTitle((Tile)target)).c_str(), std::move(colors), {},
-                       tileColors[target], "A border in the color, the tile in a shade of it", target);
+                       tileColors[target], "Sets the border and a matching background", target);
         } else {
             openApp(value == 0 ? App::List : App::Arrange);
         }
@@ -1007,7 +1007,7 @@ bool KeyboardView_320x240::appsPick(Setting what, uint32_t value, uint32_t targe
         } else if (target < (uint32_t)Tile::Count) {
             std::replace(homeTiles.begin(), homeTiles.end(), (Tile)target, Tile::Empty);
             savePrefs();
-            toast("Taken off Home");
+            toast("Removed from Home");
         }
         return true;
     case Setting::TileSlot:
@@ -1015,7 +1015,7 @@ bool KeyboardView_320x240::appsPick(Setting what, uint32_t value, uint32_t targe
             std::find(homeTiles.begin(), homeTiles.end(), (Tile)target) == homeTiles.end()) {
             homeTiles[value] = (Tile)target;
             savePrefs();
-            toast((tileTitle((Tile)target) + " is on Home now").c_str());
+            toast((tileTitle((Tile)target) + " added to Home").c_str());
         }
         return true;
     case Setting::TilePick: {
@@ -1128,7 +1128,7 @@ void KeyboardView_320x240::renderArrange(void)
     const bool onReset = arrangeFocus >= c_homeSlots;
     renderTiles(onReset ? -1 : (int32_t)arrangeFocus, carrying);
     settingRow(content, 3 * (c_tileHeight + c_tileRowGap) + 3, onReset, "Default layout",
-               onReset ? "OK: back to the default" : carrying ? "Arrows move, OK drops" : "OK: change  Hold OK: move",
+               onReset ? "OK: restore default" : carrying ? "Arrows: move   OK: place" : "OK: change  Hold OK: move",
                false);
 }
 

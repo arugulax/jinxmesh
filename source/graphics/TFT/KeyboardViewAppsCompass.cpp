@@ -148,9 +148,9 @@ void KeyboardView_320x240::compassHold(void)
     else
         snprintf(buf, sizeof(buf), prefs.declinationAuto ? "Declination: waiting for GPS" : "Declination: not set");
     items.push_back(buf);
-    snprintf(buf, sizeof(buf), "Turn the reading: %u°", (unsigned)prefs.compassTurn);
+    snprintf(buf, sizeof(buf), "Heading offset: %u°", (unsigned)prefs.compassTurn);
     items.push_back(buf);
-    openPicker(Setting::CompassMenu, "Compass", std::move(items), {0, 1, 2}, -1, "Without a declination headings are magnetic");
+    openPicker(Setting::CompassMenu, "Compass", std::move(items), {0, 1, 2}, -1, "Without declination, headings are magnetic");
 }
 
 bool KeyboardView_320x240::compassPick(Setting what, uint32_t value, uint32_t)
@@ -158,17 +158,17 @@ bool KeyboardView_320x240::compassPick(Setting what, uint32_t value, uint32_t)
     if (what == Setting::CompassMenu) {
         if (value == 0) {
             if (compassState == 0 || !jinxmesh_compass_calibrate) {
-                toast("No compass in this device");
+                toast("No compass detected");
             } else {
                 jinxmesh_compass_calibrate(c_calibrateSecs);
-                toast("Turn the device every way for 30 seconds", 5000);
+                toast("Rotate the device in all directions for 30 seconds", 5000);
             }
         } else if (value == 1) {
-            openPicker(Setting::DeclinationAuto, "Declination", {"From the GPS position", "Type it in"}, {1, 0},
-                       prefs.declinationAuto ? 0 : 1, "What is typed in is used until there is a position");
+            openPicker(Setting::DeclinationAuto, "Declination", {"From the GPS position", "Enter manually"}, {1, 0},
+                       prefs.declinationAuto ? 0 : 1, "The manual value is used until a position is available");
         } else {
-            openPicker(Setting::CompassTurn, "Turn the reading by", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270},
-                       (int32_t)(prefs.compassTurn / 90), "If north shows up where east, south or west is");
+            openPicker(Setting::CompassTurn, "Heading offset", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270},
+                       (int32_t)(prefs.compassTurn / 90), "Use this if north is shown as east, south, or west");
         }
         return true;
     }
@@ -177,7 +177,7 @@ bool KeyboardView_320x240::compassPick(Setting what, uint32_t value, uint32_t)
         savePrefs();
         if (!prefs.declinationAuto)
             openEditor(Setting::Declination, "Declination in degrees", prefs.declinationSet ? std::to_string(prefs.declination) : "", 4,
-                       "West is negative: -14", "Empty: headings stay magnetic");
+                       "West is negative: -14", "Leave empty for magnetic headings");
         return true;
     }
     if (what == Setting::CompassTurn) {
@@ -197,7 +197,7 @@ bool KeyboardView_320x240::compassEdit(Setting what, const std::string &text, ui
     prefs.declinationSet = end != text.c_str() && degrees >= -180 && degrees <= 180;
     prefs.declination = prefs.declinationSet ? (int16_t)degrees : 0;
     if (!prefs.declinationSet && !text.empty())
-        toast("A number from -180 to 180");
+        toast("Enter a number from -180 to 180");
     savePrefs();
     return true;
 }
@@ -219,11 +219,11 @@ void KeyboardView_320x240::renderCompass(void)
     lv_obj_set_style_radius(box(content, centerX - 2, c_roseTop - 8, 4, 16, c_focus), 2, LV_PART_MAIN);
 
     if (!known) {
-        const char *why = compassState == 2 ? "Calibrating: keep turning" : compassState == 3 ? "Waiting for the compass" : "No compass";
+        const char *why = compassState == 2 ? "Calibrating: keep rotating" : compassState == 3 ? "Waiting for the compass" : "No compass";
         label(content, c_roseLeft, centerY - 8, c_roseSize, font12, c_focus, why, LV_TEXT_ALIGN_CENTER);
         label(content, left, 50, width, font20, c_text, "--");
         if (compassState == 0)
-            label(content, left, 80, width, font12, c_muted, "None found in this device");
+            label(content, left, 80, width, font12, c_muted, "Not detected");
         label(content, 8, 196, c_width - 16, font12, c_focusMuted, "OK: calibrate and settings", LV_TEXT_ALIGN_CENTER);
         return;
     }
@@ -273,7 +273,7 @@ void KeyboardView_320x240::renderCompass(void)
     float declination = 0;
     const bool trueNorth = declinationNow(declination);
     label(content, left, 98, width, font12, trueNorth ? c_muted : c_focus, trueNorth ? "True north" : "Magnetic north");
-    label(content, left, 115, width, font12, c_muted, "Hold it flat");
+    label(content, left, 115, width, font12, c_muted, "Hold level");
     if (!towards.empty()) {
         label(content, left, 140, width, font12, c_focus, "Line: to");
         label(content, left, 156, width, font12, c_focusMuted, towards.c_str());

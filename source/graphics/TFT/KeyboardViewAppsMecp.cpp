@@ -88,7 +88,7 @@ std::string phraseOf(const std::string &code, const mecp::Message *message)
 {
     const char *phrase = mecp::phrase(code);
     if (!phrase)
-        return code + " (a code this version does not know)";
+        return code + " (code not supported by this version)";
     if (code == "R03")
         return message && message->hasDuration ? "ETA " + durationWords(message->minutes) : "ETA";
     if (code == "H07") {
@@ -384,14 +384,14 @@ void KeyboardView_320x240::mecpMessageMenu(const Message &msg, std::vector<std::
     std::vector<std::string> first;
     std::vector<uint32_t> firstValues;
     if (message.hasPosition) {
-        first.insert(first.end(), {"Show on the map", "Point to it"});
+        first.insert(first.end(), {"Show on the map", "Show direction"});
         firstValues.insert(firstValues.end(), {10, 11});
     }
     if (!msg.own) {
-        first.insert(first.end(), {"Answer: Acknowledged", "Answer with other phrases"});
+        first.insert(first.end(), {"Answer: Acknowledged", "Reply with other phrases"});
         firstValues.insert(firstValues.end(), {12, 13});
     }
-    first.push_back("The line as it was sent");
+    first.push_back("View original message");
     firstValues.push_back(14);
     items.insert(items.begin(), first.begin(), first.end());
     values.insert(values.begin(), firstValues.begin(), firstValues.end());
@@ -649,7 +649,7 @@ void KeyboardView_320x240::mecpActivate(void)
             else if (mecpCodes.size() < 8)
                 mecpCodes.push_back(code);
             else
-                toast("Eight phrases are the most");
+                toast("Limit of eight phrases reached");
             // the row "Continue" comes and goes at the top: the focus stays on its phrase
             if (!hadRow && !mecpCodes.empty())
                 mecpFocus++;
@@ -663,31 +663,31 @@ void KeyboardView_320x240::mecpActivate(void)
         switch (rows[std::min(mecpFocus, rows.size() - 1)]) {
         case DetailPeople:
             snprintf(buf, sizeof(buf), "%u", (unsigned)mecpPeople);
-            openEditor(Setting::MecpPeople, "How many people", mecpPeople ? buf : "", 4, "A number", "Empty leaves it out");
+            openEditor(Setting::MecpPeople, "Number of people", mecpPeople ? buf : "", 4, "A number", "Leave empty to omit");
             break;
         case DetailPosition: {
             const NodeRecord *own = nodeStore.find(ownNode);
             if (own && own->position.hasCoordinates())
                 mecpPosition = !mecpPosition;
             else
-                toast("No GPS fix to send");
+                toast("No GPS fix available");
             break;
         }
         case DetailTime:
             mecpTime = !mecpTime;
             break;
         case DetailCallSign:
-            openEditor(Setting::MecpCallSign, "Call sign", prefs.callSign, 12, "Such as W1ABC", "Kept for the next message");
+            openEditor(Setting::MecpCallSign, "Call sign", prefs.callSign, 12, "Example: W1ABC", "Saved for the next message");
             break;
         case DetailReference:
-            openEditor(Setting::MecpReference, "Reference", mecpReference, 24, "A short tag", "Letters, digits and hyphens");
+            openEditor(Setting::MecpReference, "Reference", mecpReference, 24, "A short tag", "Letters, digits, and hyphens");
             break;
         case DetailDuration:
-            openEditor(Setting::MecpDuration, "How long until you arrive", mecpMinutes ? mecp::durationText(mecpMinutes) : "", 10,
-                       "45min, 1h30min or 2d", "A bare number counts as minutes");
+            openEditor(Setting::MecpDuration, "Estimated time to arrival", mecpMinutes ? mecp::durationText(mecpMinutes) : "", 10,
+                       "45min, 1h30min, or 2d", "A number without a unit is in minutes");
             break;
         case DetailNote:
-            openEditor(Setting::MecpNote, "Note", mecpNote, 160, "Anything else", "Cut when the message gets too long");
+            openEditor(Setting::MecpNote, "Note", mecpNote, 160, "Additional details", "Shortened if the message is too long");
             break;
         default:
             next();
@@ -754,7 +754,7 @@ void KeyboardView_320x240::mecpSend(void)
 {
     const std::string line = mecpLine();
     if (line.empty()) {
-        toast("Pick what to report first");
+        toast("Select what to report first");
         return;
     }
     const uint32_t to = mecpTo;
@@ -810,10 +810,10 @@ bool KeyboardView_320x240::mecpPick(Setting what, uint32_t value, uint32_t)
                 }
             }
             toast(deleteMessage(mecpMenuFor.key, mecpMenuFor.id, mecpMenuFor.time, from) ? "Message deleted"
-                                                                                           : "The message is gone already");
+                                                                                           : "The message was already deleted");
         } else {
-            openPicker(Setting::MecpDeleteAll, "Delete all emergency messages?", {"No, keep them", "Yes, delete them"}, {}, -1,
-                       "Other messages of the chats stay");
+            openPicker(Setting::MecpDeleteAll, "Delete all emergency messages?", {"Cancel", "Delete"}, {}, -1,
+                       "Other chat messages are not affected");
         }
         return true;
     }
@@ -854,7 +854,7 @@ bool KeyboardView_320x240::mecpEdit(Setting what, const std::string &text, uint3
         prefs.callSign = mecp::cleanCallSign(text);
         savePrefs();
         if (prefs.callSign.empty() && !text.empty())
-            toast("Letters, digits and / only");
+            toast("Use only letters, digits, and /");
         return true;
     case Setting::MecpReference:
         mecpReference = mecp::cleanReference(text);
@@ -864,7 +864,7 @@ bool KeyboardView_320x240::mecpEdit(Setting what, const std::string &text, uint3
         mecp::Message message;
         mecpMinutes = mecp::decode("MECP/3/R03 " + text, message) && message.hasDuration ? message.minutes : 0;
         if (!mecpMinutes && !text.empty())
-            toast("Not a time: try 45min or 1h30min");
+            toast("Invalid time. Example: 45min or 1h30min");
         return true;
     }
     case Setting::MecpNote:
@@ -887,7 +887,7 @@ void KeyboardView_320x240::renderMecpList(void)
         const int32_t y = 2 + (int32_t)(i - mecpListTop) * c_listRowHeight;
         if (i == 0) {
             markRow(content, y, c_listRowHeight, mecpListFocus == 0, c_focus, "New message",
-                    found.empty() ? "No emergency message has come in" : "Hold OK on a message below to delete it", "");
+                    found.empty() ? "No emergency messages received" : "Hold OK on a message to delete it", "");
             continue;
         }
         const Jump &jump = found[i - 1];
@@ -918,8 +918,8 @@ void KeyboardView_320x240::renderMecpList(void)
 
 void KeyboardView_320x240::renderMecpComposer(void)
 {
-    static const char *const steps[] = {"1 of 4  How serious is it?", "2 of 4  What is it?", "3 of 4  Details, all optional",
-                                        "4 of 4  Check and send"};
+    static const char *const steps[] = {"1 of 4  Severity", "2 of 4  Type of emergency", "3 of 4  Details (optional)",
+                                        "4 of 4  Review and send"};
     char buf[64];
     bool cut = false;
     const std::string line = mecpLine(&cut);
@@ -947,13 +947,13 @@ void KeyboardView_320x240::renderMecpComposer(void)
         break;
     case 1: {
         if (mecpSearch.empty())
-            snprintf(buf, sizeof(buf), "%u picked · type to search", (unsigned)mecpCodes.size());
+            snprintf(buf, sizeof(buf), "%u added · type to search", (unsigned)mecpCodes.size());
         else
             snprintf(buf, sizeof(buf), "Search: %s", mecpSearch.c_str());
         label(content, 150, 4, c_width - 158, font12, mecpSearch.empty() ? c_muted : c_focus, buf, LV_TEXT_ALIGN_RIGHT);
         const std::vector<PhraseRow> list = phraseRows(mecpSearch, mecpCodes.size());
         if (list.empty()) {
-            emptyNote(content, "No phrase has these letters");
+            emptyNote(content, "No matching phrases");
             break;
         }
         // a focus that came to rest on a heading moves on to its first phrase
@@ -977,7 +977,7 @@ void KeyboardView_320x240::renderMecpComposer(void)
         break;
     }
     case 2: {
-        snprintf(buf, sizeof(buf), "%u of %u bytes%s", (unsigned)line.size(), (unsigned)mecp::c_maxBytes, cut ? " · note cut" : "");
+        snprintf(buf, sizeof(buf), "%u of %u bytes%s", (unsigned)line.size(), (unsigned)mecp::c_maxBytes, cut ? " · note shortened" : "");
         label(content, 170, 4, c_width - 178, font12, cut ? c_focus : c_muted, buf, LV_TEXT_ALIGN_RIGHT);
         const std::vector<DetailRow> list = detailRows(mecpCodes);
         const NodeRecord *own = nodeStore.find(ownNode);
@@ -986,17 +986,17 @@ void KeyboardView_320x240::renderMecpComposer(void)
             char value[48];
             switch (list[i]) {
             case DetailPeople:
-                settingRow(content, y, focused, "People", mecpPeople ? std::to_string(mecpPeople).c_str() : "Not given", false);
+                settingRow(content, y, focused, "People", mecpPeople ? std::to_string(mecpPeople).c_str() : "Not specified", false);
                 break;
             case DetailPosition:
                 if (fix && mecpPosition)
                     snprintf(value, sizeof(value), "%.5f, %.5f", own->position.latitude * 1e-7, own->position.longitude * 1e-7);
                 else
-                    snprintf(value, sizeof(value), "%s", fix ? "Left out" : "No GPS fix");
+                    snprintf(value, sizeof(value), "%s", fix ? "Omitted" : "No GPS fix");
                 settingRow(content, y, focused, "My position", value, !fix);
                 break;
             case DetailTime:
-                settingRow(content, y, focused, "Time now", mecpTime && validTime(now()) ? "Sent along" : "Left out", false);
+                settingRow(content, y, focused, "Current time", mecpTime && validTime(now()) ? "Included" : "Omitted", false);
                 break;
             case DetailCallSign:
                 settingRow(content, y, focused, "Call sign", prefs.callSign.empty() ? "None" : prefs.callSign.c_str(), false);
@@ -1005,14 +1005,14 @@ void KeyboardView_320x240::renderMecpComposer(void)
                 settingRow(content, y, focused, "Reference", mecpReference.empty() ? "None" : mecpReference.c_str(), false);
                 break;
             case DetailDuration:
-                settingRow(content, y, focused, "How long (ETA)", mecpMinutes ? durationWords(mecpMinutes).c_str() : "Not given",
+                settingRow(content, y, focused, "Time to arrival (ETA)", mecpMinutes ? durationWords(mecpMinutes).c_str() : "Not specified",
                            !mecpMinutes);
                 break;
             case DetailNote:
                 settingRow(content, y, focused, "Note", mecpNote.empty() ? "None" : mecpNote.c_str(), false);
                 break;
             default:
-                settingRow(content, y, focused, "Continue", "Check and send", false);
+                settingRow(content, y, focused, "Continue", "Review and send", false);
                 break;
             }
         });

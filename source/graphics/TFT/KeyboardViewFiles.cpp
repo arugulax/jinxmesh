@@ -34,7 +34,7 @@ constexpr uint32_t c_fileOpen = 0, c_fileRename = 1, c_fileDelete = 2; // what O
 constexpr size_t c_viewBytes = 24 * 1024;  // of a text file, the beginning that is shown
 constexpr size_t c_viewLines = 800;
 constexpr int32_t c_viewWidth = 282;       // px of a line on the sheet
-constexpr uint32_t c_typeName = UINT32_MAX; // "type a name" in the list of networks
+constexpr uint32_t c_typeName = UINT32_MAX; // "enter a name" in the list of networks
 constexpr uint32_t c_keepIfEmpty = 1;       // target of the password editor: an empty line keeps the stored password
 constexpr uint32_t c_consentTarget = 1;     // target of the question whether to take files from a computer
 constexpr uint32_t c_consentYes = 3, c_consentNo = 4;
@@ -124,13 +124,13 @@ void KeyboardView_320x240::updateNetworkConfig(const meshtastic_Config_NetworkCo
 }
 
 /**
- * A password is typed and not read back: the editor starts empty and shows stars. Where one is
+ * A stored password is not read back: the editor starts empty. What is typed shows, or stars after Up. Where one is
  * stored, an empty line keeps it.
  */
 void KeyboardView_320x240::openWifiPassword(bool keepIfEmpty)
 {
     openEditor(Setting::WifiPassword, ("Password of " + prefs.ssid).c_str(), "", 64, keepIfEmpty ? "New password" : "Password",
-               keepIfEmpty ? "Empty keeps the stored one" : "Leave empty for an open network", keepIfEmpty ? c_keepIfEmpty : 0);
+               keepIfEmpty ? "Leave empty to keep the current password" : "Leave empty for an open network", keepIfEmpty ? c_keepIfEmpty : 0);
     popup.secret = true;
 }
 
@@ -147,12 +147,12 @@ void KeyboardView_320x240::applyWifi(void)
             toggleUpload();
         // the tile fetchers hold open connections whose buffers belong to the Wi-Fi driver: closed after it is
         // gone, they crash. So they go first.
-        if (mapregions::progress().running)
-            mapregions::cancel();
+        mapregions::suspend(true);
         if (wifiUp) {
             wifiUp = false;
             applyTileDownload();
         }
+        mapregions::closeTiles(); // the worker that used it has ended
         MDNS.end();
         WiFi.disconnect(true);
         wifiStarted = false;
@@ -221,8 +221,8 @@ void KeyboardView_320x240::wifiTask(void)
             const std::string who = server->asking();
             if (!who.empty()) {
                 consentAsked = who;
-                openPicker(Setting::Upload, ("Take files from " + who + "?").c_str(), {"Yes, take files", "No"},
-                           {c_consentYes, c_consentNo}, 0, "It gave the right code. Esc says no", c_consentTarget);
+                openPicker(Setting::Upload, ("Accept files from " + who + "?").c_str(), {"Accept", "No"},
+                           {c_consentYes, c_consentNo}, 0, "The code is correct. Esc: decline", c_consentTarget);
             }
         }
         // new town data is arriving: the old file must not be read on through a handle that is no longer its own
@@ -321,10 +321,10 @@ void KeyboardView_320x240::wifiTask(void)
                 WiFi.mode(WIFI_OFF);
             }
             if (!own && menu == Menu::None && tab == Tab::Settings) {
-                items.push_back("Type a name");
+                items.push_back("Enter a name");
                 values.push_back(c_typeName);
                 openPicker(Setting::WifiNetwork, "Network", std::move(items), std::move(values), -1,
-                           foundNetworks.empty() ? "No network found" : "");
+                           foundNetworks.empty() ? "No networks found" : "");
             }
         }
     }
@@ -340,14 +340,14 @@ void KeyboardView_320x240::wifiTask(void)
 void KeyboardView_320x240::openNetworks(void)
 {
     if (network.wifi_enabled) {
-        toast("Wi-Fi is run by the radio");
+        toast("Wi-Fi is managed by the radio");
         return;
     }
 #if defined(ARDUINO_ARCH_ESP32)
     if (scanning && roaming)
         roaming = false; // the search that is running now ends in the list
     if (scanning) {
-        toast("Looking for networks", 4000);
+        toast("Searching for networks", 4000);
         return;
     }
     if (!wifiStarted) {
@@ -358,10 +358,10 @@ void KeyboardView_320x240::openNetworks(void)
     WiFi.scanNetworks(true);
     scanning = true;
     scanStarted = lv_tick_get();
-    toast("Looking for networks", 4000);
+    toast("Searching for networks", 4000);
 #else
     foundNetworks = {"Home network", "Workshop", "Guest"};
-    openPicker(Setting::WifiNetwork, "Network", {"Home network  -52 dBm", "Workshop  -71 dBm", "Guest  -80 dBm  open", "Type a name"},
+    openPicker(Setting::WifiNetwork, "Network", {"Home network  -52 dBm", "Workshop  -71 dBm", "Guest  -80 dBm  open", "Enter a name"},
                {0, 1, 2, c_typeName});
 #endif
 }
@@ -418,12 +418,12 @@ void KeyboardView_320x240::openSavedNetworks(void)
     std::vector<std::string> items;
     int32_t current = -1;
     for (size_t i = 0; i < wifiKnown.size(); i++) {
-        items.push_back(wifiKnown[i].ssid + (wifiKnown[i].lost ? "  (password lost)" : ""));
+        items.push_back(wifiKnown[i].ssid + (wifiKnown[i].lost ? "  (password required)" : ""));
         if (wifiKnown[i].ssid == prefs.ssid)
             current = (int32_t)i;
     }
     openPicker(Setting::WifiSaved, "Saved networks", std::move(items), {}, current,
-               "Out of reach of one, the strongest of the others is used");
+               "If one is out of range, the strongest available is used");
 }
 
 // -------- upload page --------
@@ -449,7 +449,7 @@ void KeyboardView_320x240::toggleUpload(void)
         uploading = false;
         if (menu == Menu::Info && popup.what == Setting::Upload)
             closeMenu();
-        toast("No longer receiving files");
+        toast("File transfer stopped");
         dirty = true;
         return;
     }
@@ -458,7 +458,7 @@ void KeyboardView_320x240::toggleUpload(void)
         return;
     }
     if (!ensureStorage()) {
-        toast(cardLost ? "The SD card stopped answering: mount it again under Files" : "No SD card");
+        toast(cardLost ? "The SD card is not responding. Mount it again in Files" : "No SD card");
         return;
     }
     server = new UploadServer(*storage);
@@ -475,11 +475,11 @@ void KeyboardView_320x240::showUpload(void)
         return;
     char buf[64];
     const std::string address = wifiAddress();
-    std::vector<std::string> lines = {"In a browser open", address, "port " + std::to_string(UploadServer::c_port), "",
-                                      std::string("Code ") + server->code(), "Not encrypted:", "trusted nets only", ""};
+    std::vector<std::string> lines = {"Open in a browser", address, "port " + std::to_string(UploadServer::c_port), "",
+                                      std::string("Code ") + server->code(), "Not encrypted:", "trusted networks only", ""};
     if (server->locked()) {
         lines.push_back("Locked: too many");
-        lines.push_back("wrong codes");
+        lines.push_back("incorrect codes");
     }
     if (server->busy()) {
         const uint64_t expected = server->expected();
@@ -537,8 +537,8 @@ void KeyboardView_320x240::openFiles(const std::string &path, size_t focus)
     if (!ensureStorage()) {
         filesPath = "/";
         fileNames = {c_mountAgain};
-        openPicker(Setting::Files, "SD card", {"Mount the card again"}, {}, -1,
-                   cardLost ? "The card stopped answering. Put it in, then mount" : "No SD card");
+        openPicker(Setting::Files, "SD card", {"Mount the SD card again"}, {}, -1,
+                   cardLost ? "The SD card is not responding. Insert it, then mount" : "No SD card");
         return;
     }
     std::vector<std::pair<std::string, bool>> entries;
@@ -665,7 +665,7 @@ bool KeyboardView_320x240::viewFile(size_t index)
     if (!line.empty() && lines.size() < c_viewLines)
         lines.push_back(std::move(line));
     if (more || lines.size() >= c_viewLines)
-        lines.push_back("... (only the beginning is shown)");
+        lines.push_back("... (only the first part is shown)");
     if (lines.empty())
         lines.push_back("(empty)");
     openInfo(tail(name, 34).c_str(), std::move(lines));
@@ -682,20 +682,20 @@ bool KeyboardView_320x240::fileInUse(const std::string &path)
     };
     // deleted or moved under a write it would damage the card's file system
     if (server && server->busy() && inside(server->file().c_str())) {
-        toast("A file is arriving there right now");
+        toast("A file is being received in this location");
         return true;
     }
     const bool maps = strncasecmp(path.c_str(), "/maps", 5) == 0 && (path.size() == 5 || path[5] == '/');
     if (maps && mapregions::progress().running) {
-        toast("A map download is writing there");
+        toast("A map download is using this location");
         return true;
     }
     if (inside("/geo/roads.bin") && (routeActive || routeSearching)) {
-        toast("The route uses it: end the route first");
+        toast("In use by navigation. End navigation first");
         return true;
     }
     if (rnsBuild() && strncasecmp(path.c_str(), "/reticulum", 10) == 0) {
-        toast("Reticulum is running from it");
+        toast("In use by Reticulum");
         return true;
     }
     // data that is read through an open file
@@ -724,7 +724,7 @@ void KeyboardView_320x240::deleteFile(size_t index)
         const bool gone = folder ? mapcard::discard(*storage, full, true) : storage->remove(full.c_str());
         if (maps)
             rechooseMap(style);
-        toast(gone ? "Deleted" : "Could not delete it");
+        toast(gone ? "Deleted" : "Could not delete");
     }
     openFiles(filesPath, index);
 }
@@ -744,9 +744,9 @@ void KeyboardView_320x240::renameFile(size_t index, const std::string &name)
     if (to.empty() || to == old) {
         // nothing to do
     } else if (to.find_first_of("/\\:*?\"<>|") != std::string::npos) {
-        toast("Not with / \\ : * ? \" < > |");
+        toast("Name cannot contain / \\ : * ? \" < > |");
     } else if (strcasecmp(to.c_str(), old.c_str()) != 0 && storage->exists(target.c_str())) {
-        toast("There is one of that name already"); // rename() would replace it
+        toast("This name is already in use"); // rename() would replace it
     } else if (!fileInUse(from)) {
         const bool maps = strncasecmp(from.c_str(), "/maps", 5) == 0;
         const std::string style = mapStyleShown();
@@ -759,7 +759,7 @@ void KeyboardView_320x240::renameFile(size_t index, const std::string &name)
                                 storage->rename(between.c_str(), target.c_str());
         if (maps)
             rechooseMap(style);
-        toast(done ? "Renamed" : "Could not rename it");
+        toast(done ? "Renamed" : "Could not rename");
     }
     openFiles(filesPath);
     for (size_t i = 0; i < fileNames.size() && menu == Menu::Pick; i++) {
@@ -845,7 +845,7 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
                 cardLost = lost;
                 toast("No SD card found");
                 fileNames = {c_mountAgain};
-                openPicker(Setting::Files, "SD card", {"Mount the card again"}, {}, -1, "No SD card");
+                openPicker(Setting::Files, "SD card", {"Mount the SD card again"}, {}, -1, "No SD card");
             }
             return true;
         }
@@ -882,7 +882,7 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
             const std::string name = fileNames[target];
             const bool folder = name.back() == '/';
             openPicker(Setting::FileDelete, ("Delete " + tail(folder ? name.substr(0, name.size() - 1) : name, 26) + "?").c_str(),
-                       {"Cancel", folder ? "Delete the folder" : "Delete it"}, {0, 1}, -1, folder ? "With everything in it" : "", target);
+                       {"Cancel", folder ? "Delete folder" : "Delete"}, {0, 1}, -1, folder ? "Includes all contents" : "", target);
         }
         return true;
     case Setting::FileDelete:
@@ -947,7 +947,7 @@ bool KeyboardView_320x240::filesSetting(const SettingRow &row)
     switch (row.id) {
     case Setting::WifiEnabled:
         if (byRadio) {
-            toast("Wi-Fi is run by the radio");
+            toast("Wi-Fi is managed by the radio");
         } else if (!prefs.wifi && prefs.ssid.empty()) {
             openNetworks();
         } else {
@@ -964,7 +964,7 @@ bool KeyboardView_320x240::filesSetting(const SettingRow &row)
         return true;
     case Setting::WifiPassword:
         if (byRadio)
-            toast("Wi-Fi is run by the radio");
+            toast("Wi-Fi is managed by the radio");
         else if (prefs.ssid.empty())
             openNetworks();
         else
@@ -981,7 +981,7 @@ bool KeyboardView_320x240::filesSetting(const SettingRow &row)
                 lines.push_back(std::string("Name ") + c_hostName + ".local");
 #endif
         } else if (byRadio) {
-            lines.push_back("The radio runs Wi-Fi and is not connected");
+            lines.push_back("Wi-Fi is managed by the radio and is not connected");
         } else if (!prefs.wifi) {
             lines.push_back("Wi-Fi is off");
         } else {
@@ -989,15 +989,15 @@ bool KeyboardView_320x240::filesSetting(const SettingRow &row)
 #if defined(ARDUINO_ARCH_ESP32)
             const wl_status_t status = WiFi.status();
             if (status == WL_NO_SSID_AVAIL)
-                lines.push_back("That network is out of range");
+                lines.push_back("The network is out of range");
             else if (status == WL_CONNECT_FAILED)
-                lines.push_back("Refused, is the password right?");
+                lines.push_back("Connection refused. Check the password");
 #endif
         }
         lines.push_back("");
-        lines.push_back(prefs.tileDownload ? "Missing map tiles are fetched while" : "Map tiles are not fetched");
+        lines.push_back(prefs.tileDownload ? "Missing map tiles are downloaded while" : "Map tiles are not downloaded");
         if (prefs.tileDownload)
-            lines.push_back("the map is open and kept on the card");
+            lines.push_back("the map is open and saved to the SD card");
         openInfo("Wi-Fi", std::move(lines));
         return true;
     }
@@ -1010,7 +1010,7 @@ bool KeyboardView_320x240::filesSetting(const SettingRow &row)
         if (!uploading)
             toggleUpload();
         else
-            openPicker(Setting::Upload, "Receiving files", {"Show the address and code", "Stop receiving"}, {1, 2});
+            openPicker(Setting::Upload, "Receiving files", {"Show address and code", "Stop receiving"}, {1, 2});
         return true;
     case Setting::Files:
         openFiles("/");
@@ -1026,16 +1026,16 @@ bool KeyboardView_320x240::filesSetting(const SettingRow &row)
 void KeyboardView_320x240::filesRows(std::vector<SettingRow> &rows) const
 {
     const bool byRadio = network.wifi_enabled;
-    rows.push_back({Setting::WifiEnabled, "Wi-Fi", byRadio ? "Run by the radio" : prefs.wifi ? "On" : "Off"});
-    rows.push_back({Setting::WifiNetwork, "Network", byRadio ? network.wifi_ssid : prefs.ssid.empty() ? "None chosen" : prefs.ssid});
+    rows.push_back({Setting::WifiEnabled, "Wi-Fi", byRadio ? "Managed by the radio" : prefs.wifi ? "On" : "Off"});
+    rows.push_back({Setting::WifiNetwork, "Network", byRadio ? network.wifi_ssid : prefs.ssid.empty() ? "Not selected" : prefs.ssid});
     if (!byRadio)
         rows.push_back(
-            {Setting::WifiPassword, "Password", passwordLost ? "Type it again" : prefs.password.empty() ? "None" : "Set", 0, passwordLost});
+            {Setting::WifiPassword, "Password", passwordLost ? "Enter again" : prefs.password.empty() ? "None" : "Set", 0, passwordLost});
     if (!byRadio)
         rows.push_back({Setting::WifiSaved, "Saved networks", std::to_string(wifiKnown.size())});
     rows.push_back({Setting::WifiStatus, "Status",
                     wifiUp ? wifiAddress() : byRadio || (prefs.wifi && !prefs.ssid.empty()) ? "Connecting" : "Off"});
-    rows.push_back({Setting::TileDownload, "Fetch missing map tiles", prefs.tileDownload ? "On" : "Off"});
+    rows.push_back({Setting::TileDownload, "Download missing map tiles", prefs.tileDownload ? "On" : "Off"});
     rows.push_back(
         {Setting::Upload, "Receive files", uploading && server ? std::string("Code ") + server->code() : "Off"});
     rows.push_back({Setting::Files, "Browse the SD card", ""});

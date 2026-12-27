@@ -174,7 +174,7 @@ void budgetHook(lua_State *L, lua_Debug *)
 const char *lostText()
 {
     run.lost = true;
-    return "Lua could not go on (an error nothing caught)";
+    return "Lua stopped because of an unhandled error";
 }
 
 // The message of the error that is on top of the stack. Not lua_tostring() for all of them: of a number that
@@ -1052,7 +1052,7 @@ void KeyboardView_320x240::openPlugin(size_t index)
     run.lost = false;
     run.lua = lua_newstate(allocate, nullptr);
     if (!run.lua) {
-        run.error = "No memory for the plugin";
+        run.error = "Not enough memory for the plugin";
         return;
     }
     lua_State *L = run.lua;
@@ -1192,7 +1192,7 @@ void KeyboardView_320x240::renderPlugin(void)
     const bool drew = pluginCall("on_draw", 0, false);
     run.drawing = false;
     if (!drew && run.lua)
-        emptyNote(content, "This plugin draws nothing (no on_draw)");
+        emptyNote(content, "This plugin has no display (no on_draw)");
     if (!run.lua) {
         // the error came while drawing: what was drawn so far goes, the message comes
         lv_obj_clean(content);

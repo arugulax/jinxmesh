@@ -256,7 +256,7 @@ const char *takAlertName(uint8_t type)
     case meshtastic_EmergencyAlert_Type_Type_Alert911:
         return "911 alert";
     case meshtastic_EmergencyAlert_Type_Type_RingTheBell:
-        return "Ring the bell";
+        return "Send alert bell";
     case meshtastic_EmergencyAlert_Type_Type_InContact:
         return "In contact";
     case meshtastic_EmergencyAlert_Type_Type_GeoFenceBreached:
@@ -401,7 +401,7 @@ void KeyboardView_320x240::handleTak(const meshtastic_MeshPacket &p)
         const uint8_t type = packet.alert;
         if (type == meshtastic_EmergencyAlert_Type_Type_Cancel) {
             if (member.alert)
-                toast((takName(p.from) + " cancelled the alert").c_str(), 4000);
+                toast((takName(p.from) + " canceled the alert").c_str(), 4000);
             member.alert = 0;
         } else if (member.alert != type || !type) {
             member.alert = type ? type : (uint8_t)meshtastic_EmergencyAlert_Type_Type_Custom;
@@ -690,17 +690,17 @@ void KeyboardView_320x240::renderTeam(void)
             break;
         case RowInvite:
             title = "Invite a node";
-            value = "Sends the team to one device";
+            value = "Sends the team settings to one device";
             break;
         case RowQr:
             title = "QR code for phones";
-            value = "The team channel, to scan";
+            value = "Team channel as a QR code";
             break;
         case RowSave:
-            title = "Save the team to the card";
+            title = "Save team to SD card";
             break;
         default:
-            title = "Load a team from the card";
+            title = "Load team from SD card";
             break;
         }
         settingRow(content, 2 + (int32_t)(i - teamTop) * c_settingHeight, i == teamFocus, title, value.c_str(), alert);
@@ -740,9 +740,9 @@ void KeyboardView_320x240::teamActivate(void)
         } else if (mcBuild()) {
             toast("TAK mode on: position goes out as TAK");
         } else if (!channelInfo[channel].precision) {
-            toast(("TAK mode on, but # " + chatName(channel) + " shares no position: the team will not see this device").c_str(), 6000);
+            toast(("TAK mode on, but # " + chatName(channel) + " does not share position: the team cannot see this device").c_str(), 6000);
         } else if (publicKey(channel)) {
-            toast(("TAK mode on. # " + chatName(channel) + " is public: anyone sees the team and can raise alarms. Choose a private team channel.").c_str(), 7000);
+            toast(("TAK mode on. # " + chatName(channel) + " is public: anyone can see the team and send alerts. Select a private team channel.").c_str(), 7000);
         } else {
             toast(("TAK mode on: position goes to the team on # " + chatName(channel)).c_str(), 4000);
         }
@@ -754,7 +754,7 @@ void KeyboardView_320x240::teamActivate(void)
         std::vector<std::string> items;
         for (const auto &team : c_teams)
             items.push_back(team.name);
-        openPicker(Setting::TakTeam, "My team color", std::move(items), {}, prefs.takTeam, "The color ATAK shows this device in");
+        openPicker(Setting::TakTeam, "My team color", std::move(items), {}, prefs.takTeam, "The color of this device in ATAK");
         break;
     }
     case RowRole: {
@@ -765,7 +765,7 @@ void KeyboardView_320x240::teamActivate(void)
         break;
     }
     case RowChannel: {
-        std::vector<std::string> items = {"The first that shares my position"};
+        std::vector<std::string> items = {"First channel that shares my position"};
         std::vector<uint32_t> values = {0xFF};
         int32_t current = 0;
         for (uint8_t i = 0; i < c_max_channels; i++) {
@@ -780,12 +780,12 @@ void KeyboardView_320x240::teamActivate(void)
             values.push_back(i);
         }
         openPicker(Setting::TakChannel, "The team's channel", std::move(items), std::move(values), current,
-                   "Position, alarms and chat go out on it; whoever has it is on the team");
+                   "Carries position, alerts, and chat. Anyone with this channel is on the team");
         break;
     }
     case RowInvite: {
         if (publicKey(channel)) {
-            toast("The team channel has the default key. Make a private channel first.", 4000);
+            toast("The team channel uses the default key. Create a private channel first.", 4000);
             return;
         }
         pickKeyedNode(Setting::TakInviteNode, ("Invite to # " + chatName(channel)).c_str(), channel);
@@ -861,7 +861,7 @@ void KeyboardView_320x240::pickKeyedNode(Setting what, const char *title, uint32
             nodes.push_back(&node);
     }
     if (nodes.empty()) {
-        toast("No node whose key is known yet");
+        toast("No nodes with a known key yet");
         return;
     }
     std::sort(nodes.begin(), nodes.end(), [](const NodeRecord *a, const NodeRecord *b) { return a->lastHeard > b->lastHeard; });
@@ -873,7 +873,7 @@ void KeyboardView_320x240::pickKeyedNode(Setting what, const char *title, uint32
         items.push_back(chatName(node->id));
         values.push_back(node->id);
     }
-    openPicker(what, title, std::move(items), std::move(values), -1, "Sent so that only that device can read it", target);
+    openPicker(what, title, std::move(items), std::move(values), -1, "Encrypted for the selected device only", target);
 }
 
 /**
@@ -911,7 +911,7 @@ void KeyboardView_320x240::sendInvite(uint32_t nodeNum, uint8_t channel, bool te
             base64.pop_back();
         const std::string text = std::string(team ? c_teamWords : c_channelWords) + chatName(channel) + ": " + c_linkHead + "?add=true#" + base64;
         if (base64.empty() || text.size() > 200) {
-            toast("The channel does not fit a message");
+            toast("The channel is too large for a message");
             return;
         }
         sendText(nodeNum, text);
@@ -922,7 +922,7 @@ void KeyboardView_320x240::sendInvite(uint32_t nodeNum, uint8_t channel, bool te
     memcpy(bytes, team ? c_inviteMark : c_channelMark, sizeof(c_inviteMark));
     pb_ostream_t stream = pb_ostream_from_buffer(bytes + sizeof(c_inviteMark), 180);
     if (!pb_encode(&stream, &meshtastic_ChannelSettings_msg, &settings)) {
-        toast("The channel does not fit a message");
+        toast("The channel is too large for a message");
         return;
     }
     const uint32_t id = requests.generatePacketId();
@@ -931,7 +931,7 @@ void KeyboardView_320x240::sendInvite(uint32_t nodeNum, uint8_t channel, bool te
     takInviteId = sent ? (id ? id : 1) : 0;
     takInviteTo = nodeNum;
     takInviteTeam = team;
-    toast(sent ? ((team ? "Invitation on its way to " : "Channel on its way to ") + chatName(nodeNum)).c_str() : "It could not be sent", 4000);
+    toast(sent ? ((team ? "Sending invitation to " : "Sending channel to ") + chatName(nodeNum)).c_str() : "Could not be sent", 4000);
 }
 
 /**
@@ -946,12 +946,12 @@ bool KeyboardView_320x240::inviteResult(uint32_t id, uint32_t from, uint8_t reas
     if (reason == meshtastic_Routing_Error_NONE) {
         if (from != takInviteTo)
             return true; // only heard on its way: the node's own answer is still to come
-        toast((name + (takInviteTeam ? " has the invitation" : " has the channel")).c_str(), 5000);
+        toast((name + (takInviteTeam ? " received the invitation" : " received the channel")).c_str(), 5000);
     } else if (reason == meshtastic_Routing_Error_MAX_RETRANSMIT) {
-        toast(("No answer from " + name + ": it may not have arrived").c_str(), 6000);
+        toast(("No response from " + name + ": it may not have arrived").c_str(), 6000);
     } else if (reason == meshtastic_Routing_Error_PKI_FAILED || reason == meshtastic_Routing_Error_PKI_SEND_FAIL_PUBLIC_KEY ||
                reason == meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY) {
-        toast(("Not sent: no usable key of " + name + ". Let the two devices hear each other first.").c_str(), 7000);
+        toast(("Not sent: no usable key of " + name + ". The devices must hear each other first.").c_str(), 7000);
     } else {
         toast(("Not sent to " + name).c_str(), 5000);
     }
@@ -1056,13 +1056,13 @@ void KeyboardView_320x240::askInvite(void)
     // the link was not kept: after a restart the sender has to send it again
     if (!takInvite.team) {
         openPicker(Setting::TakJoin, (std::string("Add the channel # ") + takInvite.settings.name + "?").c_str(),
-                   {"Not now", "Add", "No, forget it"}, {0, 1, 2}, -1,
-                   (from + "Sent to this device alone. Kept until a restart.").c_str());
+                   {"Not now", "Add", "Decline"}, {0, 1, 2}, -1,
+                   (from + "Sent only to this device. Available until a restart.").c_str());
         return;
     }
     openPicker(Setting::TakJoin, (std::string("Join the team # ") + takInvite.settings.name + "?").c_str(),
-               {"Not now", "Join", "No, forget the invitation"}, {0, 1, 2}, -1,
-               (from + "Adds the channel and switches TAK mode on. Kept until a restart.").c_str());
+               {"Not now", "Join", "Decline"}, {0, 1, 2}, -1,
+               (from + "Adds the channel and turns on TAK mode. Available until a restart.").c_str());
 }
 
 /**
@@ -1097,7 +1097,7 @@ uint8_t KeyboardView_320x240::placeChannel(const meshtastic_ChannelSettings &set
     const bool there = target < c_max_channels;
     if (!there) {
         if (std::none_of(channelInfo.begin(), channelInfo.end(), [](const ChannelInfo &info) { return info.primary; })) {
-            toast("The radio has not sent its channels yet. Try again in a moment.", 4000);
+            toast("Channels have not been received from the radio yet. Try again shortly.", 4000);
             return c_max_channels;
         }
         for (uint8_t i = 0; i < c_max_channels && target == c_max_channels; i++) {
@@ -1143,7 +1143,7 @@ void KeyboardView_320x240::joinTeam(const meshtastic_ChannelSettings &settings)
     savePrefs();
     openApp(App::Team);
     teamFocus = 1; // the color is the next thing to choose
-    toast((std::string("On the team # ") + settings.name + ". Choose your color and role.").c_str(), 5000);
+    toast((std::string("Joined team # ") + settings.name + ". Select your color and role.").c_str(), 5000);
 }
 
 /**
@@ -1155,7 +1155,7 @@ void KeyboardView_320x240::saveTeamFile(void)
     const uint8_t channel = takChannel();
     meshtastic_ChannelSettings &settings = channels[channel].settings;
     if (channels[channel].role == meshtastic_Channel_Role_DISABLED || publicKey(channel)) {
-        toast("The team channel has the default key. Make a private channel first.", 4000);
+        toast("The team channel uses the default key. Create a private channel first.", 4000);
         return;
     }
     if (!ensureStorage()) {
@@ -1167,11 +1167,11 @@ void KeyboardView_320x240::saveTeamFile(void)
     const std::string out = "name=" + std::string(settings.name) + "\nkey=" + pskToBase64(settings.psk.bytes, settings.psk.size) + "\nprecision=32\n";
     std::unique_ptr<IFile> file = storage->open(c_teamFile, OpenMode::Write);
     if (!file || file->write(out.data(), (uint32_t)out.size()) != (int32_t)out.size()) {
-        toast("The card could not be written");
+        toast("Could not write to the SD card");
         return;
     }
-    openInfo("Team saved", {"# " + chatName(channel) + " is in", std::string(c_teamFile) + " on the card.", "",
-                            "The file holds the key of the", "channel: whoever has the card", "has the team."});
+    openInfo("Team saved", {"# " + chatName(channel) + " is in", std::string(c_teamFile) + " on the SD card.", "",
+                            "This file contains the channel", "key. Anyone with the SD card", "can join the team."});
 }
 
 void KeyboardView_320x240::loadTeamFile(void)
@@ -1182,7 +1182,7 @@ void KeyboardView_320x240::loadTeamFile(void)
     }
     std::unique_ptr<IFile> file = storage->open(c_teamFile, OpenMode::Read);
     if (!file) {
-        toast((std::string("No ") + c_teamFile + " on the card").c_str(), 4000);
+        toast((std::string("No ") + c_teamFile + " on the SD card").c_str(), 4000);
         return;
     }
     std::string text((size_t)std::min<uint64_t>(file->size(), 512), '\0');
@@ -1211,7 +1211,7 @@ void KeyboardView_320x240::loadTeamFile(void)
         }
     }
     if (!settings.name[0] || (settings.psk.size != 16 && settings.psk.size != 32)) {
-        toast("The team file is not complete");
+        toast("The team file is incomplete");
         return;
     }
     // asked like an invitation, so that a card put in by chance changes nothing
@@ -1219,7 +1219,7 @@ void KeyboardView_320x240::loadTeamFile(void)
     takInvite.team = true;
     takInvite.settings = settings;
     openPicker(Setting::TakJoin, (std::string("Join the team # ") + settings.name + "?").c_str(), {"Not now", "Join"}, {2, 1}, -1,
-               "From the card. Adds the channel and switches TAK mode on.");
+               "From the SD card. Adds the channel and turns on TAK mode.");
 }
 
 // -------- sending --------
@@ -1267,7 +1267,7 @@ bool KeyboardView_320x240::takSend(const void *packet)
     bytes[0] = 0xFF; // not compressed
     pb_ostream_t stream = pb_ostream_from_buffer(bytes + 1, 224); // the wire format's limit of 225 with the first byte
     if (!pb_encode(&stream, &meshtastic_TAKPacketV2_msg, packet)) {
-        toast("Too long for one TAK packet");
+        toast("Too long for a TAK packet");
         return false;
     }
     const uint32_t id = requests.generatePacketId();
@@ -1307,11 +1307,11 @@ void KeyboardView_320x240::takSendAlert(bool cancel)
         packet.payload_variant.emergency.type = meshtastic_EmergencyAlert_Type_Type_Alert911;
     }
     if (!takSend(&packet)) {
-        toast("The alarm could not be sent");
+        toast("The alert could not be sent");
         return;
     }
     takOwnAlert = !cancel;
-    toast(cancel ? "Alarm cancelled" : ("Alarm sent on # " + chatName(takChannel())).c_str(), 4000);
+    toast(cancel ? "Alert canceled" : ("Alert sent on # " + chatName(takChannel())).c_str(), 4000);
     dirty = true;
 }
 
@@ -1470,7 +1470,7 @@ void KeyboardView_320x240::renderTakHome(void)
     // the roster beside it, by distance
     const int32_t left = cx + radius + 12, width = c_width - left - 4;
     if (roster.empty()) {
-        label(content, left, top + 6, width, font14, c_text, "No one yet");
+        label(content, left, top + 6, width, font14, c_text, "No members yet");
         lv_obj_t *note = label(content, left, top + 28, 0, font12, c_muted, here ? "Listening for the team." : "Listening. Your own position is not known yet.");
         lv_obj_set_width(note, width);
         lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
@@ -1512,7 +1512,7 @@ void KeyboardView_320x240::renderTakHome(void)
 
     // what the letters do
     label(content, 0, height - 17, c_width, font12, c_focusHint,
-          takOwnAlert ? "C chat   S cancel alarm   M map   E team   T tiles" : "C chat   S alarm   M map   E team   T tiles", LV_TEXT_ALIGN_CENTER);
+          takOwnAlert ? "C chat   S cancel alert   M map   E team   T tiles" : "C chat   S alarm   M map   E team   T tiles", LV_TEXT_ALIGN_CENTER);
     (void)outside;
 }
 
@@ -1551,15 +1551,15 @@ bool KeyboardView_320x240::takHomeKey(uint32_t key)
         return true;
     case 'c':
     case 'C':
-        openEditor(Setting::TakChat, "To the team", "", c_chatMax, "Message", ("Goes out on # " + chatName(takChannel())).c_str());
+        openEditor(Setting::TakChat, "To the team", "", c_chatMax, "Message", ("Sent on # " + chatName(takChannel())).c_str());
         return true;
     case 's':
     case 'S':
         if (takOwnAlert)
-            openPicker(Setting::TakSos, "Cancel my alarm?", {"No, leave it up", "Yes, cancel the alarm"}, {0, 2}, -1, "");
+            openPicker(Setting::TakSos, "Cancel my alert?", {"Keep the alert active", "Yes, cancel the alert"}, {0, 2}, -1, "");
         else
-            openPicker(Setting::TakSos, "Raise the alarm?", {"No", "Yes, send a 911 alert to the team"}, {0, 1}, -1,
-                       ("Everyone on # " + chatName(takChannel()) + " is alerted").c_str());
+            openPicker(Setting::TakSos, "Send an emergency alert?", {"No", "Yes, send a 911 alert to the team"}, {0, 1}, -1,
+                       ("Everyone on # " + chatName(takChannel()) + " will be alerted").c_str());
         return true;
     case 'm':
     case 'M':
@@ -1575,7 +1575,7 @@ bool KeyboardView_320x240::takHomeKey(uint32_t key)
     case 't':
     case 'T':
         takTiles = true;
-        toast("The tiles. T: back to the team");
+        toast("Tiles. T: back to the team");
         dirty = true;
         return true;
     default:

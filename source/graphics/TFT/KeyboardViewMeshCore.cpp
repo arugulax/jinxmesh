@@ -162,7 +162,7 @@ int hexDigit(char c)
 std::string intervalName(uint32_t seconds)
 {
     if (seconds == 0)
-        return "Only when asked";
+        return "On request only";
     char buf[24];
     snprintf(buf, sizeof(buf), "Every %u h", (unsigned)(seconds / 3600));
     return buf;
@@ -241,7 +241,7 @@ void KeyboardView_320x240::mcDetail(uint32_t nodeNum, std::vector<std::string> &
     lines.push_back(std::string(typeName(type)) + " · key " + grouped(key, 0, 12) + " ...");
     if (type >= 2 && type <= 4)
         // a repeater, a room server and a sensor read only what comes from someone who logged in
-        lines.push_back("Cannot be written to: it needs a login");
+        lines.push_back("Cannot receive messages: login required");
     char buf[48];
     if (hops == 0xFF)
         snprintf(buf, sizeof(buf), "No path yet: the next message floods");
@@ -258,8 +258,8 @@ bool KeyboardView_320x240::mcNodeAction(uint32_t value, uint32_t nodeNum)
         return false;
     switch (value) {
     case 22:
-        toast(jinxmesh_mc_reset_path && jinxmesh_mc_reset_path(nodeNum) == 1 ? "Path forgotten: the next message finds a new one"
-                                                                             : "No path to forget",
+        toast(jinxmesh_mc_reset_path && jinxmesh_mc_reset_path(nodeNum) == 1 ? "Path cleared: the next message finds a new one"
+                                                                             : "No path to clear",
               3000);
         return true;
     case 8:
@@ -329,7 +329,7 @@ void KeyboardView_320x240::mcChannelKeyText(uint32_t target, const std::string &
             size = 0;
     }
     if (size != 16) {
-        toast(size == 32 ? "MeshCore keys are 16 bytes: 32 hex digits" : "Type the key as 32 hex digits, or as base64", 4000);
+        toast(size == 32 ? "MeshCore keys are 16 bytes: 32 hex digits" : "Enter the key as 32 hex digits or base64", 4000);
         return;
     }
     saveChannelKey(target, key, 16);
@@ -342,7 +342,7 @@ void KeyboardView_320x240::mcShareChannel(uint8_t index)
 {
     char url[200] = {};
     if (index >= c_max_channels || !jinxmesh_mc_channel_url || jinxmesh_mc_channel_url(index, url, sizeof(url)) != 1) {
-        toast(index < c_max_channels && channels[index].settings.psk.size == 32 ? "MeshCore apps take 16-byte keys only: give it a new key"
+        toast(index < c_max_channels && channels[index].settings.psk.size == 32 ? "MeshCore apps support 16-byte keys only. Set a new key"
                                                                                 : "This channel cannot be shared",
               4000);
         return;
@@ -376,15 +376,15 @@ void KeyboardView_320x240::mcRows(Page of, std::vector<SettingRow> &rows) const
         if (!have)
             break;
         rows.push_back({Setting::McKey, "My key", s.running ? grouped(s.key, 0, 8) + " ..." : "none", 0, !s.running});
-        rows.push_back({Setting::McName, "Name others see", s.name});
-        rows.push_back({Setting::McAdvert, "Advert to the neighbors", ""});
+        rows.push_back({Setting::McName, "Display name", s.name});
+        rows.push_back({Setting::McAdvert, "Advert to neighbors", ""});
         rows.push_back({Setting::McAdvertFlood, "Advert through the mesh", ""});
         snprintf(buf, sizeof(buf), s.contacts == 1 ? "%s · %u contact" : "%s · %u contacts", linkText(s).c_str(), (unsigned)s.contacts);
         rows.push_back({Setting::McStatus, "Status", buf});
         rows.push_back({Setting::McSharePosition, "My position in adverts", s.share_position ? "On" : "Off"});
-        rows.push_back({Setting::McInterval, "Advert by itself", intervalName(s.advert_s)});
+        rows.push_back({Setting::McInterval, "Automatic advert", intervalName(s.advert_s)});
         rows.push_back({Setting::McScope, "Region scope", s.scope[0] ? std::string("#") + s.scope : "None"});
-        rows.push_back({Setting::McPreset, "Radio settings by region", s.region_chosen ? "" : "Not chosen", 0, !s.region_chosen});
+        rows.push_back({Setting::McPreset, "Radio settings by region", s.region_chosen ? "" : "Not selected", 0, !s.region_chosen});
         rows.push_back({Setting::McFrequency, "Frequency", megahertz(s.frequency_hz)});
         rows.push_back({Setting::McBandwidth, "Bandwidth", kilohertz(s.bandwidth_hz)});
         snprintf(buf, sizeof(buf), "SF%u", (unsigned)s.spreading_factor);
@@ -444,10 +444,10 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
     }
     case Setting::McName:
         if (have)
-            openEditor(Setting::McName, "Name others see", s.name, 31, "Name", "Sent with every advert. Empty: the device's name");
+            openEditor(Setting::McName, "Display name", s.name, 31, "Name", "Sent with every advert. Empty: the device's name");
         return true;
     case Setting::McAdvert:
-        toast(jinxmesh_mc_advert && jinxmesh_mc_advert(0) == 1 ? "Advert sent to the neighbors" : "MeshCore is not running");
+        toast(jinxmesh_mc_advert && jinxmesh_mc_advert(0) == 1 ? "Advert sent to neighbors" : "MeshCore is not running");
         return true;
     case Setting::McAdvertFlood:
         toast(jinxmesh_mc_advert && jinxmesh_mc_advert(1) == 1 ? "Advert sent through the mesh" : "MeshCore is not running");
@@ -455,7 +455,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
     case Setting::McSharePosition:
         if (have && jinxmesh_mc_set)
             toast(jinxmesh_mc_set("share_position", s.share_position ? "0" : "1") == 1
-                      ? (s.share_position ? "Your position stays here" : "Everyone who hears your adverts sees where you are")
+                      ? (s.share_position ? "Your position is not shared" : "Your position is visible to everyone who receives your adverts")
                       : "Not saved",
                   3000);
         dirty = true;
@@ -488,13 +488,13 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
             return true;
         for (uint32_t seconds : c_intervals)
             add(intervalName(seconds), seconds, seconds == s.advert_s);
-        openPicker(Setting::McInterval, "Advert through the mesh by itself", std::move(items), std::move(values), current,
-                   "Every repeater repeats each one, so MeshCore's own devices never do. After a restart");
+        openPicker(Setting::McInterval, "Automatic advert through the mesh", std::move(items), std::move(values), current,
+                   "Each advert is repeated by every repeater; standard MeshCore devices do not send these automatically. Applies after a restart");
         return true;
     case Setting::McScope:
         if (have)
             openEditor(Setting::McScope, "Region scope", s.scope, 30, "None",
-                       "Your mesh's region, if its repeaters ask for one. Empty: none");
+                       "The region of your mesh, if its repeaters require one. Leave empty for none");
         return true;
     case Setting::McPathHash:
         if (!have)
@@ -502,7 +502,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
         for (uint32_t bytes = 1; bytes <= 3; bytes++)
             add(hashSizeName((uint8_t)bytes), bytes, bytes == s.path_hash_size);
         openPicker(Setting::McPathHash, "Path hash size", std::move(items), std::move(values), current,
-                   "As your mesh has agreed. Comes with the region's settings");
+                   "As agreed on your mesh. Set by the region's settings");
         return true;
     case Setting::McPreset:
         if (!have)
@@ -515,23 +515,23 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
                     (c_presets[i].pathHash ? c_presets[i].pathHash : 1) == s.path_hash_size);
         if (!s.region_chosen)
             current = -1; // nothing is in use until one is picked
-        openPicker(Setting::McPreset, s.region_chosen ? "Radio settings by region" : "Where is this device?", std::move(items),
+        openPicker(Setting::McPreset, s.region_chosen ? "Radio settings by region" : "Device location", std::move(items),
                    std::move(values), current,
-                   s.region_chosen ? "What the MeshCore network there uses. Check your local group. After a restart"
-                                   : "The radio stays off until you choose: each region has its own frequency");
+                   s.region_chosen ? "Settings used by MeshCore in that region. Confirm with your local group. Applies after a restart"
+                                   : "The radio stays off until a region is selected, because each region has its own frequency");
         return true;
     case Setting::McFrequency:
         if (!have)
             return true;
         snprintf(buf, sizeof(buf), "%.3f", s.frequency_hz / 1e6);
-        openEditor(Setting::McFrequency, "Frequency in MHz", buf, 8, "910.525", "As the others on your mesh have it. After a restart");
+        openEditor(Setting::McFrequency, "Frequency in MHz", buf, 8, "910.525", "Must match the rest of your mesh. Applies after a restart");
         return true;
     case Setting::McBandwidth:
         if (!have)
             return true;
         for (uint32_t hz : c_bandwidths)
             add(kilohertz(hz), hz, hz == s.bandwidth_hz);
-        openPicker(Setting::McBandwidth, "Bandwidth", std::move(items), std::move(values), current, "After a restart");
+        openPicker(Setting::McBandwidth, "Bandwidth", std::move(items), std::move(values), current, "Applies after a restart");
         return true;
     case Setting::McSpread:
         if (!have)
@@ -541,7 +541,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
             add(buf, sf, sf == s.spreading_factor);
         }
         openPicker(Setting::McSpread, "Spreading factor", std::move(items), std::move(values), current,
-                   "Higher reaches further and is slower. After a restart");
+                   "Higher values increase range and reduce speed. Applies after a restart");
         return true;
     case Setting::McCoding:
         if (!have)
@@ -550,7 +550,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
             snprintf(buf, sizeof(buf), "4/%u", (unsigned)cr);
             add(buf, cr, cr == s.coding_rate);
         }
-        openPicker(Setting::McCoding, "Coding rate", std::move(items), std::move(values), current, "After a restart");
+        openPicker(Setting::McCoding, "Coding rate", std::move(items), std::move(values), current, "Applies after a restart");
         return true;
     case Setting::McPower:
         if (!have)
@@ -560,7 +560,7 @@ bool KeyboardView_320x240::mcSetting(const SettingRow &row)
             add(buf, (uint32_t)power, power == s.power_dbm);
         }
         openPicker(Setting::McPower, "Transmit power", std::move(items), std::move(values), current,
-                   "Keep to what is legal where you are. After a restart");
+                   "Follow local regulations. Applies after a restart");
         return true;
     default:
         return false;
@@ -617,8 +617,8 @@ bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
         ok = jinxmesh_mc_set("region_chosen", "1") == 1 && ok;
         // nothing adverts through the mesh by itself: after the first setup the user is told how to be found
         toast(!ok ? "Not saved"
-                  : first ? "The radio is starting. To be found far away: Advert through the mesh, in Settings, MeshCore"
-                          : "Saved. It applies after a restart",
+                  : first ? "The radio is starting. To be discovered at a distance, use Advert through the mesh in Settings, MeshCore"
+                          : "Saved. Applies after a restart",
               first ? 6000 : 3000);
         dirty = true;
         return true;
@@ -628,7 +628,7 @@ bool KeyboardView_320x240::mcPick(Setting what, uint32_t value)
     }
     char number[16];
     snprintf(number, sizeof(number), "%d", (int)value);
-    toast(jinxmesh_mc_set(key, number) == 1 ? "Saved. It applies after a restart" : "Not saved", 3000);
+    toast(jinxmesh_mc_set(key, number) == 1 ? "Saved. Applies after a restart" : "Not saved", 3000);
     dirty = true;
     return true;
 }
@@ -648,7 +648,7 @@ bool KeyboardView_320x240::mcEdit(Setting what, const std::string &text, uint32_
         if (jinxmesh_mc_set && jinxmesh_mc_set("name", value.c_str()) == 1) {
             if (jinxmesh_mc_advert)
                 jinxmesh_mc_advert(0);
-            toast("Saved and told to the neighbors");
+            toast("Saved and sent to neighbors");
         } else {
             toast("Not saved");
         }
@@ -657,9 +657,9 @@ bool KeyboardView_320x240::mcEdit(Setting what, const std::string &text, uint32_
         while (!value.empty() && value.front() == '#')
             value.erase(value.begin());
         if (jinxmesh_mc_set && jinxmesh_mc_set("scope", value.c_str()) == 1)
-            toast(value.empty() ? "No region: what you send is not marked" : ("What you send is marked for #" + value).c_str(), 3000);
+            toast(value.empty() ? "No region: sent messages are not tagged" : ("Sent messages are tagged for #" + value).c_str(), 3000);
         else
-            toast("A region's name has letters, digits and - only", 3000);
+            toast("A region name can contain only letters, digits, and -", 3000);
         break;
     }
     case Setting::McFrequency: {
@@ -668,12 +668,12 @@ bool KeyboardView_320x240::mcEdit(Setting what, const std::string &text, uint32_
         char hz[16];
         snprintf(hz, sizeof(hz), "%u", (unsigned)(mhz * 1e6 + 0.5));
         if (end == value.c_str() || mhz < 137.0 || mhz > 1020.0 || !jinxmesh_mc_set || jinxmesh_mc_set("frequency_hz", hz) != 1)
-            toast("Type a frequency in MHz, like 910.525", 3000);
+            toast("Enter a frequency in MHz, such as 910.525", 3000);
         else {
             jinxmesh_mc_status_t before;
             const bool first = status(before) && !before.region_chosen;
             jinxmesh_mc_set("region_chosen", "1"); // a frequency that was typed is a choice as well
-            toast(first ? "Saved. The radio is starting" : "Saved. It applies after a restart", 3000);
+            toast(first ? "Saved. The radio is starting" : "Saved. Applies after a restart", 3000);
         }
         break;
     }

@@ -183,7 +183,7 @@ void KeyboardView_320x240::renderTown(void)
     char buf[64];
     if (!openTowns()) {
         const bool other = towns.state() == TownIndex::State::OtherVersion;
-        label(content, 8, 40, c_width - 16, font16, c_text, other ? "Town data of another version" : "No town data on the card",
+        label(content, 8, 40, c_width - 16, font16, c_text, other ? "The town data version is not supported" : "No town data on the SD card",
               LV_TEXT_ALIGN_CENTER);
         label(content, 8, 74, c_width - 16, font12, c_muted, "The file is towns.bin in the folder /geo", LV_TEXT_ALIGN_CENTER);
         label(content, 8, 92, c_width - 16, font12, c_muted, "of the SD card. It is built on a computer", LV_TEXT_ALIGN_CENTER);
@@ -197,15 +197,15 @@ void KeyboardView_320x240::renderTown(void)
     const TownIndex::Place &place = ownPlace();
     if (!fix) {
         label(content, 8, 6, c_width - 16, font20, c_text, "No GPS fix");
-        label(content, 8, 32, c_width - 16, font14, c_muted, "Towns can still be looked up by name");
+        label(content, 8, 32, c_width - 16, font14, c_muted, "Towns can still be found by name");
     } else if (place.town.valid()) {
         label(content, 8, 6, c_width - 16, font20, c_text, place.town.name.c_str());
         label(content, 8, 32, c_width - 16, font14, c_muted, (place.town.area + kindNote(place.town.kind)).c_str());
         if (place.neighbor.valid())
             label(content, 8, 50, c_width - 16, font12, c_focus, ("Near the " + place.neighbor.name + " line").c_str());
     } else {
-        label(content, 8, 6, c_width - 16, font20, c_text, place.covered ? "No town here" : "Outside the town data");
-        label(content, 8, 32, c_width - 16, font14, c_muted, place.covered ? "Water, or land the data leaves out" : "The data ends before this place");
+        label(content, 8, 6, c_width - 16, font20, c_text, place.covered ? "No town at this location" : "Outside the town data area");
+        label(content, 8, 32, c_width - 16, font14, c_muted, place.covered ? "Water, or an area without data" : "This location is not covered by the data");
     }
     if (!townSearch.empty()) {
         snprintf(buf, sizeof(buf), "Towns that start with: %s", townSearch.c_str());
@@ -217,7 +217,7 @@ void KeyboardView_320x240::renderTown(void)
     const std::vector<TownIndex::Entry> rows = townRows();
     const bool imperial = imperialUnits();
     if (rows.empty()) {
-        label(content, 8, c_rowsTop + 30, c_width - 16, font14, c_muted, townSearch.empty() ? "Type the first letters of a town" : "No town starts like that",
+        label(content, 8, c_rowsTop + 30, c_width - 16, font14, c_muted, townSearch.empty() ? "Enter the first letters of a town" : "No matching towns",
               LV_TEXT_ALIGN_CENTER);
     }
     townFocus = std::min(townFocus, rows.empty() ? 0 : rows.size() - 1);
@@ -238,7 +238,7 @@ void KeyboardView_320x240::renderTown(void)
     }
     listScrollbar(content, c_rowsTop, townTop, rows.size(), c_rows, c_settingHeight);
     label(content, 8, 203, c_width - 16, font12, c_focusMuted,
-          townSearch.empty() ? "Type: find a town   OK: point to it" : "OK: point to it   Back: towns around", LV_TEXT_ALIGN_CENTER);
+          townSearch.empty() ? "Type: find a town   OK: show direction" : "OK: show direction   Back: nearby towns", LV_TEXT_ALIGN_CENTER);
 }
 
 /**
@@ -259,7 +259,7 @@ KeyboardView_320x240::TileView KeyboardView_320x240::townTile(void)
             view.value = place.town.name;
             view.sub = place.neighbor.valid() ? "Near the " + place.neighbor.name + " line" : place.town.area;
         } else {
-            view.sub = place.covered ? "No town here" : "Outside the data";
+            view.sub = place.covered ? "No town at this location" : "Outside the data area";
         }
     }
     return view;

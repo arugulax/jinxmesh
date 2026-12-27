@@ -226,13 +226,13 @@ const char *failureText(RouteGraph::Progress why)
     case RouteGraph::Progress::NoWayNearEnd:
         return "No road or trail near the destination";
     case RouteGraph::Progress::NoRoute:
-        return "No way there in this mode";
+        return "No route available in this mode";
     case RouteGraph::Progress::TooFar:
-        return "Too far for this device to work out";
+        return "The route is too long to calculate";
     case RouteGraph::Progress::NoMemory:
-        return "Not enough memory for a route now";
+        return "Not enough memory to calculate a route";
     default:
-        return "The road data cannot be read";
+        return "The road data could not be read";
     }
 }
 
@@ -323,10 +323,10 @@ void KeyboardView_320x240::planBegin(uint8_t mode)
     }
     char buf[64];
     if (meters < 1000)
-        snprintf(buf, sizeof(buf), "It is %u m from here: %s", (unsigned)lround(meters), planStops[0].name.c_str());
+        snprintf(buf, sizeof(buf), "%u m from here: %s", (unsigned)lround(meters), planStops[0].name.c_str());
     else
-        snprintf(buf, sizeof(buf), "It is %.1f km from here: %s", meters / 1000.0, planStops[0].name.c_str());
-    openPicker(Setting::RouteJoin, "Navigate to starting point?", {"Yes, to the starting point", "No, join the route from here"}, {0, 1}, -1, buf,
+        snprintf(buf, sizeof(buf), "%.1f km from here: %s", meters / 1000.0, planStops[0].name.c_str());
+    openPicker(Setting::RouteJoin, "Navigate to starting point?", {"Yes, to the starting point", "No, join the route here"}, {0, 1}, -1, buf,
                mode);
 }
 
@@ -343,12 +343,12 @@ void KeyboardView_320x240::routeStart(void)
     routeOffFixes = 0;
     const NodeRecord *own = nodeStore.find(ownNode);
     if (!own || !own->position.hasCoordinates()) {
-        routeNote = "No GPS fix yet: a route starts where this device is";
+        routeNote = "No GPS fix: routes start at the current position";
     } else if (!openRoads()) {
         roadsTried = 0; // the card may be put in before the next try
-        routeNote = roads.state() == RouteGraph::State::OtherVersion ? "The road data is of another version"
-                    : roads.state() == RouteGraph::State::NotRoadData ? "/geo/roads.bin is not road data"
-                                                                       : "No road data: /geo/roads.bin on the card";
+        routeNote = roads.state() == RouteGraph::State::OtherVersion ? "The road data version is not supported"
+                    : roads.state() == RouteGraph::State::NotRoadData ? "/geo/roads.bin is not a valid road data file"
+                                                                       : "Road data not found: /geo/roads.bin";
     } else {
         const RouteGraph::Progress progress =
             roads.begin(RouteGraph::Point{own->position.latitude, own->position.longitude},
@@ -502,7 +502,7 @@ void KeyboardView_320x240::routeFix(int32_t latitude, int32_t longitude)
             routeStart();
             routeList = list;
             if (routeSearching)
-                toast("Off the route: finding a new one");
+                toast("Off route: recalculating");
         }
     } else {
         routeArrived = false;
@@ -612,7 +612,7 @@ void KeyboardView_320x240::routeHold(void)
         items.push_back("Show on the map");
         values.push_back(0);
     }
-    items.push_back(routeNode && nodeStore.find(routeNode) ? "Route again, to where the node is now" : "Route again");
+    items.push_back(routeNode && nodeStore.find(routeNode) ? "Recalculate to the node's current position" : "Recalculate route");
     values.push_back(1);
     items.push_back(routeMode ? "Switch to: by road, driving" : "Switch to: on foot, roads and trails");
     values.push_back(2);
@@ -623,10 +623,10 @@ void KeyboardView_320x240::routeHold(void)
         values.push_back(5);
     }
     if (planRunning && planAt > 0) {
-        items.push_back("Back to the stop before: " + planStops[planAt - 1].name);
+        items.push_back("Previous stop: " + planStops[planAt - 1].name);
         values.push_back(6);
     }
-    items.push_back("Somewhere else");
+    items.push_back("Other destination");
     values.push_back(10);
     items.push_back("End navigation");
     values.push_back(4);
@@ -668,7 +668,7 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
     case Setting::RouteGo:
         planAdding = false;
         if (value == 0)
-            openEditor(Setting::RouteCoordinates, "Coordinates", "", 40, "44.2601, -72.5754", "Latitude, longitude: degrees with a point");
+            openEditor(Setting::RouteCoordinates, "Coordinates", "", 40, "44.2601, -72.5754", "Latitude, longitude in decimal degrees");
         else if (value == 1)
             routePick(Setting::RoutePlanMenu, 2, 1); // the list of waypoints, for a destination
         else if (value == 2)
@@ -687,7 +687,7 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
             if (planStops.size() < c_maxStops)
                 planStops.push_back(routeChosen);
             if (!planName.empty() && !planSave())
-                toast("It could not be saved: is the card in?");
+                toast("Could not save. Check the SD card");
             openPlan();
         } else {
             openPicker(Setting::RouteMode, routeChosen.name.c_str(), {"By road, driving", "On foot, roads and trails"}, {0, 1}, -1,
@@ -707,7 +707,7 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
             if (planLoad(planFiles[value]))
                 openPlan();
             else
-                toast("That route could not be read");
+                toast("The route could not be read");
         }
         return true;
     case Setting::RoutePlanMenu: {
@@ -721,11 +721,11 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
         switch (value) {
         case 1:
             openEditor(Setting::RouteCoordinates, "Coordinates of the stop", "", 40, "44.2601, -72.5754",
-                       "Latitude, longitude: degrees with a point");
+                       "Latitude, longitude in decimal degrees");
             break;
         case 2: {
             if (waypoints.empty()) {
-                toast("No waypoints: hold OK on the map, or send one from a phone");
+                toast("No waypoints. Hold OK on the map to add one, or send one from a phone");
                 break;
             }
             std::vector<std::string> items;
@@ -746,7 +746,7 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
             routeChosen = Stop{own->position.latitude, own->position.longitude, ""};
             char name[16];
             snprintf(name, sizeof(name), "Stop %u", (unsigned)planStops.size() + 1);
-            openEditor(Setting::RouteStopName, "Name the stop", name, 24, "Name");
+            openEditor(Setting::RouteStopName, "Stop name", name, 24, "Name");
             break;
         }
         case 4:
@@ -759,7 +759,7 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
             planBegin(value == 5 ? 1 : 0);
             break;
         case 6:
-            openEditor(Setting::RoutePlanName, "Name the route", planName, 28, "Name", "Kept on the card in /apps/routes");
+            openEditor(Setting::RoutePlanName, "Route name", planName, 28, "Name", "Saved on the SD card in /apps/routes");
             break;
         case 7:
             if (!planName.empty() && ensureStorage())
@@ -790,7 +790,7 @@ bool KeyboardView_320x240::routePick(Setting what, uint32_t value, uint32_t targ
             std::swap(planStops[target], planStops[target + 1]);
         planRunning = false; // the order it was followed in is no more
         if (!planName.empty() && !planSave())
-            toast("It could not be saved: is the card in?");
+            toast("Could not save. Check the SD card");
         openPlan();
         return true;
     }
@@ -896,7 +896,7 @@ void KeyboardView_320x240::renderRoute(void)
         const int32_t width = 200, done = width * roads.percent() / 100;
         box(content, (c_width - width) / 2, 96, width, 8, c_raised);
         box(content, (c_width - width) / 2, 96, std::max<int32_t>(done, 2), 8, c_blue);
-        snprintf(buf, sizeof(buf), "%s · %u junctions looked at", routeMode ? "On foot" : "By car", (unsigned)roads.settled());
+        snprintf(buf, sizeof(buf), "%s · %u junctions checked", routeMode ? "On foot" : "By car", (unsigned)roads.settled());
         label(content, 8, 114, c_width - 16, font12, c_muted, buf, LV_TEXT_ALIGN_CENTER);
         label(content, 8, 190, c_width - 16, font12, c_muted, "Back: stop", LV_TEXT_ALIGN_CENTER);
         return;
@@ -905,8 +905,8 @@ void KeyboardView_320x240::renderRoute(void)
         const bool again = routeLatitude || routeLongitude;
         label(content, 8, 60, c_width - 16, font16, c_text, routeNote.empty() ? "No route" : routeNote.c_str(), LV_TEXT_ALIGN_CENTER);
         wrapped(content, 20, 110, c_width - 40, c_muted,
-                again ? "OK: try again   Hold OK: other ways there"
-                      : "OK: where to? Coordinates, a waypoint, or a route of several stops. A node: hold OK on it, then "
+                again ? "OK: try again   Hold OK: other options"
+                      : "OK: choose a destination: coordinates, a waypoint, or a route with several stops. For a node, hold OK on it, then "
                         "\"Navigate to last reported position\"");
         return;
     }
@@ -988,7 +988,7 @@ void KeyboardView_320x240::renderRoute(void)
         lv_obj_t *what = label(content, textLeft, 58, textWidth, font16, c_text, stepText(next).c_str());
         lv_obj_set_height(what, 2 * lv_font_get_line_height(font16));
         if (next + 1 < route.steps.size()) {
-            lv_obj_t *then = label(content, textLeft, 104, textWidth, font12, c_muted, ("Then: " + stepText(next + 1)).c_str());
+            lv_obj_t *then = label(content, textLeft, 104, textWidth, font12, c_muted, ("Next: " + stepText(next + 1)).c_str());
             lv_obj_set_height(then, 2 * lv_font_get_line_height(font12));
         }
     }
@@ -1008,7 +1008,7 @@ void KeyboardView_320x240::renderRoute(void)
     }
     if (!note.empty())
         label(content, 8, 170, c_width - 16, font12, routeOff > limit ? c_focus : c_muted, note.c_str());
-    label(content, 8, 196, c_width - 16, font12, c_muted, "OK: all turns   Hold OK: map, route again, end");
+    label(content, 8, 196, c_width - 16, font12, c_muted, "OK: all turns   Hold OK: map, recalculate, end");
 }
 
 /**
@@ -1022,11 +1022,11 @@ void KeyboardView_320x240::openRouteGo(void)
         items.push_back("A waypoint");
         values.push_back(1);
     }
-    items.push_back("A saved route");
+    items.push_back("Saved route");
     values.push_back(2);
-    items.push_back(planStops.empty() ? "Plan a route of several stops" : "The route being planned");
+    items.push_back(planStops.empty() ? "Plan a route with several stops" : "Current route plan");
     values.push_back(3);
-    openPicker(Setting::RouteGo, "Navigate to", std::move(items), std::move(values), -1, "A node: hold OK on it in the list");
+    openPicker(Setting::RouteGo, "Navigate to", std::move(items), std::move(values), -1, "For a node, hold OK on it in the list");
 }
 
 /**
@@ -1055,11 +1055,11 @@ void KeyboardView_320x240::openPlan(void)
             items.push_back("Add a stop: a waypoint");
             values.push_back(2);
         }
-        items.push_back("Add a stop: where I am");
+        items.push_back("Add a stop: current position");
         values.push_back(3);
     }
     if (!planStops.empty()) {
-        items.push_back(planName.empty() ? "Save" : "Save under another name");
+        items.push_back(planName.empty() ? "Save" : "Save as");
         values.push_back(6);
     }
     if (!planName.empty()) {
@@ -1096,7 +1096,7 @@ void KeyboardView_320x240::openPlans(void)
     items.push_back("New route");
     values.push_back(c_planNew);
     openPicker(Setting::RoutePlans, "Saved routes", std::move(items), std::move(values), -1,
-               planFiles.empty() ? "None yet: plan one here, or send one from the page" : "");
+               planFiles.empty() ? "None yet. Plan one here, or send one from the web page" : "");
 }
 
 /**
@@ -1170,9 +1170,9 @@ bool KeyboardView_320x240::routeEdit(Setting what, const std::string &text, uint
     case Setting::RouteCoordinates: {
         Stop stop{};
         if (!parseCoordinates(text, stop.latitude, stop.longitude)) {
-            toast("Not coordinates. Like: 44.2601, -72.5754", 3000);
+            toast("Invalid coordinates. Example: 44.2601, -72.5754", 3000);
             openEditor(Setting::RouteCoordinates, planAdding ? "Coordinates of the stop" : "Coordinates", text, 40, "44.2601, -72.5754",
-                       "Latitude, longitude: degrees with a point");
+                       "Latitude, longitude in decimal degrees");
             return true;
         }
         stop.name = coordinateText(stop.latitude, stop.longitude);
@@ -1180,7 +1180,7 @@ bool KeyboardView_320x240::routeEdit(Setting what, const std::string &text, uint
         if (planAdding) {
             char name[16];
             snprintf(name, sizeof(name), "Stop %u", (unsigned)planStops.size() + 1);
-            openEditor(Setting::RouteStopName, "Name the stop", name, 24, "Name", stop.name.c_str());
+            openEditor(Setting::RouteStopName, "Stop name", name, 24, "Name", stop.name.c_str());
         } else {
             openPicker(Setting::RouteMode, stop.name.c_str(), {"By road, driving", "On foot, roads and trails"}, {0, 1});
         }
@@ -1193,17 +1193,17 @@ bool KeyboardView_320x240::routeEdit(Setting what, const std::string &text, uint
         if (planStops.size() < c_maxStops)
             planStops.push_back(routeChosen);
         if (!planName.empty() && !planSave())
-            toast("It could not be saved: is the card in?");
+            toast("Could not save. Check the SD card");
         openPlan();
         return true;
     }
     case Setting::RoutePlanName: {
         const std::string name = fileName(text);
         if (name.empty()) {
-            toast("A name of letters and digits");
+            toast("Use letters and digits");
         } else {
             planName = name;
-            toast(planSave() ? "Route saved" : "It could not be saved: is the card in?");
+            toast(planSave() ? "Route saved" : "Could not save. Check the SD card");
         }
         openPlan();
         return true;
@@ -1239,7 +1239,7 @@ void KeyboardView_320x240::routeCommand(const std::string &raw)
     switch (line[0]) {
     case 'D': {
         if (!place(stop, after)) {
-            toast("The page sent a destination that is none");
+            toast("The web page sent an invalid destination");
             break;
         }
         uint8_t mode = 0;
@@ -1251,7 +1251,7 @@ void KeyboardView_320x240::routeCommand(const std::string &raw)
         ILOG_INFO("route: a destination from the page");
         closeMenu();
         navigateTo(stop.latitude, stop.longitude, stop.name, mode, 0);
-        toast(("From the page: to " + stop.name).c_str(), 3000);
+        toast(("From the web page: to " + stop.name).c_str(), 3000);
         break;
     }
     case 'R':
@@ -1265,19 +1265,19 @@ void KeyboardView_320x240::routeCommand(const std::string &raw)
             stop.name = after.empty() ? "Stop " + std::to_string(planStops.size() + 1) : after;
             planStops.push_back(stop);
         } else {
-            toast("The page sent a stop that is none: left out", 3000);
+            toast("The web page sent an invalid stop, which was skipped", 3000);
         }
         break;
     case 'G':
     case 'K': {
         if (planStops.empty()) {
-            toast("The page sent a route without stops");
+            toast("The web page sent a route without stops");
             break;
         }
         const bool saved = planName.empty() || planSave();
         ILOG_INFO("route: %u stops from the page", (unsigned)planStops.size());
         char buf[64];
-        snprintf(buf, sizeof(buf), "From the page: a route of %u stops%s", (unsigned)planStops.size(), saved ? "" : ", not saved");
+        snprintf(buf, sizeof(buf), "From the web page: route with %u stops%s", (unsigned)planStops.size(), saved ? "" : ", not saved");
         if (line[0] == 'G') {
             closeMenu();
             openApp(App::Navigate);

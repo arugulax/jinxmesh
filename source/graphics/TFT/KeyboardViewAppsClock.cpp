@@ -122,7 +122,7 @@ void KeyboardView_320x240::stopwatchSplit(void)
     if (!stopwatchRunning)
         return;
     if (splits.size() >= c_maxSplits) {
-        toast("99 splits are the most");
+        toast("Limit of 99 splits reached");
         return;
     }
     const uint32_t total = stopwatchNow();
@@ -168,7 +168,7 @@ bool KeyboardView_320x240::stopwatchSave(void)
     const std::string path = buf;
     std::unique_ptr<IFile> file = storage->open(path.c_str(), OpenMode::Write);
     if (!file) {
-        toast("Cannot write to the card");
+        toast("Cannot write to the SD card");
         return false;
     }
     std::string out = "split,lap_s,total_s,clock,lat,lon,trip_m\n";
@@ -190,7 +190,7 @@ bool KeyboardView_320x240::stopwatchSave(void)
         out += buf;
     }
     if (file->write(out.data(), (uint32_t)out.size()) != (int32_t)out.size()) {
-        toast("Cannot write to the card");
+        toast("Cannot write to the SD card");
         return false;
     }
     toast(("Saved as " + path.substr(path.rfind('/') + 1)).c_str(), 4000);
@@ -365,7 +365,7 @@ void KeyboardView_320x240::clockActivate(void)
         const uint32_t length = typedLength(timerEntry);
         timerEntry.clear();
         if (!length) {
-            toast("Type a length, such as 500 for 5:00");
+            toast("Enter a duration, such as 500 for 5:00");
             return;
         }
         prefs.timerLength = length;
@@ -380,10 +380,10 @@ void KeyboardView_320x240::clockActivate(void)
 void KeyboardView_320x240::clockHold(void)
 {
     if (app == App::Stopwatch) {
-        openPicker(Setting::StopwatchMenu, "Stopwatch", {"Reset", "Save the splits to the card", "Clear the splits"}, {0, 1, 2});
+        openPicker(Setting::StopwatchMenu, "Stopwatch", {"Reset", "Save splits to SD card", "Clear splits"}, {0, 1, 2});
         return;
     }
-    openPicker(Setting::TimerMenu, "Timer", {"Reset", prefs.timerRepeat ? "Repeat: on" : "Repeat: off", "Change the length"},
+    openPicker(Setting::TimerMenu, "Timer", {"Reset", prefs.timerRepeat ? "Repeat: on" : "Repeat: off", "Change duration"},
                {0, 1, 2});
 }
 
@@ -430,8 +430,8 @@ bool KeyboardView_320x240::clockPick(Setting what, uint32_t value, uint32_t)
                 items.push_back(lengthText(prefs.timerLength) + "  (last used)");
                 values.push_back(prefs.timerLength);
             }
-            openPicker(Setting::TimerLength, "Length of the timer", std::move(items), std::move(values), current,
-                       "Or type it on the timer: 500 is 5:00");
+            openPicker(Setting::TimerLength, "Timer duration", std::move(items), std::move(values), current,
+                       "Or type it on the timer screen: 500 is 5:00");
         }
         return true;
     case Setting::TimerLength:
@@ -485,7 +485,7 @@ void KeyboardView_320x240::renderStopwatch(void)
                    index == fastest);
     }
     if (splits.empty())
-        label(content, 8, top + 40, c_width - 16, font14, c_muted, "Space or Right takes a split", LV_TEXT_ALIGN_CENTER);
+        label(content, 8, top + 40, c_width - 16, font14, c_muted, "Space or Right: record a split", LV_TEXT_ALIGN_CENTER);
     listScrollbar(content, top, splitsTop, splits.size(), c_splitRows, c_settingHeight);
     label(content, 8, 196, c_width - 16, font12, c_focusMuted,
           stopwatchRunning ? "OK: stop   Space: split   Hold OK: more" : "OK: start   Hold OK: reset, save",
@@ -513,7 +513,7 @@ void KeyboardView_320x240::renderTimer(void)
     }
     const int32_t left = std::max<int32_t>(0, timerLeft());
     const bool typing = !timerRunning && !timerEntry.empty();
-    const char *state = timerRunning ? "Running" : typing ? "New length" : timerPaused ? "Paused" : "Ready";
+    const char *state = timerRunning ? "Running" : typing ? "New duration" : timerPaused ? "Paused" : "Ready";
     label(content, 8, 6, 150, font12, timerRunning || typing ? c_focus : c_muted, state);
     // rounded up, so that it shows 0:00 only when it is over
     const std::string shown = typing ? lengthText(typedLength(timerEntry)) : stopwatchText((uint32_t)left + 999, false);
@@ -532,12 +532,12 @@ void KeyboardView_320x240::renderTimer(void)
     settingRow(content, 100, false, buf, prefs.timerRepeat ? "Repeats" : "Once", false);
     if (timerRounds) {
         snprintf(buf, sizeof(buf), "%u", (unsigned)timerRounds);
-        settingRow(content, 100 + c_settingHeight, false, "Rounds done", buf, false);
+        settingRow(content, 100 + c_settingHeight, false, "Completed rounds", buf, false);
     }
-    label(content, 8, 172, c_width - 16, font12, c_muted, silent() ? "Sound is off: the notice and the light only" : "",
+    label(content, 8, 172, c_width - 16, font12, c_muted, silent() ? "Sound is off: visual alert only" : "",
           LV_TEXT_ALIGN_CENTER);
     label(content, 8, 196, c_width - 16, font12, c_focusMuted,
-          timerRunning ? "OK: pause   Hold OK: more" : typing ? "OK: start   Del: correct" : "OK: start   Digits: new length   Hold OK: more",
+          timerRunning ? "OK: pause   Hold OK: more" : typing ? "OK: start   Del: correct" : "OK: start   Digits: duration   Hold OK: more",
           LV_TEXT_ALIGN_CENTER);
 }
 

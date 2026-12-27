@@ -448,7 +448,8 @@ class KeyboardView_320x240 : public MeshtasticView
         size_t caret = 0; // byte offset into text
         size_t maxLen = 0;
         std::string placeholder;
-        bool secret = false;    // a password: stars, and only the letter typed last can be read for a moment
+        bool secret = false;    // a password: Up or Down hides it and shows it again
+        bool stars = false;     // hidden: stars, and only the letter typed last can be read for a moment
         bool peek = false;      // that letter is on show
         uint32_t peekStart = 0; // since when
         std::vector<std::string> lines;

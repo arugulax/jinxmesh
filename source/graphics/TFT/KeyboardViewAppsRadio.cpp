@@ -135,7 +135,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::radioRows(vo
         }
         count("Packets sent", localStats.num_packets_tx);
         count("Packets received", localStats.num_packets_rx);
-        count("Received bad", localStats.num_packets_rx_bad);
+        count("Receive errors", localStats.num_packets_rx_bad);
         count("Duplicates heard", localStats.num_rx_dupe);
         count("Relayed", localStats.num_tx_relay);
         count("Relays canceled", localStats.num_tx_relay_canceled);
@@ -147,7 +147,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::radioRows(vo
                  (unsigned)(localStats.heap_total_bytes / 1024));
         rows.push_back({Setting::None, "Free memory", buf});
     }
-    rows.push_back({Setting::None, "Heard directly", heard.empty() ? "Nobody yet" : "newest first"});
+    rows.push_back({Setting::None, "Heard directly", heard.empty() ? "None yet" : "newest first"});
     for (auto it = heard.rbegin(); it != heard.rend(); ++it) {
         char time[12] = "";
         if (validTime(it->time))
@@ -188,7 +188,7 @@ void KeyboardView_320x240::radioActivate(void)
         return;
     statsAsked = lv_tick_get();
     controller->requestLocalStats();
-    toast("Asked the radio for its counters");
+    toast("Requesting counters from the radio");
 }
 
 void KeyboardView_320x240::renderRadio(void)

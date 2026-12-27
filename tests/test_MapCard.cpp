@@ -57,7 +57,7 @@ TEST_CASE("Map card: what is there")
     const auto sets = mapcard::sets(card.storage, {"/maps/contours/us-vt-contours.pmtiles"});
     CHECK(sets.size() == 6);
     REQUIRE(named(sets, "m9"));
-    CHECK(named(sets, "m9")->kind == "loose tiles");
+    CHECK(named(sets, "m9")->kind == "individual tiles");
     CHECK(named(sets, "m9")->style);
     CHECK(named(sets, "osm")->bytes == 0);
     CHECK(named(sets, "barre")->kind == "vector map");

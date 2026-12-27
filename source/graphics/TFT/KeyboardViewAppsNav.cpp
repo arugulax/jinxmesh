@@ -114,7 +114,7 @@ void KeyboardView_320x240::positionAge(uint32_t nodeNum, uint32_t lastHeard, cha
     else if (brief) // a list row has room for ten characters: "fix" marks an age that is the position's own
         snprintf(buf, len, "%s%s", known ? "fix " : "", age);
     else if (!strcmp(age, "now"))
-        snprintf(buf, len, known ? "Position just in" : "Heard just now");
+        snprintf(buf, len, known ? "Position just received" : "Heard just now");
     else
         snprintf(buf, len, known ? "Position %s old" : "Heard %s ago", age);
 }
@@ -250,7 +250,7 @@ void KeyboardView_320x240::renderNearby(void)
         top += c_filterHeight;
     }
     if (list.empty()) {
-        emptyNote(content, nearbyFilter.empty() ? "No node has shared a position" : "No node matches");
+        emptyNote(content, nearbyFilter.empty() ? "No nodes have shared a position" : "No matching nodes");
         return;
     }
     auto it = std::find_if(list.begin(), list.end(), [this](const Near &near) { return near.node->id == nearbyFocus; });
@@ -266,7 +266,7 @@ void KeyboardView_320x240::renderNearby(void)
     const size_t rows = (height - top - 2 - c_hintHeight) / c_rowHeight;
     nearbyTop = scrollTop(nearbyTop, focus, list.size(), rows);
     label(content, 8, height - c_hintHeight, c_width - 16, font12, c_focusHint,
-          prefs.nearbyVectors ? "Lines need a GPS fix" : "Right: lines   OK: pointer", LV_TEXT_ALIGN_CENTER);
+          prefs.nearbyVectors ? "Lines require a GPS fix" : "Right: lines   OK: pointer", LV_TEXT_ALIGN_CENTER);
 
     for (size_t i = nearbyTop; i < list.size() && i < nearbyTop + rows; i++) {
         const Near &near = list[i];
@@ -426,7 +426,7 @@ void KeyboardView_320x240::renderPointer(void)
 {
     const NodeRecord *node = pointerPlace ? nullptr : nodeStore.find(pointerNode);
     if (!pointerPlace && (!node || !node->position.hasCoordinates())) {
-        emptyNote(content, "This node has no position any more");
+        emptyNote(content, "This node no longer has a position");
         return;
     }
     Near near;
@@ -533,7 +533,7 @@ void KeyboardView_320x240::renderPointer(void)
             label(content, left, 134, width, font12, c_muted, ("In " + town).c_str());
     }
     label(content, left, 150, width, font12, c_muted, "Straight line");
-    label(content, left, 166, width, font12, turning ? c_blue : c_muted, turning ? "Turns with you" : "North is up");
+    label(content, left, 166, width, font12, turning ? c_blue : c_muted, turning ? "Heading up" : "North up");
     label(content, 8, 196, c_width - 16, font12, c_focusMuted, node ? "OK: node menu   Back: list" : "OK: show on the map   Back", LV_TEXT_ALIGN_CENTER);
 }
 
@@ -562,7 +562,7 @@ KeyboardView_320x240::TileView KeyboardView_320x240::nearbyTile(void) const
     }
     if (!closest) {
         view.value = "--";
-        view.sub = "No node with a position";
+        view.sub = "No nodes with a position";
         return view;
     }
     char buf[16];

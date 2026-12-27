@@ -345,7 +345,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         rows.push_back({Setting::HopLimit, "Hop limit", buf});
         rows.push_back({Setting::TxEnabled, "Transmit", lora.tx_enabled ? "On" : "Off, listening only", 0, !lora.tx_enabled});
         if (noRegion) {
-            rows.push_back({Setting::Slot, "Frequency slot", "Needs a region"});
+            rows.push_back({Setting::Slot, "Frequency slot", "Requires a region"});
         } else {
             const uint32_t slot = activeSlot();
             if (lora.channel_num)
@@ -427,7 +427,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         rows.push_back(
             {Setting::PositionInterval, "Share every",
              hasPosition ? durationName(position.position_broadcast_secs ? position.position_broadcast_secs : 900) : ""});
-        rows.push_back({Setting::SendPosition, "Announce me now", mcBuild() || rnsBuild() ? "Sends a ping" : "Sends my node info"});
+        rows.push_back({Setting::SendPosition, "Announce now", mcBuild() || rnsBuild() ? "Sends a ping" : "Sends my node info"});
         const NodeRecord *own = nodeStore.find(ownNode);
         if (own && own->position.hasCoordinates())
             snprintf(buf, sizeof(buf), "%.5f, %.5f", own->position.latitude * 1e-7, own->position.longitude * 1e-7);
@@ -554,7 +554,7 @@ void KeyboardView_320x240::renderSettings(void)
 {
     const std::vector<SettingRow> rows = settingRows(page);
     if (rows.empty()) {
-        emptyNote(content, "Not loaded from the radio yet");
+        emptyNote(content, "Not yet loaded from the radio");
         return;
     }
     settingFocus = std::min(settingFocus, rows.size() - 1);
@@ -589,11 +589,11 @@ void KeyboardView_320x240::renderTakeover(void)
             }
             char hint[64];
             if (chooserHeld) {
-                snprintf(hint, sizeof(hint), "OK: start on %s", names[chooserPick]);
+                snprintf(hint, sizeof(hint), "OK: start %s", names[chooserPick]);
             } else {
                 const uint32_t total = splashHold ? splashHold : 5000;
                 chooserShown = (total - std::min(total, splashSeen) + 999) / 1000;
-                snprintf(hint, sizeof(hint), "Starts on %s in %u s \xc2\xb7 arrows pick, OK", names[chooserPick],
+                snprintf(hint, sizeof(hint), "Starting %s in %u s \xc2\xb7 arrows: change", names[chooserPick],
                          (unsigned)chooserShown);
             }
             label(panel, 0, y + 40, c_width, font12, c_focusMuted, hint, LV_TEXT_ALIGN_CENTER);
@@ -622,17 +622,17 @@ void KeyboardView_320x240::renderTakeover(void)
     if (pairing) {
         snprintf(buf, sizeof(buf), "%.3s %.3s", pairingPin, pairingPin + 3);
         label(panel, 0, 64, c_width, font20, c_focus, buf, LV_TEXT_ALIGN_CENTER);
-        label(panel, 0, 96, c_width, font12, c_muted, "A phone is pairing: enter this PIN there", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 96, c_width, font12, c_muted, "A phone is pairing. Enter this PIN on the phone", LV_TEXT_ALIGN_CENTER);
     } else if (oneTime) {
         label(panel, 0, 64, c_width, font12, c_muted, "Pair in the Meshtastic app", LV_TEXT_ALIGN_CENTER);
-        label(panel, 0, 82, c_width, font12, c_muted, "The PIN shows here while a phone pairs", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 82, c_width, font12, c_muted, "The PIN is shown here during pairing", LV_TEXT_ALIGN_CENTER);
     } else if (bluetooth.mode == meshtastic_Config_BluetoothConfig_PairingMode_NO_PIN) {
-        label(panel, 0, 64, c_width, font12, c_muted, "Any phone can pair: no PIN is asked for", LV_TEXT_ALIGN_CENTER);
-        label(panel, 0, 130, c_width, font12, c_focusMuted, "OK: ask for a new PIN at every pairing", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 64, c_width, font12, c_muted, "Any phone can pair without a PIN", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 130, c_width, font12, c_focusMuted, "OK: require a new PIN for each pairing", LV_TEXT_ALIGN_CENTER);
     } else {
-        label(panel, 0, 64, c_width, font12, c_muted, "Pairing asks for a fixed PIN", LV_TEXT_ALIGN_CENTER);
-        label(panel, 0, 82, c_width, font12, c_muted, "It is stored in the radio and not shown here", LV_TEXT_ALIGN_CENTER);
-        label(panel, 0, 130, c_width, font12, c_focusMuted, "OK: a new PIN at every pairing instead", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 64, c_width, font12, c_muted, "Pairing requires a fixed PIN", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 82, c_width, font12, c_muted, "The PIN is stored in the radio and not shown here", LV_TEXT_ALIGN_CENTER);
+        label(panel, 0, 130, c_width, font12, c_focusMuted, "OK: use a new PIN for each pairing instead", LV_TEXT_ALIGN_CENTER);
     }
     label(panel, 0, 150, c_width, font12, c_focusMuted, "Hold OK: turn Bluetooth off", LV_TEXT_ALIGN_CENTER);
     label(panel, 0, 170, c_width, font12, c_focusMuted, "Back: close", LV_TEXT_ALIGN_CENTER);
@@ -643,7 +643,7 @@ void KeyboardView_320x240::renderTakeover(void)
 bool KeyboardView_320x240::loaded(bool has)
 {
     if (!has)
-        toast("Not loaded from the radio yet");
+        toast("Not yet loaded from the radio");
     return has;
 }
 
@@ -711,13 +711,13 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         if (!loaded(hasDevice))
             break;
         openPicker(Setting::NotifySound, "Sound for a new message", {c_notifyNames[0], c_notifyNames[1], c_notifyNames[2]}, {},
-                   notifyOf(device.buzzer_mode), "Muted channels stay quiet in every mode");
+                   notifyOf(device.buzzer_mode), "Muted channels are silent in every mode");
         break;
     case Setting::SystemSounds:
         if (!loaded(hasDevice))
             break;
         openPicker(Setting::SystemSounds, "System sounds", {"On", "Off"}, {1, 0}, systemOf(device.buzzer_mode) ? 0 : 1,
-                   "The start and shutdown tunes, GPS on and off, key sounds");
+                   "Startup, shutdown, GPS, and key sounds");
         break;
     case Setting::AlertTone: {
         for (int i = 0; i < numRingtones; i++)
@@ -727,7 +727,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         for (size_t i = 0; i < pickTones.size(); i++)
             add(pickTones[i], (uint32_t)(numRingtones + i), current < 0 && !alertTone.empty() && alertTone == tuneText(pickTones[i]));
         openPicker(Setting::AlertTone, "Notification tone", std::move(items), std::move(values), current,
-                   "For a new message. You hear each as you move");
+                   "For new messages. Each tone plays when selected");
         break;
     }
     case Setting::ToneDirect:
@@ -741,7 +741,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         pickTones = ownTones();
         for (size_t i = 0; i < pickTones.size(); i++)
             add(pickTones[i], (uint32_t)(numRingtones + 1 + i), now == pickTones[i]);
-        openPicker(row.id, row.title.c_str(), std::move(items), std::move(values), current, "You hear each as you move");
+        openPicker(row.id, row.title.c_str(), std::move(items), std::move(values), current, "Each tone plays when selected");
         break;
     }
     case Setting::ScreenSound:
@@ -770,7 +770,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             add(buf, r, region == lora.region);
         }
         openPicker(Setting::Region, "Region", std::move(items), std::move(values), current,
-                   "Pick where you are: it sets the legal band");
+                   "Select your location to set the legal frequency band");
         break;
     case Setting::Preset: {
         if (!loaded(hasLora))
@@ -789,7 +789,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         }
         add("Custom", c_customPreset, !lora.use_preset);
         openPicker(Setting::Preset, "Modem preset", std::move(items), std::move(values), current,
-                   "Everyone on the mesh needs the same one");
+                   "Must match on every node in the mesh");
         break;
     }
     case Setting::Bandwidth:
@@ -811,7 +811,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             add(buf, sf, sf == lora.spread_factor);
         }
         openPicker(Setting::SpreadFactor, "Spread factor", std::move(items), std::move(values), current,
-                   "Higher reaches further and is slower");
+                   "Higher values increase range and reduce speed");
         break;
     case Setting::CodingRate:
         if (!loaded(hasLora))
@@ -831,7 +831,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             break;
         }
         if (count > c_slotPickerMax) {
-            snprintf(buf, sizeof(buf), "1 to %u, 0 picks it automatically", (unsigned)count);
+            snprintf(buf, sizeof(buf), "1 to %u; 0 selects automatically", (unsigned)count);
             openEditor(Setting::Slot, "Frequency slot", lora.channel_num ? std::to_string(lora.channel_num) : "", 4, "0", buf);
             break;
         }
@@ -860,7 +860,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             add(buf, slot, slot == lora.channel_num);
         }
         openPicker(Setting::Slot, "Frequency slot", std::move(items), std::move(values), current,
-                   lora.override_frequency > 0.0f ? "The override frequency wins over the slot"
+                   lora.override_frequency > 0.0f ? "The override frequency takes priority over the slot"
                                                   : "By channel name: the slot follows the primary channel");
         break;
     }
@@ -871,7 +871,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             snprintf(buf, sizeof(buf), "%.3f", lora.override_frequency);
         else
             buf[0] = '\0';
-        openEditor(Setting::OverrideFrequency, "Override frequency in MHz", buf, 9, "Off", "Empty turns it off");
+        openEditor(Setting::OverrideFrequency, "Override frequency in MHz", buf, 9, "Off", "Leave empty to turn off");
         break;
     case Setting::TxPower:
         if (!loaded(hasLora))
@@ -884,7 +884,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             add(buf, power, (int)power == lora.tx_power);
         }
         openPicker(Setting::TxPower, "Transmit power", std::move(items), std::move(values), current,
-                   "The radio caps it at what the region allows");
+                   "Limited by the radio to the regional maximum");
         break;
     case Setting::HopLimit:
         if (!loaded(hasLora))
@@ -908,10 +908,10 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
     case Setting::AddChannel:
         // not before the radio has sent its channels: the first free slot would be one that is only not here yet
         if (std::none_of(channelInfo.begin(), channelInfo.end(), [](const ChannelInfo &info) { return info.primary; })) {
-            toast("The radio has not sent its channels yet");
+            toast("Channels have not been received from the radio yet");
             break;
         }
-        openEditor(Setting::ChannelName, "New channel", "", mcBuild() ? 31 : sizeof(channels[0].settings.name) - 1, "Name", "Next: pick its key",
+        openEditor(Setting::ChannelName, "New channel", "", mcBuild() ? 31 : sizeof(channels[0].settings.name) - 1, "Name", "Next: select a key",
                    UINT32_MAX);
         break;
 
@@ -922,14 +922,14 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
     case Setting::ShortName:
         if (loaded(hasOwnUser))
             openEditor(Setting::ShortName, "Short name", ownUser.short_name, sizeof(ownUser.short_name) - 1, "Abcd",
-                       "Up to 4 letters, shown on maps and lists");
+                       "Up to 4 characters, shown on maps and in lists");
         break;
     case Setting::Role:
         if (!loaded(hasDevice))
             break;
         for (const Role &r : c_roles)
             add(r.name, r.role, r.role == device.role);
-        openPicker(Setting::Role, "Role", std::move(items), std::move(values), current, "Client suits a handheld. Restarts");
+        openPicker(Setting::Role, "Role", std::move(items), std::move(values), current, "Client is recommended for handhelds. Restarts the radio");
         break;
     case Setting::TimeZone:
         if (!loaded(hasDevice))
@@ -952,7 +952,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         for (uint32_t secs : c_timeouts)
             add(durationName(secs), secs, secs == uiConfig.screen_timeout);
         openPicker(Setting::ScreenTimeout, "Screen off after", std::move(items), std::move(values), current,
-                   "Any key turns it back on");
+                   "Press any key to turn it back on");
         break;
     case Setting::Units:
         if (loaded(hasDisplay))
@@ -976,7 +976,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         openPicker(Setting::Gps, "GPS",
                    confirmItems(position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED ? "Turn GPS off"
                                                                                                       : "Turn GPS on"),
-                   {0, 1}, -1, "The radio restarts to apply it");
+                   {0, 1}, -1, "Restarts the radio");
         break;
     case Setting::PositionInterval:
         if (!loaded(hasPosition))
@@ -984,7 +984,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         for (uint32_t secs : c_intervals)
             add(durationName(secs), secs, secs == (position.position_broadcast_secs ? position.position_broadcast_secs : 900));
         openPicker(Setting::PositionInterval, "Share position every", std::move(items), std::move(values), current,
-                   "The radio restarts to apply it");
+                   "Restarts the radio");
         break;
     case Setting::SendPosition:
         controller->sendPing();
@@ -1009,7 +1009,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             }
         } else {
             lines.push_back("No fix yet.");
-            lines.push_back("A first fix needs open sky and can take");
+            lines.push_back("A first fix requires open sky and can take");
             lines.push_back("a few minutes.");
             if (noMeshtasticRegion())
                 lines.push_back("The GPS stays off until a region is set.");
@@ -1026,7 +1026,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
             break;
         }
         openPicker(Setting::Bluetooth, "Bluetooth", confirmItems("Turn Bluetooth on"), {0, 1}, -1,
-                   "For the phone app. The radio restarts");
+                   "For the phone app. Restarts the radio");
         break;
 
     case Setting::Reboot:
@@ -1036,22 +1036,22 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         openPicker(Setting::Shutdown, "Shut down?", confirmItems("Shut down"), {0, 1});
         break;
     case Setting::ResetNodes:
-        openPicker(Setting::ResetNodes, "Forget all nodes?", confirmItems("Reset the node list"), {0, 1}, -1,
-                   "Nodes come back as they are heard. Restarts");
+        openPicker(Setting::ResetNodes, "Reset the node list?", confirmItems("Reset the node list"), {0, 1}, -1,
+                   "Nodes return as they are heard. Restarts the radio");
         break;
     case Setting::ClearChats:
         openPicker(Setting::ClearChats, "Delete all messages?", confirmItems("Clear all chats"), {0, 1});
         break;
     case Setting::FactoryReset:
         openPicker(Setting::FactoryReset, "Erase all settings?", confirmItems("Factory reset"), {0, 1}, -1,
-                   "Region, channels and keys are lost");
+                   "Region, channels, and keys will be erased");
         break;
     case Setting::About: {
         std::vector<std::string> lines;
         if (unifiedBuild()) {
             lines.push_back("JinxMesh Unified Edition");
-            lines.push_back(rnsBuild() ? "On Reticulum now; the start screen switches" : mcBuild() ? "On MeshCore now; the start screen switches"
-                                                                                                : "On Meshtastic now; the start screen switches");
+            lines.push_back(rnsBuild() ? "Running Reticulum; change on the start screen" : mcBuild() ? "Running MeshCore; change on the start screen"
+                                                                                                : "Running Meshtastic; change on the start screen");
         } else {
             lines.push_back(rnsBuild() ? "JinxMesh for Reticulum" : mcBuild() ? "JinxMesh for MeshCore" : "JinxMesh for Meshtastic");
             lines.push_back(rnsBuild() ? "Reticulum and LXMF, keyboard first" : mcBuild() ? "MeshCore, keyboard first" : "Meshtastic, keyboard first");
@@ -1157,7 +1157,7 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
     case Setting::TxEnabled:
         lora.tx_enabled = value != 0;
         sendLora();
-        toast(value ? "Transmitting again" : "Listening only");
+        toast(value ? "Transmitting enabled" : "Listening only");
         break;
 
     case Setting::ChannelMenu: {
@@ -1172,20 +1172,20 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             openEditor(Setting::ChannelName, "Channel name", mcBuild() ? mcChannelName(target, ch.settings.name) : std::string(ch.settings.name),
                        mcBuild() ? 31 : sizeof(ch.settings.name) - 1, "Name",
                        ch.role == meshtastic_Channel_Role_PRIMARY ? "The name also picks the automatic slot"
-                                                                  : "Others only hear it under the same name and key",
+                                                                  : "Other nodes need the same name and key",
                        target);
             break;
         case 3:
             if (mcBuild())
                 // MeshCore: a channel is private by a key, or open to whoever knows its name (a hashtag channel)
-                openPicker(Setting::ChannelKey, ("Kind of channel: " + chatName(target)).c_str(),
-                           {"Hashtag: open by its name", "Private: new random key", "Private: type a key"}, {0, 2, 3}, -1,
+                openPicker(Setting::ChannelKey, ("Channel type: " + chatName(target)).c_str(),
+                           {"Hashtag: open by its name", "Private: new random key", "Private: enter a key"}, {0, 2, 3}, -1,
                            ch.role == meshtastic_Channel_Role_PRIMARY ? "Without a key the first channel is Public"
                                                                       : "A hashtag channel is joined by its name alone",
                            target);
             else
                 openPicker(Setting::ChannelKey, ("Key for # " + chatName(target)).c_str(),
-                           {"Default key", "New random key", "Type a key", "No encryption"}, {1, 2, 3, 0}, -1,
+                           {"Default key", "New random key", "Enter a key", "No encryption"}, {1, 2, 3, 0}, -1,
                            "Everyone on the channel needs the same key", target);
             break;
         case 4:
@@ -1194,7 +1194,7 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
         case 9:
             // as a direct message that only the chosen node can read
             if (ch.settings.psk.size <= 1)
-                toast("This channel has the default key: there is nothing private to send", 4000);
+                toast("This channel uses the default key and is not private", 4000);
             else
                 pickKeyedNode(Setting::ChannelSendNode, ("Send # " + chatName(target) + " to").c_str(), target);
             break;
@@ -1208,8 +1208,8 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             openPositionPicker((uint8_t)target);
             break;
         case 6:
-            openPicker(Setting::ChannelDelete, ("Delete # " + chatName(target) + "?").c_str(), confirmItems("Delete the channel"),
-                       {0, 1}, -1, "Its messages are deleted too", target);
+            openPicker(Setting::ChannelDelete, ("Delete # " + chatName(target) + "?").c_str(), confirmItems("Delete channel"),
+                       {0, 1}, -1, "Also deletes its messages", target);
             break;
         default:
             break;
@@ -1322,7 +1322,7 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
             const std::string &name = pickTones[value - numRingtones];
             const std::string text = tuneText(name);
             if (text.empty() || text.size() > 230) {
-                toast(text.empty() ? "That file is no tune" : "Too long for the radio (230)");
+                toast(text.empty() ? "The file is not a valid tone" : "Too long for the radio (230)");
             } else {
                 alertTone = text;
                 controller->sendConfig(text.c_str(), ownNode);
@@ -1340,7 +1340,7 @@ void KeyboardView_320x240::applyPick(Setting what, uint32_t value, uint32_t targ
         sendChannel((uint8_t)target);
         const int shared = positionChannel();
         if (value == 0)
-            toast(shared < 0 ? "Position is not shared anywhere now" : ("Not shared on # " + chatName(target)).c_str(), 3000);
+            toast(shared < 0 ? "Position is no longer shared" : ("Not shared on # " + chatName(target)).c_str(), 3000);
         else if (shared != (int)target)
             toast(("Broadcasts stay on # " + chatName((uint32_t)shared)).c_str(), 3000);
         else
@@ -1459,7 +1459,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
         char *end = nullptr;
         const unsigned long slot = strtoul(value.c_str(), &end, 10);
         if ((end && *end) || slot > count) {
-            snprintf(buf, sizeof(buf), "Slots go from 1 to %u", (unsigned)count);
+            snprintf(buf, sizeof(buf), "Enter a slot from 1 to %u", (unsigned)count);
             toast(buf);
             break;
         }
@@ -1470,7 +1470,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
         char *end = nullptr;
         const float mhz = value.empty() ? 0.0f : strtof(value.c_str(), &end);
         if ((end && *end) || !(mhz >= 0.0f)) { // also "nan", which is neither below nor above anything
-            toast("Type a frequency in MHz, such as 906.875");
+            toast("Enter a frequency in MHz, such as 906.875");
             break;
         }
         const float start = LoRaPresets::getFrequencyStart(lora.region), stop = LoRaPresets::getFrequencyEnd(lora.region);
@@ -1495,7 +1495,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
 
     case Setting::ChannelName:
         if (value.empty()) {
-            toast("Type a name first");
+            toast("Enter a name first");
             break;
         }
         if (target == UINT32_MAX) {
@@ -1506,15 +1506,15 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
                 while (!pendingName.empty() && (pendingName[0] == '#' || pendingName[0] == ' '))
                     pendingName.erase(0, 1);
                 if (pendingName.empty()) {
-                    toast("Type a name first");
+                    toast("Enter a name first");
                     break;
                 }
-                openPicker(Setting::ChannelKey, ("Kind of channel: " + pendingName).c_str(),
-                           {"Hashtag: open by its name", "Private: new random key", "Private: type a key"}, {0, 2, 3}, -1,
+                openPicker(Setting::ChannelKey, ("Channel type: " + pendingName).c_str(),
+                           {"Hashtag: open by its name", "Private: new random key", "Private: enter a key"}, {0, 2, 3}, -1,
                            "A hashtag channel is joined by its name alone", UINT32_MAX);
             } else
                 openPicker(Setting::ChannelKey, ("Key for # " + value).c_str(),
-                           {"New random key", "Default key", "Type a key", "No encryption"}, {2, 1, 3, 0}, -1,
+                           {"New random key", "Default key", "Enter a key", "No encryption"}, {2, 1, 3, 0}, -1,
                            "Random is private; share it by QR code", UINT32_MAX);
         } else if (target < c_max_channels && channels[target].role != meshtastic_Channel_Role_DISABLED) {
             meshtastic_Channel &ch = channels[target];
@@ -1539,7 +1539,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
         uint8_t key[64] = {};
         uint16_t size = 0;
         if (base64.empty() || base64.size() > 44 || !base64ToPsk(base64, key, size) || (size != 1 && size != 16 && size != 32)) {
-            toast("That is not a 16 or 32 byte base64 key", 3000);
+            toast("Invalid key: 16 or 32 bytes in base64 required", 3000);
             break;
         }
         saveChannelKey(target, key, size);
@@ -1549,7 +1549,7 @@ void KeyboardView_320x240::applyEdit(Setting what, const std::string &text, uint
     case Setting::LongName:
     case Setting::ShortName: {
         if (value.empty()) {
-            toast("Type a name first");
+            toast("Enter a name first");
             break;
         }
         meshtastic_User user = ownUser;
@@ -1824,7 +1824,7 @@ void KeyboardView_320x240::storeChannel(const meshtastic_Channel &ch)
              popup.what == Setting::ChannelSendNode || popup.what == Setting::ChannelTone ||
              popup.what == Setting::ChannelPosition)) {
             closeMenu();
-            toast("That channel changed");
+            toast("The channel has changed");
         }
     }
     const meshtastic_ChannelSettings before = channelsStored[ch.index].settings;
@@ -1929,7 +1929,7 @@ void KeyboardView_320x240::openChannelTone(uint8_t index)
     for (size_t i = 0; i < pickTones.size(); i++)
         add(pickTones[i], (uint32_t)(numRingtones + 1 + i));
     openPicker(Setting::ChannelTone, ("Sound for # " + chatName(index)).c_str(), std::move(items), std::move(values), current,
-               "You hear each as you move", index);
+               "Each tone plays when selected", index);
 }
 
 void KeyboardView_320x240::toggleMute(uint8_t index)
@@ -1957,10 +1957,10 @@ void KeyboardView_320x240::setSounds(uint8_t notify, bool system)
     if (notify == 1 && system) {
         if (hadNotify != 1) {
             system = false;
-            note = "With direct messages only the radio plays no system sounds";
+            note = "System sounds are off when only direct messages play a sound";
         } else {
             notify = 0;
-            note = "With system sounds the radio sounds for all messages";
+            note = "All messages play a sound when system sounds are on";
         }
     }
     const auto mode = notify == 1   ? meshtastic_Config_DeviceConfig_BuzzerMode_DIRECT_MSG_ONLY
@@ -2069,9 +2069,9 @@ void KeyboardView_320x240::openPositionPicker(uint8_t index)
     if (current < 0)
         current = (int32_t)items.size() - 1;
     const int shared = positionChannel();
-    std::string note = open ? "Anyone can read this channel: no finer step" : "";
+    std::string note = open ? "Anyone can read this channel; higher precision is not available" : "";
     if (shared >= 0 && shared < index)
-        note = "Broadcasts go to # " + chatName((uint32_t)shared) + ", this one answers requests";
+        note = "Broadcasts go to # " + chatName((uint32_t)shared) + "; this one responds to requests";
     openPicker(Setting::ChannelPosition, ("My position on # " + chatName(index)).c_str(), std::move(items), std::move(values),
                current, note.c_str(), index);
 }
@@ -2083,12 +2083,12 @@ void KeyboardView_320x240::saveChannelKey(uint32_t target, const uint8_t *key, s
 {
     const bool isNew = target == UINT32_MAX;
     if (isNew && std::none_of(channelInfo.begin(), channelInfo.end(), [](const ChannelInfo &info) { return info.primary; })) {
-        toast("The radio has not sent its channels yet");
+        toast("Channels have not been received from the radio yet");
         return;
     }
     // the channel a key was being picked for may have gone meanwhile (a phone, the radio)
     if (!isNew && (target >= c_max_channels || channels[target].role == meshtastic_Channel_Role_DISABLED)) {
-        toast("That channel is gone");
+        toast("The channel no longer exists");
         return;
     }
     if (isNew) {

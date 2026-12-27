@@ -306,7 +306,7 @@ uint32_t KeyboardView_320x240::tripElapsedNow(void) const
 void KeyboardView_320x240::tripToggle(void)
 {
     if (!validTime(now())) {
-        toast("The trip needs the time: wait for GPS");
+        toast("A trip requires the time. Wait for GPS");
         return;
     }
     if (tripRunning) {
@@ -332,7 +332,7 @@ void KeyboardView_320x240::tripKey(uint32_t key)
 void KeyboardView_320x240::tripHold(void)
 {
     openPicker(Setting::TripMenu, "Trip", {"Reset the trip", "Reset the odometer ...", "Send the track by Bluetooth"}, {0, 1, 2}, -1,
-               "A running trip writes its way to /apps/trip on the card");
+               "An active trip records its track to /apps/trip on the SD card");
 }
 
 extern "C" {
@@ -352,7 +352,7 @@ void KeyboardView_320x240::offerFile(const char *path)
     else if (jinxmesh_offer(path))
         toast("Sent to the connected device");
     else
-        toast("Nothing connected by Bluetooth that takes files", 3000);
+        toast("No connected Bluetooth device accepts files", 3000);
 }
 
 bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
@@ -371,7 +371,7 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
                 values.push_back(seconds);
             }
             openPicker(Setting::WardriveMode, "Wardrive mode", std::move(items), std::move(values), current,
-                       "Nodes answer a ping at most every 3 minutes");
+                       "Nodes answer a ping at most once every 3 minutes");
         } else if (value == 3) {
             // the log of now, or the folder for the other side to choose from; with the rows held so far
             wardriveFlush();
@@ -380,7 +380,7 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
             wardrivePingNow();
         } else if (value == 5) {
             if (!prefs.wardrive) {
-                toast("A mark needs the log: start logging first");
+                toast("Start logging before adding a mark");
             } else if (wardriveWrite(0, 0, 0, 5)) {
                 char text[24];
                 snprintf(text, sizeof(text), "Mark %u", (unsigned)wardriveMarks);
@@ -402,7 +402,7 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
                 values.push_back(i);
             }
             openPicker(Setting::WardriveChannel, "Ping on the channel", std::move(items), std::move(values), current,
-                       "Nodes that have the channel answer; on a public one, rarely");
+                       "Nodes on the channel answer; responses on a public channel are rare");
         }
         return true;
     }
@@ -427,11 +427,11 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
             tripElapsed = tripMoving = 0;
             tripTop = 0;
             savePrefs();
-            toast("Trip set to zero");
+            toast("Trip reset");
         } else if (value == 2) {
             offerFile(tripFile.empty() ? "/apps/trip/" : tripFile.c_str());
         } else {
-            openPicker(Setting::OdometerReset, "Set the odometer to zero?", {"No, keep it", "Yes, set it to zero"}, {0, 1}, 0,
+            openPicker(Setting::OdometerReset, "Reset the odometer?", {"Cancel", "Reset"}, {0, 1}, 0,
                        tripDistance(odometerMeters, imperialUnits()).c_str());
         }
         return true;
@@ -440,7 +440,7 @@ bool KeyboardView_320x240::tripPick(Setting what, uint32_t value, uint32_t)
         if (value == 1) {
             odometerMeters = 0;
             savePrefs();
-            toast("Odometer set to zero");
+            toast("Odometer reset");
         }
         return true;
     }
@@ -484,16 +484,16 @@ void KeyboardView_320x240::renderTrip(void)
         settingRow(content, top + row++ * c_settingHeight, false, name, value.c_str(), false);
     };
     line("Moving time", durationClock(tripMoving));
-    line("Average while moving", tripMoving ? speedText(tripMeters / tripMoving, imperial) : std::string("--"));
-    line("Fastest stretch", tripTop > 0 ? speedText(tripTop, imperial) : std::string("--"));
+    line("Moving average", tripMoving ? speedText(tripMeters / tripMoving, imperial) : std::string("--"));
+    line("Maximum speed", tripTop > 0 ? speedText(tripTop, imperial) : std::string("--"));
     line("Odometer", tripDistance(odometerMeters, imperial));
     const NodeRecord *own = nodeStore.find(ownNode);
-    const char *note = !own || !own->position.hasCoordinates() ? "No GPS fix: nothing is counted"
-                                                              : "Counts from fix to fix, about one a minute";
+    const char *note = !own || !own->position.hasCoordinates() ? "No GPS fix: distance is not recorded"
+                                                              : "Updated from GPS about once a minute";
     label(content, 8, 168, c_width - 16, font12, own && own->position.hasCoordinates() ? c_muted : c_focus, note,
           LV_TEXT_ALIGN_CENTER);
     label(content, 8, 196, c_width - 16, font12, c_focusMuted,
-          tripRunning ? "OK: pause   Hold OK: reset" : started ? "OK: go on   Hold OK: reset" : "OK: start   Hold OK: reset",
+          tripRunning ? "OK: pause   Hold OK: reset" : started ? "OK: continue   Hold OK: reset" : "OK: start   Hold OK: reset",
           LV_TEXT_ALIGN_CENTER);
 }
 
@@ -553,7 +553,7 @@ void KeyboardView_320x240::wardriveFailed(void)
         return;
     wardriveFailures = 0;
     held.clear(); // what is held cannot be written either
-    wardriveStop("Stopped: cannot write to the card");
+    wardriveStop("Stopped: cannot write to the SD card");
 }
 
 namespace
@@ -606,7 +606,7 @@ bool KeyboardView_320x240::wardriveFlush(void)
         LogCard card{*storage};
         written = writeHeld(held, card, c_logHeader);
         if (!written)
-            wardriveNote = "Cannot write to the card";
+            wardriveNote = "Cannot write to the SD card";
     }
     if (!written) {
         held.failed = true;
@@ -646,7 +646,7 @@ void KeyboardView_320x240::wardriveTask(void)
             if (info.statsValid)
                 wardriveFreeMb = (uint32_t)(info.free / (1024 * 1024));
             if (info.statsValid && wardriveFreeMb < c_minFreeMb) {
-                wardriveStop("Stopped: less than 50 MB free on the card");
+                wardriveStop("Stopped: less than 50 MB free on the SD card");
                 return;
             }
         }
@@ -685,7 +685,7 @@ void KeyboardView_320x240::wardriveTown(void)
 void KeyboardView_320x240::wardrivePingNow(void)
 {
     if (demoData) {
-        toast("Not with the sample mesh");
+        toast("Not available with the sample mesh");
         return;
     }
     const bool busy = hasAirtime && channelUse > c_busyChannel;
@@ -698,10 +698,10 @@ void KeyboardView_320x240::wardrivePingNow(void)
         wardriveWrite(0, 0, 0, sent ? 2 : 3);
     if (sent)
         toast(("Ping sent on # " + chatName(wardrivePingChannel()) +
-               (!mcBuild() && !rnsBuild() && publicKey(wardrivePingChannel()) ? " (public: few answer)" : ""))
+               (!mcBuild() && !rnsBuild() && publicKey(wardrivePingChannel()) ? " (public: few responses)" : ""))
                   .c_str());
     else
-        toast(!jinxmesh_ping ? "This radio cannot ping" : busy ? "No ping: the channel is busy" : "No ping: no position yet", 3000);
+        toast(!jinxmesh_ping ? "This radio cannot ping" : busy ? "Ping not sent: the channel is busy" : "Ping not sent: no position yet", 3000);
     dirty = true;
 }
 
@@ -806,7 +806,7 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
         row += std::to_string(wardriveMarks + 1);
     row += "\n";
     if (!held.add(path, row, lv_tick_get())) {
-        wardriveNote = held.text ? "Rows dropped: the card is too slow" : "No memory for the log";
+        wardriveNote = held.text ? "Rows skipped: the SD card is too slow" : "Not enough memory for the log";
         return false;
     }
     if (event == 5)
@@ -820,10 +820,10 @@ bool KeyboardView_320x240::wardriveWrite(uint32_t nodeNum, int32_t rssi, float s
     else if (event == 2)
         snprintf(buf, sizeof(buf), "%s  ping sent on # %s", when, chatName(wardrivePingChannel()).c_str());
     else if (event == 3)
-        snprintf(buf, sizeof(buf), "%s  no ping: %s", when,
-                 !jinxmesh_ping ? "this radio has none" : hasAirtime && channelUse > c_busyChannel ? "channel busy" : "no position yet");
+        snprintf(buf, sizeof(buf), "%s  ping not sent: %s", when,
+                 !jinxmesh_ping ? "not supported by this radio" : hasAirtime && channelUse > c_busyChannel ? "channel busy" : "no position yet");
     else if (event == 4)
-        snprintf(buf, sizeof(buf), "%s  logging starts", when);
+        snprintf(buf, sizeof(buf), "%s  logging started", when);
     else if (event == 5)
         snprintf(buf, sizeof(buf), "%s  mark %u", when, (unsigned)wardriveMarks);
     else
@@ -840,7 +840,7 @@ void KeyboardView_320x240::wardriveStop(const char *why)
 {
     prefs.wardrive = false; // first: a failed write in here stops nothing a second time
     if (held.used && !wardriveFlush() && !*why)
-        why = "Stopped: the last rows did not reach the card";
+        why = "Stopped: the last rows could not be saved";
     held.clear();
     wardriveNote = why;
     savePrefs();
@@ -858,7 +858,7 @@ void KeyboardView_320x240::wardriveToggle(void)
         return;
     }
     if (demoData) {
-        toast("Not with the sample mesh");
+        toast("Not available with the sample mesh");
         return;
     }
     if (!ensureStorage()) {
@@ -866,14 +866,14 @@ void KeyboardView_320x240::wardriveToggle(void)
         return;
     }
     if (!validTime(now())) {
-        toast("The log needs the time: wait for GPS");
+        toast("Logging requires the time. Wait for GPS");
         return;
     }
     StorageInfo info;
     if (storage->info(info) && info.statsValid) {
         wardriveFreeMb = (uint32_t)(info.free / (1024 * 1024));
         if (wardriveFreeMb < c_minFreeMb) {
-            toast("Less than 50 MB free on the card");
+            toast("Less than 50 MB free on the SD card");
             return;
         }
     }
@@ -891,7 +891,7 @@ void KeyboardView_320x240::wardriveToggle(void)
     wardriveChecked = lv_tick_get();
     wardrivePingTick = wardrivePingSent = 0; // the first ping goes out right away
     savePrefs();
-    toast(prefs.wardrivePing ? "Logging, and pinging" : "Logging what is heard");
+    toast(prefs.wardrivePing ? "Logging with pings" : "Logging received signals");
 }
 
 /**
@@ -925,7 +925,7 @@ void KeyboardView_320x240::wardriveHold(void)
     openPicker(Setting::WardriveMenu, "Wardrive",
                {prefs.wardrive ? "Stop logging" : "Start logging", "Mode: " + pingName(prefs.wardrivePing),
                 "Ping on: # " + chatName(wardrivePingChannel()), "Ping now", "Mark this place", "Send the log by Bluetooth"},
-               {0, 1, 2, 4, 5, 3}, -1, "A ping asks who can hear this device");
+               {0, 1, 2, 4, 5, 3}, -1, "A ping checks which nodes can hear this device");
 }
 
 void KeyboardView_320x240::renderWardrive(void)
@@ -936,7 +936,7 @@ void KeyboardView_320x240::renderWardrive(void)
     label(content, 200, 10, c_width - 208, font16, c_text, buf, LV_TEXT_ALIGN_RIGHT);
     std::string state = wardriveNote;
     if (state.empty())
-        state = wardriveFile.empty() ? std::string("Writes to ") + c_logFolder + " on the card" : wardriveFile;
+        state = wardriveFile.empty() ? std::string("Writes to ") + c_logFolder + " on the SD card" : wardriveFile;
     label(content, 8, 34, c_width - 16, font12, wardriveNote.empty() ? c_muted : c_focus, state.c_str());
     if (!wardriveNodes.empty()) {
         std::string sum = std::to_string(wardriveNodes.size()) + (wardriveNodes.size() == 1 ? " node" : " nodes");
@@ -946,7 +946,7 @@ void KeyboardView_320x240::renderWardrive(void)
             sum += " · farthest " + shortName(wardriveFarNode) + " " + tripDistance(wardriveFarMeters, imperialUnits());
         label(content, 8, 50, c_width - 16, font12, c_text, sum.c_str());
     } else if (wardriveFreeMb) {
-        snprintf(buf, sizeof(buf), "%u MB free on the card", (unsigned)wardriveFreeMb);
+        snprintf(buf, sizeof(buf), "%u MB free on the SD card", (unsigned)wardriveFreeMb);
         label(content, 8, 50, c_width - 16, font12, c_muted, buf);
     }
     int32_t y = 72;
@@ -954,7 +954,7 @@ void KeyboardView_320x240::renderWardrive(void)
         label(content, 8, y + 30, c_width - 16, font14, c_muted, "Nothing logged yet", LV_TEXT_ALIGN_CENTER);
     for (auto it = wardriveLast.rbegin(); it != wardriveLast.rend(); ++it, y += 20)
         label(content, 8, y, c_width - 16, font14, it == wardriveLast.rbegin() ? c_text : c_muted, it->c_str());
-    std::string mode = "Only listens: nothing is sent for the log";
+    std::string mode = "Listen only: nothing is transmitted";
     if (prefs.wardrivePing) {
         mode = pingName(prefs.wardrivePing) + " on # " + chatName(wardrivePingChannel());
         if (wardrivePings)

@@ -348,7 +348,7 @@ void KeyboardView_320x240::chooseNetwork(void)
     if (!jinxmesh_network || chooserPick == jinxmesh_network())
         return;
     if (jinxmesh_set_network && jinxmesh_set_network(chooserPick) == 1) {
-        restartNote = std::string("Starting on ") + names[chooserPick % 3];
+        restartNote = std::string("Starting ") + names[chooserPick % 3];
         restarting = true;
         restartStart = lv_tick_get();
     } else {
@@ -562,7 +562,7 @@ void KeyboardView_320x240::activate(void)
         if (convSelect < 0 || convSelect >= (int32_t)chat.messages.size()) {
             sendDraft();
         } else if (chat.messages[convSelect].id == 0) {
-            toast("Stored without an id, cannot be quoted");
+            toast("Stored without an ID; cannot be quoted");
         } else {
             chat.replyTo = chat.messages[convSelect].id;
             convSelect = -1;
@@ -895,7 +895,7 @@ void KeyboardView_320x240::toast(const char *text, uint32_t ms)
 {
     toastText = text;
     toastStart = lv_tick_get();
-    toastTime = ms;
+    toastTime = std::max<uint32_t>(ms, (uint32_t)toastText.size() * 60); // long enough to be read
     dirty = urgent = true;
 }
 
@@ -1464,55 +1464,55 @@ std::string KeyboardView_320x240::messageState(uint32_t key, const Message &msg,
     const bool direct = key >= c_max_channels;
     // MeshCore: a channel message is put on the air and nothing comes back, not even that it was relayed
     if (!direct && mcBuild() && (msg.status == LogMessage::eHeard || msg.status == LogMessage::eAcked))
-        return brief ? "sent" : "Sent. A channel message is not confirmed: whether anyone got it is not known";
+        return brief ? "sent" : "Sent. Channel messages are not confirmed, so delivery is unknown";
     // MeshCore: nobody relays a confirmation either; a direct message is sent until the other side confirms it
     if (direct && mcBuild()) {
         if (msg.status == LogMessage::eHeard)
-            return brief ? "sent" : "Sent. Waiting for the other side to confirm it";
+            return brief ? "sent" : "Sent. Waiting for confirmation from the recipient";
         if (msg.status == LogMessage::eNoResponse)
-            return brief ? "not confirmed" : "The other side did not confirm it";
+            return brief ? "not confirmed" : "The recipient did not confirm it";
         if (msg.status == LogMessage::eFailed && msg.reason == meshtastic_Routing_Error_NOT_AUTHORIZED)
-            return brief ? "failed: needs a login" : "Failed: a repeater or room server only reads what comes after a login";
+            return brief ? "failed: login required" : "Failed: a repeater or room server requires a login";
     }
     switch (msg.status) {
     case LogMessage::eDefault:
         if (msg.requestId)
-            return brief ? "sending" : "Being sent";
-        return brief ? "sent" : "Sent; what became of it is not known";
+            return brief ? "sending" : "Sending";
+        return brief ? "sent" : "Sent; delivery status unknown";
     case LogMessage::eHeard:
         return brief ? "sent to mesh" : "Sent to the mesh: another node relayed it";
     case LogMessage::eAcked:
         if (direct)
-            return brief ? "received" : "Received: the radio of the other side confirmed it";
+            return brief ? "received" : "Delivered: confirmed by the recipient's radio";
         return brief ? "sent to mesh" : "Sent to the mesh: another node relayed it";
     case LogMessage::eNoResponse:
         if (direct)
-            return msg.heard ? (brief ? "sent to mesh, not confirmed" : "Sent to the mesh, but the other side did not confirm it")
-                             : (brief ? "not confirmed" : "The other side did not confirm it");
+            return msg.heard ? (brief ? "sent to mesh, not confirmed" : "Sent to the mesh, but not confirmed by the recipient")
+                             : (brief ? "not confirmed" : "The recipient did not confirm it");
         return brief ? "no relay heard" : "No other node was heard relaying it";
     case LogMessage::eFailed:
         switch (msg.reason) {
         case meshtastic_Routing_Error_NO_CHANNEL:
-            return brief ? "failed: no such channel" : "Failed: the other side does not have this channel or its key";
+            return brief ? "failed: no such channel" : "Failed: the recipient does not have this channel or its key";
         case meshtastic_Routing_Error_TOO_LARGE:
             return brief ? "failed: too long" : "Failed: too long for one packet";
         case meshtastic_Routing_Error_DUTY_CYCLE_LIMIT:
-            return brief ? "failed: airtime limit" : "Failed: this radio has used up its legal airtime for now";
+            return brief ? "failed: airtime limit" : "Failed: this radio has reached its legal airtime limit";
         case meshtastic_Routing_Error_RATE_LIMIT_EXCEEDED:
-            return brief ? "failed: too many messages" : "Failed: too many messages in a short time";
+            return brief ? "failed: too many messages" : "Failed: too many messages in a short period";
         case meshtastic_Routing_Error_NO_INTERFACE:
             return brief ? "failed: radio not ready" : "Failed: the radio was not ready to send";
         case meshtastic_Routing_Error_PKI_FAILED:
         case meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY:
         case meshtastic_Routing_Error_PKI_SEND_FAIL_PUBLIC_KEY:
-            return brief ? "failed: key not known" : "Failed: the key of the other side is not known or has changed";
+            return brief ? "failed: unknown key" : "Failed: the recipient's key is unknown or has changed";
         case meshtastic_Routing_Error_NOT_AUTHORIZED:
         case meshtastic_Routing_Error_BAD_REQUEST:
-            return brief ? "failed: refused" : "Failed: the other side refused it";
+            return brief ? "failed: refused" : "Failed: rejected by the recipient";
         case meshtastic_Routing_Error_NO_ROUTE:
-            return brief ? "failed: no route" : "Failed: no route to the other side";
+            return brief ? "failed: no route" : "Failed: no route to the recipient";
         case meshtastic_Routing_Error_GOT_NAK:
-            return brief ? "failed: turned down" : "Failed: a node on the way turned it down";
+            return brief ? "failed: rejected" : "Failed: rejected by a node along the route";
         case meshtastic_Routing_Error_TIMEOUT:
             return brief ? "failed: timed out" : "Failed: timed out";
         default:
@@ -1520,7 +1520,7 @@ std::string KeyboardView_320x240::messageState(uint32_t key, const Message &msg,
         }
         // all tries are used up, or the reason was lost with a restart
         if (direct && msg.heard)
-            return brief ? "sent to mesh, not confirmed" : "Sent to the mesh, but the other side did not confirm it";
+            return brief ? "sent to mesh, not confirmed" : "Sent to the mesh, but not confirmed by the recipient";
         return brief ? "failed to send to mesh" : "Failed to send to the mesh: no other node was heard relaying it";
     default:
         return brief ? "sent" : "";
@@ -1969,7 +1969,7 @@ void KeyboardView_320x240::renderNodes(void)
         top += c_filterHeight;
     }
     if (list.empty()) {
-        emptyNote(content, nodeFilter.empty() ? "No nodes heard yet" : "No node matches");
+        emptyNote(content, nodeFilter.empty() ? "No nodes heard yet" : "No matching nodes");
         return;
     }
     auto it = std::find_if(list.begin(), list.end(), [this](const NodeRecord *node) { return node->id == nodesFocus; });
@@ -2199,7 +2199,15 @@ void KeyboardView_320x240::renderToast(void)
     outline(panel, c_border, 1, 5);
     lv_obj_set_style_pad_hor(panel, 10, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(panel, 5, LV_PART_MAIN);
-    label(panel, 0, 0, 0, font12, c_text, toastText.c_str());
+    lv_obj_t *text = label(panel, 0, 0, 0, font12, c_text, toastText.c_str(), LV_TEXT_ALIGN_CENTER);
+    // a long one takes as many lines as it needs, inside the screen
+    constexpr int32_t widest = c_width - 40;
+    lv_point_t size;
+    lv_text_get_size(&size, toastText.c_str(), font12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > widest) {
+        lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_width(text, widest);
+    }
     // below an open popup, where nothing but the dimmed tab bar is
     lv_obj_align(panel, LV_ALIGN_BOTTOM_MID, 0, menu != Menu::None ? -2 : -(c_tabHeight + 8));
 }
