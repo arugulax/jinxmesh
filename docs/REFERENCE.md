@@ -101,10 +101,15 @@ fetched tiles to the same card.
 | `/geo/roads.bin` | Road graph for Navigate | You |
 | `/geo/towns.bin` | Town boundaries and names | You |
 | `/tones/<name>.rtttl` | Your own tunes | You |
+| `/.deleted/` | Folders and maps that were deleted and are not yet cleared. Cleared in the background, also after a restart | The device |
 | `/apps/routes/<name>.txt` | A saved route of stops | The device, or you |
 | `/apps/wardrive/<yyyy-mm-dd>-3.csv` | Wardrive signal log, one file per local day | The device |
 | `/apps/trip/<yyyy-mm-dd>.csv` | Track of a running trip | The device |
 | `/apps/stopwatch/<yyyy-mm-dd>-<hhmm>.csv` | Saved splits | The device |
+
+Deleting a folder or map on the device moves it to `/.deleted` at once and clears it in the background.
+Until then it still takes up space. Settings > Maps shows "Deleting: N files so far". Sizes the device
+shows are counted in thousands (GB as on the card's label).
 
 Every folder directly below `/maps` is listed as a map style, so put nothing else there. A style
 name is the folder name: 1 to 19 characters, not starting with a dot; `A-Z a-z 0-9 _ -` is the
@@ -542,7 +547,7 @@ passes one on says so and offers it under the same license.
 - **Online tiles.** If Wi-Fi drops in the middle of a tile fetch, the screen waits until that
   request gives up.
 - **Large folders.** Opening a folder with thousands of files in the card browser holds the
-  card's bus for the whole listing.
+  card's bus for the whole listing. Deleting thousands of loose tiles takes minutes, in the background.
 - **Stopwatch.** Wraps around after 49 days. A restart ends it.
 - **Timer.** A sleeping device may notice late that a timer is nearly due; it stays awake only
   for the timer's last three minutes.

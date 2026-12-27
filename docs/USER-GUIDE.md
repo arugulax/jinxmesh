@@ -223,6 +223,20 @@ them. There are two kinds:
 Without a card or a map the screen says so; nodes, waypoints and your trail still work on a blank
 background.
 
+Map style marks the style in use with ">" and "in use".
+
+**Maps, the map manager.** Settings > Maps, or the Maps tile, lists the regions you downloaded and
+every other map on the card with its kind and size. A loose tile set shows no size. The ">" marks
+the one on the map, and the title shows the free space on the card. A map that is no region offers
+**Show on the map** and **Delete**. Every deletion asks first. **Delete all maps** asks "Are you
+sure?" and removes every map, contour line, and hillshade, but leaves towns, roads, and waypoints.
+Nothing is deleted while a map download runs: stop the download first.
+
+A deleted map is gone from the list at once. Its files are cleared in the background, which can
+take minutes for thousands of loose tiles. Maps shows "Deleting: N files so far" meanwhile, and the
+work goes on after a restart. Until it is done, the files lie in the folder `/.deleted` on the card
+and still take up space.
+
 **Views.** A view limits which nodes the map shows: all nodes, your favorites, or the nodes heard
 on one channel. The radio keeps no member list for a channel, so a channel view shows nodes that
 have been *heard* on that channel. Someone who has the channel and has sent nothing does not
@@ -576,7 +590,8 @@ An override frequency, when set, wins over the slot.
 networks, Status, Fetch missing map tiles, Receive files, Browse the SD card. See
 [Wi-Fi and files](#13-wi-fi-and-getting-files-onto-the-card).
 
-**System:** Restart, Shut down, Reset the node list, Clear all chats, Factory reset, About. About
+**System:** SD card (free and total space; OK opens the files), Restart, Shut down, Reset the node
+list, Clear all chats, Factory reset, About. About
 shows the firmware version, "Built yyyy-mm-dd hh:mm" for the build you are running, your node,
 the radio settings, and below that the license and credits.
 
@@ -647,7 +662,12 @@ Receive files off and on again clears it. A name with a "~" and a digit is refus
 could read it as the short name of another file. An upload overwrites an existing file of the same
 name without asking.
 
-**Browse the SD card** lists folders and files and can delete a file. If the card stops answering
+**Browse the SD card** lists folders and files. OK opens a folder, or shows the first 24 kB of a text
+file. OK held on a file or folder offers **Open**, **Rename**, and **Delete**. Delete asks first, and
+a folder goes with everything in it. A deleted folder is gone from the list at once and is cleared
+in the background, as described under Maps. Something in use is refused with a message, for
+example a file that is arriving, a map while a map download runs, or the road data while a route
+uses it. Sizes are counted in thousands (1 GB is 1,000 MB), as on the card's label. If the card stops answering
 (it was pulled without Eject), the device notices after a few failed reads and the list offers "Mount
 the card again". **Fetch missing tiles over
 Wi-Fi** in the map menu creates an online style that downloads the tiles you look at and keeps
