@@ -64,6 +64,7 @@ class AsyncTileLoader
 
 #ifdef ARDUINO_ARCH_ESP32
     TaskHandle_t taskHandle_ = nullptr;
+    bool withCaps_ = false; // its stack lies in PSRAM
     static void workerTask(void *arg);
 #else
     std::thread thread_;

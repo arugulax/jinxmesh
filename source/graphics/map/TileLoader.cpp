@@ -7,17 +7,21 @@
 
 #ifdef ARDUINO_ARCH_ESP32
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include <esp_heap_caps.h>
 
+static constexpr uint32_t WORKER_STACK = 8192;
 static constexpr uint32_t WORKER_EXIT_TIMEOUT_MS = 10000; // wait for worker to exit before queues die
 
 void AsyncTileLoader::workerTask(void *arg)
 {
-    static_cast<AsyncTileLoader *>(arg)->workerLoop();
     AsyncTileLoader *self = static_cast<AsyncTileLoader *>(arg);
     self->workerLoop();
     self->exited_ = true;
-    vTaskDelete(nullptr);
+    // stop() deletes the task: one whose stack was asked for with capabilities cannot well free it itself
+    for (;;)
+        vTaskSuspend(nullptr);
 }
 
 void AsyncTileLoader::start(ITileService *service)
@@ -30,9 +34,21 @@ void AsyncTileLoader::start(ITileService *service)
     running_ = true;
     exited_ = false;
     // pin to core 0; LVGL runs on core 1 — keep HTTP/decode off the UI core
-    BaseType_t rc = xTaskCreatePinnedToCore(workerTask, "tileLoader", 8192, this, 1, &taskHandle_, 0);
+    // The stack comes from PSRAM: with Wi-Fi on, internal RAM often has no 8 KB left in one piece, and then no tile was
+    // ever fetched. The worker writes to the card and the network, never to the flash, which would forbid it.
+    BaseType_t rc = pdFAIL;
+#if defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    withCaps_ = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 4 * WORKER_STACK;
+    if (withCaps_)
+        rc = xTaskCreatePinnedToCoreWithCaps(workerTask, "tileLoader", WORKER_STACK, this, 1, &taskHandle_, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
     if (rc != pdPASS) {
-        ILOG_ERROR("Failed to create async tileLoader task");
+        withCaps_ = false;
+        rc = xTaskCreatePinnedToCore(workerTask, "tileLoader", WORKER_STACK, this, 1, &taskHandle_, 0);
+    }
+    if (rc != pdPASS) {
+        ILOG_ERROR("Failed to create async tileLoader task, %u bytes of internal RAM in one piece",
+                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         running_ = false;
         taskHandle_ = nullptr;
     }
@@ -52,6 +68,13 @@ void AsyncTileLoader::stop()
         if (waitedMs == WORKER_EXIT_TIMEOUT_MS)
             ILOG_WARN("tileLoader worker slow to exit (%u ms), still waiting", (unsigned)waitedMs);
     }
+    vTaskDelay(pdMS_TO_TICKS(10)); // until it has suspended itself
+#if defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    if (withCaps_)
+        vTaskDeleteWithCaps(taskHandle_);
+    else
+#endif
+        vTaskDelete(taskHandle_);
     taskHandle_ = nullptr;
 }
 
@@ -87,6 +110,13 @@ void AsyncTileLoader::enqueue(uint32_t hash, uint32_t generation, const char *fi
 {
     if (!filename)
         return;
+    if (!running_ && service_)
+        start(service_); // there was no memory for the worker; there may be now
+    if (!running_) {
+        // failed, not pending for ever: the map asks again later
+        resultQueue_.push(Result{hash, generation, nullptr});
+        return;
+    }
     Request req;
     req.hash = hash;
     req.generation = generation;
