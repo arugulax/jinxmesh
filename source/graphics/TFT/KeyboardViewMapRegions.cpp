@@ -1,5 +1,10 @@
 #if HAS_TFT && defined(USE_KEYBOARD_VIEW)
 
+#if defined(ARDUINO_ARCH_ESP32)
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 #include "graphics/map/MapCard.h"
 #include "graphics/map/MapRegions.h"
 #include "graphics/view/TFT/KeyboardView_320x240.h"
@@ -599,8 +604,55 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
     }
 }
 
+#if defined(ARDUINO_ARCH_ESP32)
+// Requests for memory that were turned down: internal RAM gets scarce while a secure connection is made. Noted here
+// and logged from the task of the view, since the one who asked may hold locks
+namespace
+{
+volatile uint32_t turnedDown = 0, turnedDownSize = 0, turnedDownCaps = 0;
+char turnedDownTask[16] = "";
+
+void memoryTurnedDown(size_t size, uint32_t caps, const char *)
+{
+    turnedDownSize = size, turnedDownCaps = caps;
+    const char *task = xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? "" : pcTaskGetName(nullptr);
+    strncpy(turnedDownTask, task ? task : "", sizeof(turnedDownTask) - 1);
+    turnedDown = turnedDown + 1;
+}
+
+void watchMemory(void)
+{
+    static bool asked = false;
+    static uint32_t told = 0, toldAt = 0;
+    static size_t lowest = SIZE_MAX;
+    if (!asked) {
+        asked = true;
+        heap_caps_register_failed_alloc_callback(memoryTurnedDown);
+    }
+    if (lv_tick_elaps(toldAt) < 1000)
+        return;
+    toldAt = lv_tick_get();
+    if (turnedDown != told) {
+        ILOG_WARN("memory: %u requests turned down, the last of %u bytes (caps 0x%x) by %s", (unsigned)(turnedDown - told),
+                  (unsigned)turnedDownSize, (unsigned)turnedDownCaps, turnedDownTask);
+        told = turnedDown;
+    }
+    const size_t least = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (least + 1024 < lowest) {
+        lowest = least;
+        ILOG_INFO("memory: internal RAM was down to %u bytes, now %u%s", (unsigned)least,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                  mapregions::progress().running ? ", a map download runs" : "");
+    }
+}
+} // namespace
+#endif
+
 void KeyboardView_320x240::regionsTask(void)
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    watchMemory();
+#endif
     if (cardTask()) {
         // the archives of the map were open on the card as it was before
         regionCount = -1;
