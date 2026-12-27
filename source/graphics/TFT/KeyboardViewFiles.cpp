@@ -1,5 +1,6 @@
 #if HAS_TFT && defined(USE_KEYBOARD_VIEW)
 
+#include "graphics/map/MapCard.h"
 #include "graphics/map/MapRegions.h"
 #include "comms/UploadServer.h"
 #include "graphics/common/ViewController.h"
@@ -29,6 +30,10 @@ constexpr uint32_t c_uploadBudget = 30;    // ms of a pass the upload page may u
 constexpr uint32_t c_scanTimeout = 15000;  // ms
 constexpr uint32_t c_wifiParkTime = 60000; // ms of dark screen after which an unused Wi-Fi link is dropped
 constexpr size_t c_maxEntries = 200;       // of a folder in the file browser
+constexpr uint32_t c_fileOpen = 0, c_fileRename = 1, c_fileDelete = 2; // what OK held on a file offers
+constexpr size_t c_viewBytes = 24 * 1024;  // of a text file, the beginning that is shown
+constexpr size_t c_viewLines = 800;
+constexpr int32_t c_viewWidth = 282;       // px of a line on the sheet
 constexpr uint32_t c_typeName = UINT32_MAX; // "type a name" in the list of networks
 constexpr uint32_t c_keepIfEmpty = 1;       // target of the password editor: an empty line keeps the stored password
 constexpr uint32_t c_consentTarget = 1;     // target of the question whether to take files from a computer
@@ -55,12 +60,13 @@ constexpr uint32_t c_roamFirst = 15000, c_roamMost = 120000;
 std::string sizeText(uint64_t bytes)
 {
     char buf[24];
-    if (bytes >= 1024ULL * 1024 * 1024)
-        snprintf(buf, sizeof(buf), "%.1f GB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
-    else if (bytes >= 1024 * 1024)
-        snprintf(buf, sizeof(buf), "%.1f MB", (double)bytes / (1024.0 * 1024.0));
-    else if (bytes >= 1024)
-        snprintf(buf, sizeof(buf), "%u kB", (unsigned)(bytes / 1024));
+    // thousands, as cards are sold and as the list of maps counts
+    if (bytes >= 1000000000ULL)
+        snprintf(buf, sizeof(buf), "%.1f GB", (double)bytes / 1e9);
+    else if (bytes >= 1000000)
+        snprintf(buf, sizeof(buf), "%.1f MB", (double)bytes / 1e6);
+    else if (bytes >= 1000)
+        snprintf(buf, sizeof(buf), "%u kB", (unsigned)(bytes / 1000));
     else
         snprintf(buf, sizeof(buf), "%u bytes", (unsigned)bytes);
     return buf;
@@ -506,10 +512,27 @@ void KeyboardView_320x240::showUpload(void)
 
 // -------- file browser --------
 
+std::string KeyboardView_320x240::cardSpace(void) const
+{
+    // the settings are drawn often, and the card is slow to ask
+    static std::string text;
+    static uint32_t asked = 0, mount = 0;
+    if (!storage || !mounted)
+        return "No SD card";
+    if (text.empty() || mount != storage->generation() || lv_tick_elaps(asked) > 5000) {
+        StorageInfo info;
+        text = storage->info(info) && info.statsValid && info.size ? sizeText(info.free) + " free of " + sizeText(info.size) : "Not known";
+        asked = lv_tick_get();
+        mount = storage->generation();
+    }
+    return text;
+}
+
 /**
- * A folder of the card as a list: folders first, OK enters one or asks what to do with a file.
+ * A folder of the card as a list: folders first. OK enters a folder or shows a text; OK held on either asks what to
+ * do with it.
  */
-void KeyboardView_320x240::openFiles(const std::string &path)
+void KeyboardView_320x240::openFiles(const std::string &path, size_t focus)
 {
     if (!ensureStorage()) {
         filesPath = "/";
@@ -542,7 +565,7 @@ void KeyboardView_320x240::openFiles(const std::string &path)
         fileNames.push_back("..");
     }
     for (const auto &[name, isDir] : entries) {
-        if (name.empty() || name == "." || name == "..")
+        if (name.empty() || name == "." || name == ".." || joined(path, name) == mapcard::c_trash)
             continue;
         items.push_back(isDir ? name + "/" : name);
         fileNames.push_back(isDir ? name + "/" : name);
@@ -557,7 +580,192 @@ void KeyboardView_320x240::openFiles(const std::string &path)
         items.push_back("(empty)");
         fileNames.push_back("");
     }
+    note += ". Hold OK: rename, delete";
     openPicker(Setting::Files, "SD card", std::move(items), {}, -1, note.c_str());
+    popup.focus = std::min(focus, popup.items.size() - 1);
+}
+
+void KeyboardView_320x240::openFileMenu(size_t index)
+{
+    if (index >= fileNames.size() || fileNames[index].empty() || fileNames[index] == ".." || fileNames[index] == c_mountAgain)
+        return;
+    const bool folder = fileNames[index].back() == '/';
+    const std::string name = folder ? fileNames[index].substr(0, fileNames[index].size() - 1) : fileNames[index];
+    const std::string full = joined(filesPath, name);
+    std::string note = folder ? "Folder · " + tail(full, 28) : tail(full, 36);
+    if (!folder && ensureStorage()) {
+        if (auto file = storage->open(full.c_str(), OpenMode::Read))
+            note = sizeText(file->size()) + " · " + tail(full, 24);
+    }
+    openPicker(Setting::FileMenu, tail(name, 28).c_str(), {"Open", "Rename", "Delete"}, {c_fileOpen, c_fileRename, c_fileDelete}, -1,
+               note.c_str(), (uint32_t)index);
+}
+
+/**
+ * The beginning of a text file on an info sheet, its lines broken to the width.
+ */
+bool KeyboardView_320x240::viewFile(size_t index)
+{
+    if (index >= fileNames.size() || !ensureStorage())
+        return false;
+    const std::string name = fileNames[index];
+    auto file = storage->open(joined(filesPath, name).c_str(), OpenMode::Read);
+    if (!file)
+        return false;
+    std::string text(std::min<uint64_t>(file->size(), c_viewBytes), 0);
+    const bool more = file->size() > text.size();
+    if (!text.empty() && file->read(&text[0], (uint32_t)text.size()) != (int32_t)text.size())
+        return false;
+    file.reset();
+    size_t odd = 0;
+    for (const char c : text) {
+        if (c == 0)
+            return false;
+        odd += (uint8_t)c < 32 && c != '\n' && c != '\r' && c != '\t';
+    }
+    if (odd > text.size() / 50)
+        return false;
+
+    std::vector<std::string> lines;
+    std::string line;
+    int32_t width = 0;
+    for (size_t i = 0; i < text.size() && lines.size() < c_viewLines;) {
+        const uint8_t c = (uint8_t)text[i];
+        // a character of several bytes stays whole
+        size_t length = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+        length = std::min(length, text.size() - i);
+        if (c == '\n') {
+            lines.push_back(std::move(line));
+            line.clear();
+            width = 0;
+        } else if (c >= 32 || c == '\t') {
+            const int32_t step = c < 0x80 ? (int32_t)lv_font_get_glyph_width(font12, c == '\t' ? ' ' : c, 0) : 12;
+            if (width + step > c_viewWidth) {
+                // at the last blank, when there is one not too far back
+                const size_t blank = line.rfind(' ');
+                std::string rest;
+                if (c != ' ' && blank != std::string::npos && blank > line.size() / 2) {
+                    rest = line.substr(blank + 1);
+                    line.resize(blank);
+                }
+                lines.push_back(std::move(line));
+                line = std::move(rest);
+                width = 0;
+                for (const char r : line)
+                    width += (uint8_t)r < 0x80 ? (int32_t)lv_font_get_glyph_width(font12, (uint8_t)r, 0) : 4;
+            }
+            if (c == '\t')
+                line += ' ';
+            else
+                line.append(text, i, length);
+            width += step;
+        }
+        i += length;
+    }
+    if (!line.empty() && lines.size() < c_viewLines)
+        lines.push_back(std::move(line));
+    if (more || lines.size() >= c_viewLines)
+        lines.push_back("... (only the beginning is shown)");
+    if (lines.empty())
+        lines.push_back("(empty)");
+    openInfo(tail(name, 34).c_str(), std::move(lines));
+    popup.what = Setting::Files;
+    popup.target = (uint32_t)index;
+    return true;
+}
+
+bool KeyboardView_320x240::fileInUse(const std::string &path)
+{
+    // the card does not tell upper case from lower. inside: the file is this one, or lies in this folder
+    const auto inside = [&path](const char *file) {
+        return strncasecmp(file, path.c_str(), path.size()) == 0 && (file[path.size()] == '/' || !file[path.size()]);
+    };
+    // deleted or moved under a write it would damage the card's file system
+    if (server && server->busy() && inside(server->file().c_str())) {
+        toast("A file is arriving there right now");
+        return true;
+    }
+    const bool maps = strncasecmp(path.c_str(), "/maps", 5) == 0 && (path.size() == 5 || path[5] == '/');
+    if (maps && mapregions::progress().running) {
+        toast("A map download is writing there");
+        return true;
+    }
+    if (inside("/geo/roads.bin") && (routeActive || routeSearching)) {
+        toast("The route uses it: end the route first");
+        return true;
+    }
+    if (rnsBuild() && strncasecmp(path.c_str(), "/reticulum", 10) == 0) {
+        toast("Reticulum is running from it");
+        return true;
+    }
+    // data that is read through an open file
+    if (inside("/geo/towns.bin")) {
+        towns.close();
+        ownTownKnown = false;
+        townCache.clear();
+    }
+    if (inside("/geo/roads.bin"))
+        roads.close();
+    return false;
+}
+
+void KeyboardView_320x240::deleteFile(size_t index)
+{
+    if (index >= fileNames.size() || fileNames[index].empty() || !ensureStorage())
+        return;
+    const bool folder = fileNames[index].back() == '/';
+    const std::string full = joined(filesPath, folder ? fileNames[index].substr(0, fileNames[index].size() - 1) : fileNames[index]);
+    if (!fileInUse(full)) {
+        const bool maps = strncasecmp(full.c_str(), "/maps", 5) == 0;
+        const std::string style = mapStyleShown();
+        if (maps)
+            releaseMap();
+        // a folder may hold thousands of files: it goes at once, they go in the background (regionsTask)
+        const bool gone = folder ? mapcard::discard(*storage, full, true) : storage->remove(full.c_str());
+        if (maps)
+            rechooseMap(style);
+        toast(gone ? "Deleted" : "Could not delete it");
+    }
+    openFiles(filesPath, index);
+}
+
+void KeyboardView_320x240::renameFile(size_t index, const std::string &name)
+{
+    if (index >= fileNames.size() || fileNames[index].empty() || !ensureStorage())
+        return;
+    const bool folder = fileNames[index].back() == '/';
+    const std::string old = folder ? fileNames[index].substr(0, fileNames[index].size() - 1) : fileNames[index];
+    // what FAT takes, without blanks around it and dots behind it
+    std::string to = name;
+    while (!to.empty() && (to.back() == ' ' || to.back() == '.'))
+        to.pop_back();
+    to.erase(0, std::min(to.find_first_not_of(' '), to.size()));
+    const std::string from = joined(filesPath, old), target = joined(filesPath, to);
+    if (to.empty() || to == old) {
+        // nothing to do
+    } else if (to.find_first_of("/\\:*?\"<>|") != std::string::npos) {
+        toast("Not with / \\ : * ? \" < > |");
+    } else if (strcasecmp(to.c_str(), old.c_str()) != 0 && storage->exists(target.c_str())) {
+        toast("There is one of that name already"); // rename() would replace it
+    } else if (!fileInUse(from)) {
+        const bool maps = strncasecmp(from.c_str(), "/maps", 5) == 0;
+        const std::string style = mapStyleShown();
+        if (maps)
+            releaseMap();
+        // only the case changes: by way of another name, since for the card the old and the new one are the same
+        const std::string between = from + "~";
+        const bool done = strcasecmp(to.c_str(), old.c_str()) != 0 ? storage->rename(from.c_str(), target.c_str())
+                          : !storage->exists(between.c_str()) && storage->rename(from.c_str(), between.c_str()) &&
+                                storage->rename(between.c_str(), target.c_str());
+        if (maps)
+            rechooseMap(style);
+        toast(done ? "Renamed" : "Could not rename it");
+    }
+    openFiles(filesPath);
+    for (size_t i = 0; i < fileNames.size() && menu == Menu::Pick; i++) {
+        if (fileNames[i] == to || fileNames[i] == to + "/")
+            popup.focus = i;
+    }
 }
 
 // -------- hooks --------
@@ -643,34 +851,45 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
         }
         if (name == "..") {
             const size_t slash = filesPath.rfind('/');
+            const std::string left = slash == std::string::npos ? "" : filesPath.substr(slash + 1) + "/";
             openFiles(slash == 0 || slash == std::string::npos ? "/" : filesPath.substr(0, slash));
+            const auto at = std::find(fileNames.begin(), fileNames.end(), left);
+            if (at != fileNames.end() && menu == Menu::Pick)
+                popup.focus = (size_t)(at - fileNames.begin()); // on the folder it came out of
         } else if (name.back() == '/') {
             openFiles(joined(filesPath, name.substr(0, name.size() - 1)));
         } else {
-            const std::string full = joined(filesPath, name);
-            std::string note = tail(full, 36);
-            if (auto file = storage->open(full.c_str(), OpenMode::Read))
-                note = sizeText(file->size()) + " · " + tail(full, 24);
-            openPicker(Setting::FileMenu, tail(name, 28).c_str(), {"Back to the list", "Delete this file"}, {0, 1}, -1, note.c_str(),
-                       value);
+            if (!viewFile(value))
+                openFileMenu(value); // nothing to show of it here: what else can be done with it
         }
         return true;
     }
     case Setting::FileMenu:
-        if (value == 1 && target < fileNames.size() && ensureStorage()) {
-            const std::string full = joined(filesPath, fileNames[target]);
-            const bool part = full.size() > 5 && strcasecmp(full.c_str() + full.size() - 5, ".part") == 0;
-            if (server && server->busy() && strcasecmp(server->file().c_str(), full.c_str()) == 0) {
-                toast("This file is arriving right now"); // deleted under the upload it would damage the card's file system
-            } else if (part && mapregions::progress().running) {
-                toast("A download is writing this file"); // the same: a map download writes to a .part file it holds open
-            } else {
-                if (strcasecmp(full.c_str(), "/geo/towns.bin") == 0)
-                    towns.close(); // the town data is read through an open file
-                toast(storage->remove(full.c_str()) ? "Deleted" : "Could not delete it");
+        if (target >= fileNames.size() || fileNames[target].empty() || !ensureStorage()) {
+            openFiles(filesPath);
+        } else if (value == c_fileOpen) {
+            const std::string name = fileNames[target];
+            if (name.back() == '/') {
+                openFiles(joined(filesPath, name.substr(0, name.size() - 1)));
+            } else if (!viewFile(target)) {
+                toast("Not a text file");
+                openFiles(filesPath, target);
             }
+        } else if (value == c_fileRename) {
+            const std::string name = fileNames[target];
+            openEditor(Setting::FileRename, "New name", name.back() == '/' ? name.substr(0, name.size() - 1) : name, 80, "Name", "", target);
+        } else {
+            const std::string name = fileNames[target];
+            const bool folder = name.back() == '/';
+            openPicker(Setting::FileDelete, ("Delete " + tail(folder ? name.substr(0, name.size() - 1) : name, 26) + "?").c_str(),
+                       {"Cancel", folder ? "Delete the folder" : "Delete it"}, {0, 1}, -1, folder ? "With everything in it" : "", target);
         }
-        openFiles(filesPath);
+        return true;
+    case Setting::FileDelete:
+        if (value == 1)
+            deleteFile(target);
+        else
+            openFiles(filesPath, target);
         return true;
     default:
         return false;
@@ -680,6 +899,9 @@ bool KeyboardView_320x240::filesPick(Setting what, uint32_t value, uint32_t targ
 bool KeyboardView_320x240::filesEdit(Setting what, const std::string &text, uint32_t target)
 {
     switch (what) {
+    case Setting::FileRename:
+        renameFile(target, text);
+        return true;
     case Setting::WifiSsid: {
         const size_t first = text.find_first_not_of(' ');
         if (first == std::string::npos)

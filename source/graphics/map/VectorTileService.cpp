@@ -765,6 +765,15 @@ VectorTileService::~VectorTileService()
     delete fallback;
 }
 
+void VectorTileService::release(void)
+{
+    closeAll();
+    contourTiles.close();
+    elevationTiles.close();
+    hillshadeTiles.close();
+    clearHeights();
+}
+
 bool VectorTileService::use(const std::string &folder)
 {
     closeAll();

@@ -157,6 +157,10 @@ void KeyboardView_320x240::handleMenuKey(uint32_t key)
     }
     if (key == LV_KEY_ENTER)
         return; // acts on release, see onKeyEvent
+    if (key == LV_KEY_DEL && menu == Menu::Pick) {
+        holdAction(); // stands in for holding OK, as outside of a popup
+        return;
+    }
 
     switch (menu) {
     case Menu::Pick: {
@@ -264,6 +268,8 @@ void KeyboardView_320x240::activateMenuItem(void)
     case Menu::Info:
         if (done.what == Setting::NodeMenu)
             openNodeMenu(done.target);
+        else if (done.what == Setting::Files)
+            openFiles(filesPath, done.target);
         break;
     default:
         break;
@@ -401,7 +407,7 @@ void KeyboardView_320x240::renderMenu(void)
             label(panel, x, y + (int32_t)(i - popup.top) * c_infoPitch, textWidth, font12, c_text, popup.lines[i].c_str());
         listScrollbar(panel, y - 2, popup.top, count, rows, c_infoPitch, w - 6);
         label(panel, 10, h - 20, w - 20, font12, c_focusMuted,
-              popup.what == Setting::NodeMenu ? "OK: actions   Back: close" : "Back: close");
+              popup.what == Setting::NodeMenu ? "OK: actions   Back: close" : popup.what == Setting::Files ? "OK: back to the list   Back: close" : "Back: close");
         break;
     }
     default:

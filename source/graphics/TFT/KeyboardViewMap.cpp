@@ -231,6 +231,50 @@ void KeyboardView_320x240::selectMapStyle(const std::string &style)
     applyTileDownload();
 }
 
+void KeyboardView_320x240::releaseMap(void)
+{
+    VectorTileService::release();
+    PMTileService::drop();
+    MapTile::dropStretchSource();
+    if (!map)
+        return; // nothing is open yet: loadMap() reads the card
+    styleUrl.clear();
+    MapTileSettings::setTileStyle("");
+    MapTileSettings::setPMTiles(false);
+    mapTiles = false;
+    region = {};
+    applyTileDownload(); // ends the fetching
+}
+
+std::string KeyboardView_320x240::mapStyleShown(void) const
+{
+    if (!map || !mapTiles || strcmp(MapTileSettings::getPrefix(), c_mapFolder) != 0)
+        return "";
+    std::string style = MapTileSettings::getTileStyle();
+    while (!style.empty() && style.back() == '/')
+        style.pop_back(); // it is kept ready to have a tile's path put behind it
+    return style;
+}
+
+void KeyboardView_320x240::rechooseMap(const std::string &before)
+{
+    if (!map || !ensureStorage())
+        return;
+    MapTileSettings::setPrefix(c_mapFolder);
+    std::set<std::string> styles = mapStylesOn(*storage, c_mapFolder);
+    styles.erase("/map");
+    if (styles.empty()) {
+        releaseMap();
+    } else {
+        selectMapStyle(styles.count(before) ? before : styles.count(prefs.mapStyle) ? prefs.mapStyle : *styles.begin());
+        const uint8_t zoom = MapTileSettings::getZoomLevel();
+        if (zoom < mapZoomMin || zoom > mapZoomMax)
+            map->setZoom(std::clamp(zoom, mapZoomMin, mapZoomMax));
+    }
+    map->forceRedraw();
+    dirty = true;
+}
+
 /**
  * Tiles come from the SD card: /maps/<style>/z/x/y.png or /maps/<style>/<style>.pmtiles. A style with a .url file
  * can fetch what is missing over Wi-Fi.
@@ -696,7 +740,7 @@ void KeyboardView_320x240::openMapStyles(void)
     int32_t current = -1;
     std::string shownStyle;
     char tileDir[MapTileSettings::TILE_STYLE_SIZE];
-    const bool styled = mapTiles && !strcmp(MapTileSettings::getPrefix(), c_mapFolder);
+    const std::string inView = mapStyleShown();
     mapStyles.clear();
     const std::set<std::string> styles = mapStylesOn(*storage, c_mapFolder);
     for (const std::string &style : styles) {
@@ -705,7 +749,7 @@ void KeyboardView_320x240::openMapStyles(void)
         MapTileSettings::styleToDir(style.c_str(), tileDir, sizeof(tileDir));
         const bool archive = MapStorage::hasMapArchive(*storage, c_mapFolder, tileDir);
         const bool online = !MapStorage::getUrlProvider(*storage, c_mapFolder, tileDir).empty() || !strcmp(tileDir, "openfreemap");
-        const bool inUse = styled && style == MapTileSettings::getTileStyle();
+        const bool inUse = style == inView;
         if (inUse) {
             current = (int32_t)items.size();
             shownStyle = style;

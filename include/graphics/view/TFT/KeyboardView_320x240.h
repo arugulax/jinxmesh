@@ -224,9 +224,13 @@ class KeyboardView_320x240 : public MeshtasticView
         TileDownload,
         Upload,
         Files,
-        FileMenu,
+        FileMenu,   // OK held on a file or folder: open, rename, delete
+        FileRename,
+        FileDelete, // the question before it
         MapRegions,    // Maps and regions: what is on the card, Download a region
         MapRegionMenu, // Update, Delete, next part
+        MapSetMenu,    // another map on the card: show it, delete it
+        MapDelete,     // the question before a map, or all of them, is deleted
         MapCountry,
         MapArea,
         MapAreaSource,
@@ -1057,7 +1061,15 @@ class KeyboardView_320x240 : public MeshtasticView
     void toggleUpload(void);
     void refuseConsent(void);
     void showUpload(void);
-    void openFiles(const std::string &path);
+    void openFiles(const std::string &path, size_t focus = 0);
+    void openFileMenu(size_t index);
+    bool viewFile(size_t index); // false: it is no text
+    // whether something is at work in that file or folder right now, said in a toast; else what reads it lets it go
+    bool fileInUse(const std::string &path);
+    void deleteFile(size_t index);
+    void renameFile(size_t index, const std::string &name);
+    // "10.4 GB free of 15.9 GB"
+    std::string cardSpace(void) const;
     void openNetworks(void);
     void rememberNetwork(void);
     void useNetwork(size_t index);
@@ -1068,7 +1080,10 @@ class KeyboardView_320x240 : public MeshtasticView
     bool filesSetting(const SettingRow &row);
     void filesRows(std::vector<SettingRow> &rows) const;
     // maps by region, from Contournado and OpenFreeMap
-    void openMapRegions(void);
+    // rescan: look at the card again, not only at how a download or a deletion is going
+    void openMapRegions(bool rescan = true);
+    void askMapDelete(uint32_t what, const std::string &name);
+    void deleteMaps(uint32_t what);
     void openRegionCountries(void);
     bool regionsPick(Setting what, uint32_t value, uint32_t target);
     void regionsTask(void);
@@ -1080,6 +1095,12 @@ class KeyboardView_320x240 : public MeshtasticView
     virtual void showMap(bool show);
     virtual void mapTask(void);
     virtual void loadMap(void);
+    // before maps are deleted: every file the map has open is closed, and nothing is fetched into them
+    void releaseMap(void);
+    // after it, or when maps came: the style of before if it is there, else another one, else none
+    void rechooseMap(const std::string &before);
+    // the style on the map, as its folder is named; empty: none
+    std::string mapStyleShown(void) const;
     virtual void placeMarker(uint32_t nodeNum);
     virtual void dropMarker(uint32_t nodeNum);
     virtual void showOnMap(uint32_t nodeNum);

@@ -21,6 +21,8 @@ class PMTileService : public ITileService
 
     bool load(const char *name, void *img) override;
     bool save(const char *name, void *img, size_t len) override;
+    // the archive on the card has changed or goes away: it is not read further, and opened anew when next asked
+    static void drop(void) { drops++; }
 
   protected:
     // the archive tracks the selected style and the storage mount; reopens when either changes
@@ -37,6 +39,8 @@ class PMTileService : public ITileService
     std::unique_ptr<IFile> archive;
     char openedStyle[MapTileSettings::TILE_STYLE_SIZE];
     uint32_t openedGeneration;
+    uint32_t openedDrops = 0;
+    static inline uint32_t drops = 0;
     bool archiveValid;
 
     pmtiles::headerv3 pmHeader;

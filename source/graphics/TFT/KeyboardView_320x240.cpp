@@ -621,6 +621,14 @@ void KeyboardView_320x240::holdAction(void)
         leaveBluetoothMode();
         return;
     }
+    if (menu == Menu::Pick && popup.what == Setting::Files) {
+        openFileMenu(popup.focus);
+        return;
+    }
+    if (menu == Menu::Pick && popup.what == Setting::MapRegions) {
+        activateMenuItem(); // OK there asks what to do with a map as well
+        return;
+    }
     if (menu != Menu::None)
         return;
     if (inConversation) {

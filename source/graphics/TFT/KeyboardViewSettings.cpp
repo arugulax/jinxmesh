@@ -478,6 +478,7 @@ std::vector<KeyboardView_320x240::SettingRow> KeyboardView_320x240::settingRows(
         rows.push_back({Setting::ResetNodes, "Reset the node list", buf});
         rows.push_back({Setting::ClearChats, "Clear all chats", ""});
         rows.push_back({Setting::FactoryReset, "Factory reset", ""});
+        rows.push_back({Setting::Files, "SD card", cardSpace()});
         rows.push_back({Setting::About, "About", firmwareVersion});
         break;
     case Page::Wifi:
@@ -699,6 +700,7 @@ void KeyboardView_320x240::activateSetting(const SettingRow &row)
         enterPage(Page::Position);
         break;
     case Setting::PageSystem:
+        ensureStorage(); // its space is on the page
         enterPage(Page::System);
         break;
     case Setting::PageNotifications:

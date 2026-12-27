@@ -80,13 +80,14 @@ void PMTileService::closeArchive(void)
 bool PMTileService::openArchive(void)
 {
     const char *style = MapTileSettings::getTileStyle();
-    if (openedStyle[0] && strcmp(openedStyle, style) == 0 && openedGeneration == storage.generation()) {
+    if (openedStyle[0] && strcmp(openedStyle, style) == 0 && openedGeneration == storage.generation() && openedDrops == drops) {
         return archiveValid;
     }
     closeArchive();
     strncpy(openedStyle, style, sizeof(openedStyle) - 1);
     openedStyle[sizeof(openedStyle) - 1] = '\0';
     openedGeneration = storage.generation();
+    openedDrops = drops;
 
     char fname[128];
     if (!archivePathForStyle(fname, sizeof(fname))) {

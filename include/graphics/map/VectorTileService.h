@@ -25,6 +25,8 @@ class VectorTileService : public ITileService
     // False: no vector map in there
     static bool use(const std::string &folder);
     static bool inUse(void);
+    // closes every file, the contour lines, elevation and hillshade too: before maps are deleted
+    static void release(void);
     // the vector maps of that folder only to lay their contour lines over picture tiles; inUse() stays false
     static bool useOverlay(const std::string &folder);
     static bool overlayInUse(void);
