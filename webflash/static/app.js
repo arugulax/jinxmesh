@@ -256,9 +256,10 @@ function bootloaderReset(port, transport) {
     async () => { const first = port.setSignals({ requestToSend: false }); await port.setSignals({ dataTerminalReady: true }); await first; },
     async () => { const first = port.setSignals({ dataTerminalReady: true }); await port.setSignals({ requestToSend: false }); await first; },
   ];
+  let asked = 0; // the library asks again when it got no answer: a long try the first time, short ones after it
   return {
     async reset() {
-      for (let n = 0; n < 15; n++) {
+      for (let n = 0, most = asked++ ? 3 : 15; n < most; n++) {
         transport.flushInput();
         await both(false, true);
         await sleep(n % 2 ? 250 : 100);
@@ -286,7 +287,8 @@ async function withLoader(device, baud, work) {
   const transport = new Transport(device.port, false);
   try {
     const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal: loaderTerminal });
-    loader.resetConstructors.classicReset = () => bootloaderReset(device.port, transport);
+    const intoBootloader = bootloaderReset(device.port, transport);
+    loader.resetConstructors.classicReset = () => intoBootloader;
     await loader.main();
     const result = await work(loader);
     await loader.after("hard_reset");
