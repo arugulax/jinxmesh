@@ -15,6 +15,7 @@
 namespace mapcard
 {
 extern const char *const c_trash;
+extern const char *const c_partFiles; // among the known files: a download runs, its file is none that was left over
 
 struct Set {
     std::string name, kind;         // "m9", "loose tiles"

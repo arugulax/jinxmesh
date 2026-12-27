@@ -626,7 +626,10 @@ void KeyboardView_320x240::holdAction(void)
         return;
     }
     if (menu == Menu::Pick && popup.what == Setting::MapRegions) {
-        activateMenuItem(); // OK there asks what to do with a map as well
+        // OK there asks what to do with a map as well. Only on a map: a press may count as held because the device was
+        // busy connecting, and must not stop a download then
+        if (popup.focus < popup.values.size() && popup.values[popup.focus] < 0xFFFF0000)
+            activateMenuItem();
         return;
     }
     if (menu != Menu::None)

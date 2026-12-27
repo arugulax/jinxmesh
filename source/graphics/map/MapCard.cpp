@@ -7,6 +7,7 @@
 namespace mapcard
 {
 const char *const c_trash = "/.deleted";
+const char *const c_partFiles = "*.part";
 
 namespace
 {
@@ -60,10 +61,11 @@ std::string counted(size_t n, const char *one, const char *many)
 // the files of a folder that no region of the list has: from an upload, or of a region whose entry was lost
 void strays(IStorage &storage, const std::string &dir, const char *name, const std::vector<std::string> &known, std::vector<Set> &out)
 {
+    const bool downloading = std::find(known.begin(), known.end(), c_partFiles) != known.end();
     Set set;
     for (const Entry &e : entriesOf(storage, dir)) {
         const std::string path = dir + "/" + e.name;
-        if (e.isDir || std::find(known.begin(), known.end(), path) != known.end())
+        if (e.isDir || std::find(known.begin(), known.end(), path) != known.end() || (downloading && endsWith(e.name, ".part")))
             continue;
         set.paths.push_back(path);
         set.bytes += sizeOf(storage, path);

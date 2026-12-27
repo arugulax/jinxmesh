@@ -114,6 +114,8 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
         std::vector<std::string> known;
         for (const mapregions::Installed &r : regionList)
             known.insert(known.end(), r.paths.begin(), r.paths.end());
+        if (mapregions::progress().running)
+            known.push_back(mapcard::c_partFiles);
         setList = mapcard::sets(*storage, known);
         StorageInfo info;
         const bool spaceKnown = storage->info(info) && info.statsValid && info.size;
@@ -242,7 +244,7 @@ void KeyboardView_320x240::openRegionCountries(void)
         std::string state = here.substr(here.size() - 2);
         for (char &c : state)
             c = (char)toupper((unsigned char)c);
-        items.push_back("Where you are: " + ownPlace().town.name + ", " + state);
+        items.push_back("Here: " + ownPlace().town.name + ", " + state);
         values.push_back(c_here);
     }
     for (size_t i = 0; i < countryList.size(); i++) {
