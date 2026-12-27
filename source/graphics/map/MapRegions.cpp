@@ -1292,9 +1292,18 @@ bool update(const Installed &region, std::string &error)
 
 bool fetchTo(IStorage &storage, const std::string &path, const std::string &url, size_t most, std::string &error, bool *gone)
 {
-    Get one;
+    // kept from one call to the next: the tiles of a screen come over one connection, without a handshake each
+    static std::mutex lock;
+    static std::unique_ptr<Get> kept;
+    std::lock_guard<std::mutex> guard(lock);
+    if (!kept)
+        kept.reset(new (std::nothrow) Get());
+    if (!kept) {
+        error = "Out of memory";
+        return false;
+    }
     std::unique_ptr<IFile> file;
-    const bool ok = one.each(url, most, error, [&](const char *data, size_t n) {
+    const bool ok = kept->each(url, most, error, [&](const char *data, size_t n) {
         if (!file)
             file = storage.open(path.c_str(), OpenMode::Write);
         if (file && file->write(data, (uint32_t)n) == (int32_t)n)
@@ -1308,8 +1317,11 @@ bool fetchTo(IStorage &storage, const std::string &path, const std::string &url,
     file.reset();
     if (!ok && there)
         storage.remove(path.c_str());
+    const bool nothing = !ok && (error == "Answer 204" || error == "Answer 404");
     if (gone)
-        *gone = !ok && (error == "Answer 204" || error == "Answer 404");
+        *gone = nothing;
+    if (!ok && !nothing)
+        kept.reset(); // whatever was wrong with the connection, the next one is a new one
     return ok && there;
 }
 

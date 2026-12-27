@@ -11,7 +11,7 @@
 #include "freertos/task.h"
 #include <esp_heap_caps.h>
 
-static constexpr uint32_t WORKER_STACK = 8192;
+static constexpr uint32_t WORKER_STACK = 12288;
 static constexpr uint32_t WORKER_EXIT_TIMEOUT_MS = 10000; // wait for worker to exit before queues die
 
 void AsyncTileLoader::workerTask(void *arg)
