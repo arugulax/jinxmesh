@@ -74,6 +74,9 @@ bool startOpenFreeMap(const Area &area, std::string &error);
 bool nextOpenFreeMapPart(const Installed &region, std::string &error);
 // how many tiles a part holds and how many the map of the area has, to show before it starts
 uint32_t openFreeMapTiles(double west, double south, double east, double north);
+// the area so many miles around a position, for startOpenFreeMap(), and its tiles: a circle, not the box
+Area around(double latitude, double longitude, double miles, const std::string &name);
+uint32_t aroundTiles(const Area &area);
 constexpr uint32_t c_partTiles = 2900;
 constexpr uint64_t c_partBytes = 49ull * 1000 * 1000;
 // Update: Contournado files that changed are fetched again; OpenFreeMap starts over when its map is newer

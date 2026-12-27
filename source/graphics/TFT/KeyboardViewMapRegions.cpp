@@ -59,7 +59,8 @@ uint32_t partsOf(uint32_t tiles)
 
 constexpr uint32_t c_regionDownload = 0xFFFF0001, c_regionStop = 0xFFFF0002, c_deleting = 0xFFFF0003, c_deleteAll = 0xFFFF0004,
                    c_waiting = 0xFFFF0005, c_start = 0xFFFF0006, c_allAreas = 0xFFFF0007,
-                   c_here = 0xFFFF0008;
+                   c_here = 0xFFFF0008, c_around = 0xFFFF0009;
+constexpr double c_aroundMiles = 25; // at most latitudes that is one part of OpenFreeMap's, see c_partTiles
 constexpr size_t c_mostNeighbors = 16;
 constexpr uint32_t c_set = 0x10000;    // and up: an entry of setList; below it one of regionList
 constexpr uint32_t c_deleteFor = 25;   // ms of deleting between two looks at the keys
@@ -133,6 +134,11 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
     } else {
         items.push_back("Download a region");
         values.push_back(c_regionDownload);
+        const mapregions::Area around = aroundHere();
+        if (!around.code.empty()) {
+            items.push_back("Map, " + around.name);
+            values.push_back(c_around);
+        }
     }
     if (p.waiting) {
         items.push_back((p.held ? "On hold: " : "Then: ") + p.next + (p.waiting > 1 ? " and " + std::to_string(p.waiting - 1) + " more" : ""));
@@ -244,6 +250,27 @@ void KeyboardView_320x240::openRegionCountries(void)
         values.push_back((uint32_t)i);
     }
     openPicker(Setting::MapCountry, "Download a region", std::move(items), std::move(values));
+}
+
+/**
+ * OpenFreeMap's map of the country around this device; no code when the position is not known or that map is here.
+ */
+mapregions::Area KeyboardView_320x240::aroundHere(void)
+{
+    const NodeRecord *own = nodeStore.find(ownNode);
+    if (!own || !own->position.hasCoordinates())
+        return {};
+    const double latitude = own->position.latitude * 1e-7, longitude = own->position.longitude * 1e-7;
+    for (const mapregions::Installed &r : regionList) {
+        // whichever map of OpenFreeMap has this place well inside it
+        const double high = (r.north - r.south) / 4, wide = (r.east - r.west) / 4;
+        if (r.source == "openfreemap" && latitude > r.south + high && latitude < r.north - high && longitude > r.west + wide && longitude < r.east - wide)
+            return {};
+    }
+    const TownIndex::Place &place = ownPlace();
+    char name[80];
+    snprintf(name, sizeof(name), "%.0f miles around %.40s", c_aroundMiles, place.town.valid() ? place.town.name.c_str() : "here");
+    return mapregions::around(latitude, longitude, c_aroundMiles, name);
 }
 
 std::string KeyboardView_320x240::stateHere(void)
@@ -389,6 +416,15 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
             mapregions::dropWaiting();
             mapregions::cancel();
             toast(more ? "Downloads stopped, the waiting ones too" : "Download stopped");
+        } else if (value == c_around) {
+            const mapregions::Area area = aroundHere();
+            std::string error = "No position yet";
+            if (!wifiUp)
+                toast("Wi-Fi first: Settings, Wi-Fi");
+            else if (!area.code.empty() && mapregions::startOpenFreeMap(area, error))
+                toast((area.name + ": " + std::to_string(mapregions::aroundTiles(area)) + " tiles").c_str(), 3000);
+            else
+                toast(error.c_str(), 4000);
         } else if (value == c_waiting) {
             const mapregions::Progress p = mapregions::progress();
             openPicker(Setting::MapWaiting, (p.held ? "On hold: " + p.next : "Waiting: " + p.next).c_str(),

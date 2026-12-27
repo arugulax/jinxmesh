@@ -1,4 +1,5 @@
 #include "graphics/map/MapRegions.h"
+#include "graphics/map/TileRanges.h"
 #include "graphics/map/TlsRoots.h"
 #include "graphics/map/pmtiles.hpp"
 #include "util/ILog.h"
@@ -32,9 +33,7 @@ const char *const c_ofmTileJson = "https://tiles.openfreemap.org/planet/latest";
 const char *const c_userAgent = "JinxMesh/2.8 (offline map download; https://github.com/arugulax/jinxmesh)";
 const char *const c_list = "/maps/regions.json";
 const char *const c_upToDate = ": the newest maps are on the card";
-constexpr uint8_t c_ofmMaxZoom = 14;
-// below zoom 6 a tile covers half a continent: big, the same for every region, and of no use on this screen
-constexpr uint8_t c_ofmMinZoom = 6;
+const char *const c_aroundCode = "here-"; // the code of an area that is a circle around where the device was
 
 IStorage *store = nullptr;
 
@@ -510,40 +509,6 @@ Installed *findIn(std::vector<Installed> &list, const std::string &source, const
 
 // -------- the tiles of an area, for OpenFreeMap: zoom 0 to 14, row by row --------
 
-struct Ranges {
-    uint32_t x0[c_ofmMaxZoom + 1], x1[c_ofmMaxZoom + 1], y0[c_ofmMaxZoom + 1], y1[c_ofmMaxZoom + 1];
-    uint32_t before[c_ofmMaxZoom + 2]; // tiles of the zooms below
-    Ranges(double west, double south, double east, double north)
-    {
-        before[0] = 0;
-        for (uint8_t z = 0; z <= c_ofmMaxZoom; z++) {
-            const double n = (double)(1u << z);
-            auto tx = [&](double lon) { return (uint32_t)std::max(0.0, std::min(n - 1, floor((lon + 180.0) / 360.0 * n))); };
-            auto ty = [&](double lat) {
-                const double r = lat * M_PI / 180.0;
-                return (uint32_t)std::max(0.0, std::min(n - 1, floor((1.0 - asinh(tan(r)) / M_PI) / 2.0 * n)));
-            };
-            x0[z] = tx(west), x1[z] = tx(east), y0[z] = ty(north), y1[z] = ty(south);
-            // bounds the wrong way round are one column or one row, not a count that wraps around
-            if (x1[z] < x0[z])
-                x1[z] = x0[z];
-            if (y1[z] < y0[z])
-                y1[z] = y0[z];
-            before[z + 1] = before[z] + (z < c_ofmMinZoom ? 0 : (x1[z] - x0[z] + 1) * (y1[z] - y0[z] + 1));
-        }
-    }
-    uint32_t count(void) const { return before[c_ofmMaxZoom + 1]; }
-    void tile(uint32_t index, uint8_t &z, uint32_t &x, uint32_t &y) const
-    {
-        z = c_ofmMinZoom;
-        while (z < c_ofmMaxZoom && index >= before[z + 1])
-            z++;
-        const uint32_t i = index - before[z], w = x1[z] - x0[z] + 1;
-        x = x0[z] + i % w;
-        y = y0[z] + i / w;
-    }
-};
-
 // -------- the download under way --------
 
 struct Job {
@@ -557,6 +522,7 @@ struct Job {
 
 struct Run {
     bool active = false;
+    std::unique_ptr<TileRanges> ranges; // the tiles of the area, of OpenFreeMap
     std::string source, area, name, version;
     double west = 0, south = 0, east = 0, north = 0;
     std::vector<Job> jobs;
@@ -790,7 +756,7 @@ bool startPart(const std::string &area, const std::string &name, double west, do
         return false;
     if (!enoughRoom(c_partBytes, error))
         return false;
-    const Ranges ranges(west, south, east, north);
+    const TileRanges ranges(west, south, east, north, area.compare(0, strlen(c_aroundCode), c_aroundCode) == 0);
     if (first >= ranges.count()) {
         error = "This map is complete";
         return false;
@@ -808,7 +774,12 @@ bool startPart(const std::string &area, const std::string &name, double west, do
     run.areaTiles = ranges.count();
     run.tile = first;
     char file[64];
-    snprintf(file, sizeof(file), "/maps/openfreemap/%s-%04u.pmtiles", area.c_str(), (unsigned)(first / c_partTiles + 1));
+    // a part that ended early, at its most bytes, makes the next begin within the same count of tiles: that one is
+    // named by its tile, or it would take the place of the part before it
+    if (first % c_partTiles == 0)
+        snprintf(file, sizeof(file), "/maps/openfreemap/%s-%04u.pmtiles", area.c_str(), (unsigned)(first / c_partTiles + 1));
+    else
+        snprintf(file, sizeof(file), "/maps/openfreemap/%s-t%06u.pmtiles", area.c_str(), (unsigned)first);
     run.partPath = file;
     store->mkdir("/maps");
     store->mkdir("/maps/openfreemap");
@@ -823,6 +794,11 @@ bool startPart(const std::string &area, const std::string &name, double west, do
     run.total = job.last - first;
     run.done = 0;
     return true;
+}
+
+bool isAround(const std::string &area)
+{
+    return area.compare(0, strlen(c_aroundCode), c_aroundCode) == 0;
 }
 
 // one tile of the part; false when the part is over
@@ -854,7 +830,9 @@ bool stepTile(void)
     }
     uint8_t z;
     uint32_t x, y;
-    Ranges(run.west, run.south, run.east, run.north).tile(run.tile, z, x, y);
+    if (!run.ranges)
+        run.ranges.reset(new TileRanges(run.west, run.south, run.east, run.north, isAround(run.area)));
+    run.ranges->tile(run.tile, z, x, y);
     std::string error, tile;
     if (!get.text(expand(job.tileUrl, z, x, y), tile, 4u * 1024 * 1024, error)) {
         // tiles of empty sea and the like are not there: that is no failure
@@ -1190,7 +1168,7 @@ void dropWaiting(void)
 
 uint32_t openFreeMapTiles(double west, double south, double east, double north)
 {
-    return Ranges(west, south, east, north).count();
+    return TileRanges(west, south, east, north).count();
 }
 
 bool startOpenFreeMap(const Area &area, std::string &error)
@@ -1198,6 +1176,27 @@ bool startOpenFreeMap(const Area &area, std::string &error)
     std::vector<Installed> list = readList();
     const Installed *had = findIn(list, "openfreemap", area.code);
     return startPart(area.code, area.name, area.west, area.south, area.east, area.north, had ? had->nextTile : 0, error);
+}
+
+Area around(double latitude, double longitude, double miles, const std::string &name)
+{
+    Area area;
+    const double pi = 3.14159265358979323846, high = miles * 1.609344 / TileRanges::c_kmPerDegree;
+    const double wide = high / std::max(0.01, cos(latitude * pi / 180));
+    area.west = std::max(-180.0, longitude - wide), area.east = std::min(180.0, longitude + wide);
+    area.south = std::max(-90.0, latitude - high), area.north = std::min(90.0, latitude + high);
+    // to a tenth of a degree: asked for again a few miles on, it is the same map
+    char code[32];
+    snprintf(code, sizeof(code), "%s%03d%c%04d%c", c_aroundCode, (int)lround(fabs(latitude) * 10), latitude < 0 ? 's' : 'n', (int)lround(fabs(longitude) * 10),
+             longitude < 0 ? 'w' : 'e');
+    area.code = code;
+    area.name = name;
+    return area;
+}
+
+uint32_t aroundTiles(const Area &area)
+{
+    return TileRanges(area.west, area.south, area.east, area.north, true).count();
 }
 
 bool nextOpenFreeMapPart(const Installed &region, std::string &error)

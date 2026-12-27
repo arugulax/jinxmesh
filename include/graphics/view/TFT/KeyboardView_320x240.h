@@ -3,6 +3,7 @@
 #include "util/RouteGraph.h"
 #include "util/TownIndex.h"
 #include "graphics/common/MeshtasticView.h"
+#include "graphics/map/MapRegions.h"
 #include "graphics/common/NodeStore.h"
 #include <array>
 #include <map>
@@ -1093,6 +1094,7 @@ class KeyboardView_320x240 : public MeshtasticView
     void pickArea(size_t index);     // what to download of it
     // the code of the state this device is in ("us-vt"), by the town data; empty: not known
     std::string stateHere(void);
+    mapregions::Area aroundHere(void);
     // where areaList has areas around this device that are not on the card yet, the likeliest first
     std::vector<size_t> areasHere(void);
     bool regionsPick(Setting what, uint32_t value, uint32_t target);
