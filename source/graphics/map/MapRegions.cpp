@@ -31,6 +31,7 @@ const char *const c_hillshadeList = "https://github.com/Contournado/contournado/
 const char *const c_ofmTileJson = "https://tiles.openfreemap.org/planet/latest";
 const char *const c_userAgent = "JinxMesh/2.8 (offline map download; https://github.com/arugulax/jinxmesh)";
 const char *const c_list = "/maps/regions.json";
+const char *const c_upToDate = ": the newest maps are on the card";
 constexpr uint8_t c_ofmMaxZoom = 14;
 // below zoom 6 a tile covers half a continent: big, the same for every region, and of no use on this screen
 constexpr uint8_t c_ofmMinZoom = 6;
@@ -584,6 +585,9 @@ struct Run {
 } run;
 Get get; // the connection of the download under way
 std::string lastMessage;
+std::vector<Area> queue; // the areas still to come
+Area current;            // the one under way, from Contournado
+bool queueHeld = false;
 std::vector<uint8_t> buffer;
 
 void finish(const std::string &message)
@@ -603,6 +607,12 @@ void fail(const std::string &why)
         store->remove((run.partPath + ".part").c_str());
     if (run.job < run.jobs.size() && !run.jobs[run.job].path.empty())
         store->remove((run.jobs[run.job].path + ".part").c_str());
+    if (run.source == "contournado" && !current.code.empty()) {
+        // again when the user says so (goOn), and what comes after it waits as well
+        queue.insert(queue.begin(), current);
+        current = Area();
+        queueHeld = true;
+    }
     finish(run.name + ": " + why);
 }
 
@@ -937,6 +947,7 @@ bool stepFile(uint32_t budgetMs)
                 for (const std::string &p : run.paths)
                     if (p.find("/hillshade/") != std::string::npos || p.find("/elevation/") != std::string::npos)
                         shaded = true;
+                current = Area();
                 finish(run.name + (shaded ? ": contour lines and hillshade ready" : ": contour lines ready"));
                 return false;
             }
@@ -1122,13 +1133,59 @@ bool startContournado(const Area &area, std::string &error)
         return false;
     }
     if (run.jobs.empty()) {
-        error = area.name + ": the newest maps are on the card";
+        error = area.name + c_upToDate;
         return false;
     }
     if (!enoughRoom(run.total, error))
         return false;
     run.active = true;
+    current = area;
     return true;
+}
+
+void enqueue(const Area &area)
+{
+    for (const Area &a : queue)
+        if (a.code == area.code)
+            return;
+    if (queue.empty())
+        queueHeld = false;
+    queue.push_back(area);
+}
+
+bool startNext(std::string &error)
+{
+    error.clear();
+    if (run.active || queue.empty())
+        return false;
+    if (!hillshade(queue.front())) {
+        // without its list the hillshade would be missing and nobody told
+        error = queue.front().name + ": the hillshade list could not be read";
+        queueHeld = true;
+        return false;
+    }
+    const Area area = queue.front();
+    queue.erase(queue.begin());
+    if (startContournado(area, error))
+        return true;
+    if (error == area.name + c_upToDate) {
+        error.clear(); // nothing to fetch: on with the next
+    } else {
+        queue.insert(queue.begin(), area);
+        queueHeld = true;
+    }
+    return false;
+}
+
+void goOn(void)
+{
+    queueHeld = false;
+}
+
+void dropWaiting(void)
+{
+    queue.clear();
+    queueHeld = false;
 }
 
 uint32_t openFreeMapTiles(double west, double south, double east, double north)
@@ -1260,8 +1317,19 @@ bool remove(const Installed &region)
 
 void cancel(void)
 {
+    current = Area(); // it does not come back by itself
     if (run.active)
         fail("stopped");
+}
+
+void suspend(void)
+{
+    if (!run.active)
+        return;
+    const bool back = !current.code.empty();
+    fail("Wi-Fi is gone");
+    if (back)
+        queueHeld = false;
 }
 
 bool step(void)
@@ -1284,6 +1352,10 @@ Progress progress(void)
     if (run.active)
         p.what = run.name + (run.source == "openfreemap" ? ": OpenFreeMap" : run.job < run.jobs.size() ? ": " + run.jobs[run.job].label : "");
     p.message = lastMessage;
+    p.waiting = queue.size();
+    p.held = queueHeld;
+    if (!queue.empty())
+        p.next = queue.front().name;
     return p;
 }
 

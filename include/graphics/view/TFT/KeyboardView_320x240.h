@@ -234,6 +234,8 @@ class KeyboardView_320x240 : public MeshtasticView
         MapCountry,
         MapArea,
         MapAreaSource,
+        MapAreaMore,  // the areas next to it, to come after it
+        MapWaiting,   // the areas that wait for their download
         // Home tiles and apps
         HomeMenu,
         TilePick,
@@ -1085,6 +1087,14 @@ class KeyboardView_320x240 : public MeshtasticView
     void askMapDelete(uint32_t what, const std::string &name);
     void deleteMaps(uint32_t what);
     void openRegionCountries(void);
+    // the area picked and the ones beside it, to mark; every: all of the country's
+    void openMoreAreas(size_t focus = 0);
+    bool openAreas(size_t country);  // the areas of a country, those around this device first; false: no list
+    void pickArea(size_t index);     // what to download of it
+    // the code of the state this device is in ("us-vt"), by the town data; empty: not known
+    std::string stateHere(void);
+    // where areaList has areas around this device that are not on the card yet, the likeliest first
+    std::vector<size_t> areasHere(void);
     bool regionsPick(Setting what, uint32_t value, uint32_t target);
     void regionsTask(void);
     std::string mapRegionsSummary(void) const;

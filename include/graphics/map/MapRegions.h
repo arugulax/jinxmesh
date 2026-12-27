@@ -45,6 +45,10 @@ struct Progress {
     std::string what;       // "Vermont: contour lines"
     uint64_t done = 0, total = 0;
     std::string message;    // the last outcome, for a toast; cleared by takeMessage()
+    size_t waiting = 0;     // areas that come after it
+    std::string next;       // the first of them
+    bool held = false;      // they wait for the user: the download before them failed
+    bool busy(void) const { return running || (waiting && !held); }
 };
 
 void setStorage(IStorage *storage);
@@ -58,6 +62,13 @@ bool hillshade(Area &area);
 std::vector<Installed> installed(void);
 // starts the download of Contournado's files of an area (contour lines, elevation)
 bool startContournado(const Area &area, std::string &error);
+// more areas, one after another: they wait here (in memory), and startNext() begins the first of them. An area whose
+// download failed or lost its Wi-Fi goes back to the front. False: nothing began; error says why, empty when only
+// nothing was new
+void enqueue(const Area &area);
+bool startNext(std::string &error);
+void goOn(void);       // the user says so after a failure
+void dropWaiting(void);
 // starts the next part of the OpenFreeMap map of an area; partInfo says which, of about how many
 bool startOpenFreeMap(const Area &area, std::string &error);
 bool nextOpenFreeMapPart(const Installed &region, std::string &error);
@@ -69,6 +80,8 @@ constexpr uint64_t c_partBytes = 49ull * 1000 * 1000;
 bool update(const Installed &region, std::string &error);
 bool remove(const Installed &region);
 void cancel(void);
+// Wi-Fi is gone: the area starts again once it is back
+void suspend(void);
 // moves the download on; call often (it takes a few tens of milliseconds at most). True while one runs.
 bool step(void);
 // one small download (a tile, a list), on any task: the whole answer in out; false and error on failure.
