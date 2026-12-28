@@ -389,7 +389,7 @@ class Remote:
     def mirror(self, on=True):
         self._admin(field_varint(ADMIN_SET_DISPLAY_MIRROR, 1 if on else 0))
 
-    def frame(self, timeout=15, settle=0.6):
+    def frame(self, timeout=60, settle=0.6):  # a full picture takes 15 s and more at 115200 baud
         """Ask for a full screen and wait until it has come in and gone quiet; returns the framebuffer or None."""
         with self.changed:
             start = self.rects

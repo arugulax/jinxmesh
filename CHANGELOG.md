@@ -8,7 +8,14 @@ version followed by the JinxMesh firmware commit.
 
 - Map downloads survive a bad connection. A connection that fails is tried again and the file picks up where it
   stopped; Wi-Fi that drops pauses the download. The finished files of a region are kept across a restart, and
-  "Continue" fetches the rest. Checked against a test server that cuts connections, not yet on a device.
+  "Continue" fetches the rest. On an M9, a region of 2.3 GB came whole over a connection that was lost 15 times.
+- OpenFreeMap maps show the names of roads and trails, along the road, and the numbers of routes when zoomed out. They
+  were not drawn before, with or without contour lines. Names no longer run into each other.
+- The list of regions on the card can be read again on the device. Every list an M9 wrote was invalid, so finished
+  regions did not appear in Maps, had no "Update map", and were downloaded again after an interruption. Files that are
+  on the card already are recognized; their region is listed once it is chosen again under "Download a region".
+- Long downloads no longer stop after some hours for want of internal memory: small objects are kept in PSRAM, and the
+  list of regions is let go of once a choice is made. Not yet confirmed on a device.
 - The online map closes its connection when the Map tab is left, so that a download has the memory for its own.
 - A Wi-Fi password shows while it is typed; Up hides it.
 - Clearer wording on all screens. Long messages and notes wrap inside the screen.

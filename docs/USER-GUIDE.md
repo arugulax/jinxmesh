@@ -246,6 +246,9 @@ and still take up space.
 - **Map, 25 miles around <town>:** the OpenFreeMap map of the area around you, as one download. It is offered when your
   position is known and no map on the card covers it.
 
+An OpenFreeMap map shows route numbers when zoomed out, the names of main roads from zoom 13, of streets from 14, and of
+trails, tracks, and service roads from 15.
+
 A download continues behind a dark screen and pauses while the Map tab is open. When Wi-Fi drops, Maps says "Wi-Fi
 disconnected" and the download continues by itself once it is back. Other trouble with the connection is tried again for
 some minutes. After that the region is listed as "Paused": open it and choose **Continue**. A restart or **Stop** keeps
