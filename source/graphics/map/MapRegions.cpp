@@ -1415,8 +1415,8 @@ bool headerOf(const std::string &path, Installed &region, uint32_t &tiles)
     auto file = store->open(path.c_str(), OpenMode::Read);
     if (!file || file->read(h, sizeof(h)) != (int32_t)sizeof(h) || memcmp(h, "PMTiles", 7) != 0)
         return false;
-    auto degrees = [&h](int at) { return (int32_t)(h[at] | h[at + 1] << 8 | h[at + 2] << 16 | (uint32_t)h[at + 3] << 24) * 1e-7; };
-    region.west = degrees(102), region.south = degrees(106), region.east = degrees(110), region.north = degrees(114);
+    auto coordinate = [&h](int at) { return (int32_t)(h[at] | h[at + 1] << 8 | h[at + 2] << 16 | (uint32_t)h[at + 3] << 24) * 1e-7; };
+    region.west = coordinate(102), region.south = coordinate(106), region.east = coordinate(110), region.north = coordinate(114);
     tiles = h[72] | h[73] << 8 | h[74] << 16 | (uint32_t)h[75] << 24;
     std::string error;
     return partUsable(region.area, region.area, region.west, region.south, region.east, region.north, error);
