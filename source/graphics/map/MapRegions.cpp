@@ -512,8 +512,10 @@ std::vector<Installed> readList(void)
     while ((n = file->read(buffer, sizeof(buffer))) > 0 && text.size() < 256 * 1024)
         text.append(buffer, n);
     minijson::Value root;
-    if (!minijson::parse(text, root))
+    if (!minijson::parse(text, root)) {
+        ILOG_WARN("%s cannot be read, %u bytes", c_list, (unsigned)text.size());
         return out;
+    }
     for (const minijson::Value &r : root["regions"].items) {
         Installed one;
         one.source = r["source"].str();
@@ -541,12 +543,13 @@ bool writeList(const std::vector<Installed> &list)
     std::string text = "{\"regions\": [\n";
     for (size_t i = 0; i < list.size(); i++) {
         const Installed &r = list[i];
+        // the size not with %llu: the C library of the device has no such thing and writes the letters "lu", which
+        // made every list written there one that cannot be read
         char numbers[200];
-        snprintf(numbers, sizeof(numbers),
-                 "\"bytes\": %llu, \"west\": %.5f, \"south\": %.5f, \"east\": %.5f, \"north\": %.5f, \"nextTile\": %u, \"tiles\": %u",
-                 (unsigned long long)r.bytes, r.west, r.south, r.east, r.north, (unsigned)r.nextTile, (unsigned)r.tiles);
+        snprintf(numbers, sizeof(numbers), "\"west\": %.5f, \"south\": %.5f, \"east\": %.5f, \"north\": %.5f, \"nextTile\": %u, \"tiles\": %u",
+                 r.west, r.south, r.east, r.north, (unsigned)r.nextTile, (unsigned)r.tiles);
         text += "  {\"source\": " + quoted(r.source) + ", \"area\": " + quoted(r.area) + ", \"name\": " + quoted(r.name) +
-                ", \"version\": " + quoted(r.version) + ", " + numbers + ", \"paths\": [";
+                ", \"version\": " + quoted(r.version) + ", \"bytes\": " + std::to_string(r.bytes) + ", " + numbers + ", \"paths\": [";
         for (size_t j = 0; j < r.paths.size(); j++)
             text += (j ? ", " : "") + quoted(r.paths[j]);
         text += "], \"sha256\": [";
@@ -739,8 +742,9 @@ bool again(const std::string &error)
     run.waitSince = lv_tick_get();
     run.trouble = said(error);
 #if defined(ARDUINO_ARCH_ESP32)
-    ILOG_WARN("map download: %s: %s, again in %u s (Wi-Fi %d dBm, %u bytes of internal RAM free)", run.name.c_str(), error.c_str(),
-              (unsigned)(run.wait / 1000), (int)WiFi.RSSI(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    ILOG_WARN("map download: %s: %s, again in %u s (Wi-Fi %d dBm, %u bytes of internal RAM free, %u in one piece)", run.name.c_str(),
+              error.c_str(), (unsigned)(run.wait / 1000), (int)WiFi.RSSI(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
 #else
     ILOG_WARN("map download: %s: %s, again in %u s", run.name.c_str(), error.c_str(), (unsigned)(run.wait / 1000));
 #endif
@@ -1248,7 +1252,9 @@ bool stepFile(uint32_t budgetMs)
                 finish(run.name + (shaded ? ": contour lines and hillshade ready" : ": contour lines ready"));
                 return false;
             }
-            saveRegion(false); // what is here is known as the area's, also when the rest comes another day
+            // what is here is known as the area's, also when the rest comes another day
+            if (!saveRegion(false))
+                ILOG_WARN("map download: %s: the region list could not be saved", run.name.c_str());
             return true;
         }
         // more than the list says is not the file: it stops here and not when the card is full
@@ -1417,7 +1423,7 @@ bool startContournado(const Area &area, std::string &error)
     // what an earlier download of the area brought and is still on the card, unchanged, is not fetched again
     std::vector<Installed> list = readList();
     const Installed *had = findIn(list, "contournado", area.code);
-    bool any = false;
+    bool any = false, found = false;
     for (const File &f : area.files) {
         const bool contours = endsWith(f.name, "-contours.pmtiles");
         const bool elevation = endsWith(f.name, "-elevation.pmtiles");
@@ -1437,8 +1443,15 @@ bool startContournado(const Area &area, std::string &error)
         job.bytes = f.bytes;
         job.path = std::string(contours ? "/maps/contours/" : elevation ? "/maps/elevation/" : "/maps/hillshade/") + f.name;
         job.label = contours ? "contour lines" : elevation ? "elevation" : "hillshade";
-        if (had && std::find(had->sha256.begin(), had->sha256.end(), job.sha256) != had->sha256.end() &&
-            store->exists(job.path.c_str())) {
+        bool here = had && std::find(had->sha256.begin(), had->sha256.end(), job.sha256) != had->sha256.end() && store->exists(job.path.c_str());
+        if (!here && (!had || std::find(had->paths.begin(), had->paths.end(), job.path) == had->paths.end())) {
+            // not in the list, yet on the card in its full size: a file gets its name only after its checksum was
+            // right, so it is whole, and the list was lost (or written by a version that wrote it wrong)
+            auto file = store->exists(job.path.c_str()) ? store->open(job.path.c_str(), OpenMode::Read) : nullptr;
+            here = file && file->size() == job.bytes;
+            found = found || here;
+        }
+        if (here) {
             run.paths.push_back(job.path);
             run.sums.push_back(job.sha256);
             continue;
@@ -1450,11 +1463,18 @@ bool startContournado(const Area &area, std::string &error)
         error = "No Contournado maps available for " + area.name;
         return false;
     }
+    run.files = (uint32_t)(run.paths.size() + run.jobs.size());
+    if (found) {
+        ILOG_INFO("map download: %s: %u of %u files are on the card already", area.name.c_str(), (unsigned)run.paths.size(), (unsigned)run.files);
+        if (!saveRegion(false))
+            ILOG_WARN("map download: %s: the region list could not be saved", area.name.c_str());
+    }
     if (run.jobs.empty()) {
+        if (found)
+            lastMessage = area.name + ": found on the SD card";
         error = area.name + c_upToDate;
         return false;
     }
-    run.files = (uint32_t)(run.paths.size() + run.jobs.size());
     // what is there of the file that was cut off needs no room again
     uint64_t there = 0;
     for (const Job &job : run.jobs)

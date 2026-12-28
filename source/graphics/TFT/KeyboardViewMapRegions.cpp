@@ -678,6 +678,14 @@ void KeyboardView_320x240::regionsTask(void)
         // not under the map: its own tile fetching needs the memory a second secure connection would take
         mapregions::step();
     }
+    if (menu != Menu::Pick && (!areaList.empty() || !countryList.empty())) {
+        // the lists to choose from are read anew each time: the hundreds of names in them do not stay
+        std::vector<mapregions::Area>().swap(areaList);
+        std::vector<mapregions::Country>().swap(countryList);
+        areaOffered.clear();
+        areaMarked.clear();
+        areaAsked.clear();
+    }
     if (wifiUp && menu == Menu::Pick && popup.what == Setting::MapAreaMore) {
         // the hillshade is most of what a region takes: asked for once a region is marked, so that the sum is right
         for (size_t i : areaMarked) {
