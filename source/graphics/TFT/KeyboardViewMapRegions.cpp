@@ -501,7 +501,9 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         } else if (!wifiUp) {
             toast("Wi-Fi first: Settings, Wi-Fi");
         } else if (value == 2 ? mapregions::nextOpenFreeMapPart(r, error) : mapregions::update(r, error)) {
-            toast((r.name + (r.complete() ? ": update found, downloading" : ": downloading")).c_str());
+            const mapregions::Progress p = mapregions::progress();
+            const unsigned percent = p.total ? (unsigned)(p.done * 100 / p.total) : 0;
+            toast((r.name + (r.complete() ? ": update found, downloading" : percent ? ": continuing at " + std::to_string(percent) + "%" : ": downloading")).c_str());
         } else {
             toast(error.c_str(), 5000);
         }

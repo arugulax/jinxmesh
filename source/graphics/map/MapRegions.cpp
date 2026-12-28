@@ -641,6 +641,7 @@ struct Run {
     uint32_t partTiles = 0, areaTiles = 0;
     // what is shown
     uint64_t done = 0, total = 0;
+    uint64_t kept = 0; // what was on the card before this download: shown as done, so that it goes on and not from 0%
     std::vector<std::string> paths, sums;
 } run;
 Get get; // the connection of the download under way
@@ -1034,6 +1035,7 @@ bool startPart(const std::string &area, const std::string &name, double west, do
     uint8_t blank[pmtiles::HEADER_BYTES] = {};
     run.out->write(blank, sizeof(blank));
     run.total = job.last - first;
+    run.kept = first % c_partTiles; // of a part that ended early
     run.done = 0;
     return true;
 }
@@ -1285,8 +1287,8 @@ bool stepFile(uint32_t budgetMs)
             run.safeSha = run.sha;
         }
         if (run.total && before * 20 / run.total != run.done * 20 / run.total)
-            ILOG_INFO("map download: %s, %s, %u%% of %u MB", run.name.c_str(), job.label.c_str(), (unsigned)(run.done * 100 / run.total),
-                      (unsigned)(run.total >> 20));
+            ILOG_INFO("map download: %s, %s, %u%% of %u MB", run.name.c_str(), job.label.c_str(), (unsigned)((run.kept + run.done) * 100 / (run.kept + run.total)),
+                      (unsigned)((run.kept + run.total) >> 20));
     }
     return true;
 }
@@ -1599,6 +1601,7 @@ bool startContournado(const Area &area, std::string &error)
         if (here) {
             run.paths.push_back(job.path);
             run.sums.push_back(job.sha256);
+            run.kept += f.bytes;
             continue;
         }
         run.jobs.push_back(job);
@@ -1937,8 +1940,8 @@ Progress progress(void)
 {
     Progress p;
     p.running = run.active;
-    p.done = run.done;
-    p.total = run.total;
+    p.done = run.kept + run.done;
+    p.total = run.kept + run.total;
     if (run.active)
         p.what = run.name + (run.source == "openfreemap" ? ": OpenFreeMap" : run.job < run.jobs.size() ? ": " + run.jobs[run.job].label : "");
     p.message = lastMessage;
