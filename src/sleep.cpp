@@ -723,7 +723,11 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
     notifyLightSleepEnd.notifyObservers(cause); // Button interrupts are reattached here
 
     if (cause == ESP_SLEEP_WAKEUP_GPIO) {
+#if defined(KB_INT) && defined(LIGHT_SLEEP_QUICK_SECS)
+        LOG_INFO("Exit light sleep gpio (%s)", lightSleepKeyWake ? "key" : "radio");
+#else
         LOG_INFO("Exit light sleep gpio");
+#endif
         // If we woke because of a GPIO, it's possible power needs to run to handle.
         power->setIntervalFromNow(0);
         runASAP = true;
