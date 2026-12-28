@@ -119,6 +119,14 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
     mapregions::setStorage(storage);
     if (rescan) {
         regionList = mapregions::installed();
+        for (mapregions::Installed &r : regionList) {
+            // one that was found again on the card: by the town in its middle, where that is known
+            if (r.source != "openfreemap" || r.name.compare(0, strlen(mapregions::c_aroundName), mapregions::c_aroundName) != 0 || !openTowns())
+                continue;
+            const TownIndex::Place middle = towns.find((int32_t)((r.south + r.north) * 0.5e7), (int32_t)((r.west + r.east) * 0.5e7));
+            if (middle.town.valid())
+                r.name = mapregions::c_aroundName + middle.town.name;
+        }
         regionCount = (int)regionList.size();
         std::vector<std::string> known;
         for (const mapregions::Installed &r : regionList)
@@ -474,7 +482,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
                 values.push_back(0);
             }
             if (r.complete() || r.source == "openfreemap") {
-                items.push_back("Update map");
+                items.push_back("Update");
                 values.push_back(0);
             }
             items.push_back("Delete");
@@ -493,9 +501,9 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         } else if (!wifiUp) {
             toast("Wi-Fi first: Settings, Wi-Fi");
         } else if (value == 2 ? mapregions::nextOpenFreeMapPart(r, error) : mapregions::update(r, error)) {
-            toast((r.name + ": downloading").c_str());
+            toast((r.name + (r.complete() ? ": update found, downloading" : ": downloading")).c_str());
         } else {
-            toast(error.c_str(), 4000);
+            toast(error.c_str(), 5000);
         }
         return true;
     }

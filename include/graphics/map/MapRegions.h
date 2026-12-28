@@ -60,8 +60,9 @@ bool areas(const Country &country, std::vector<Area> &out, std::string &error);
 // adds Contournado's hillshade pieces of an area to its files, where it has made them; asked once an area.
 // false when the list could not be read (not a 404): it is asked again next time
 bool hillshade(Area &area);
-// the regions on the card
+// the regions on the card, also those that its list has lost
 std::vector<Installed> installed(void);
+constexpr const char *c_aroundName = "Around "; // begins the name of a map found again, its place in degrees after it
 // starts the download of Contournado's files of an area (contour lines, elevation)
 bool startContournado(const Area &area, std::string &error);
 // more areas, one after another: they wait here (in memory), and startNext() begins the first of them. An area whose
