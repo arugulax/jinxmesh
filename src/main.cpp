@@ -483,7 +483,11 @@ void setup()
     // The keyboard view keeps its nodes, chats and lists in many small objects. Below upstream's limit of
     // 2048 bytes they all came from the 250 kB of internal RAM, which left 12 kB of it with Bluetooth on
     // and no room for a task's stack. Internal RAM is for what cannot live elsewhere: stacks, the radios.
-    heap_caps_malloc_extmem_enable(64);
+    // No lower limit: with one of 64 bytes the short names of a list of map regions took 16 kB of it and the small
+    // records kept per node some more every hour, until no 1600 bytes in one piece were left for the AES of a secure
+    // connection. What needs internal RAM asks for it by name (MALLOC_CAP_INTERNAL, _DMA), whatever its size, and
+    // atomics in PSRAM are taken care of (CONFIG_STDATOMIC_S32C1I_SPIRAM_WORKAROUND).
+    heap_caps_malloc_extmem_enable(0);
 #else
     // use PSRAM for malloc calls > 2048 bytes
     heap_caps_malloc_extmem_enable(2048);
