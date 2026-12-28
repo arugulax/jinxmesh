@@ -12,8 +12,10 @@ version followed by the JinxMesh firmware commit.
 - OpenFreeMap maps show the names of roads and trails, along the road, and the numbers of routes when zoomed out. They
   were not drawn before, with or without contour lines. Names no longer run into each other.
 - The list of regions on the card can be read again on the device. Every list an M9 wrote was invalid, so finished
-  regions did not appear in Maps, had no "Update map", and were downloaded again after an interruption. Files that are
-  on the card already are recognized; their region is listed once it is chosen again under "Download a region".
+  regions did not appear in Maps, could not be updated, and were downloaded again after an interruption. Maps that are on
+  the card already are recognized by their files, and the area around the device is not offered again once it is there.
+- "Update" in a region's menu compares the checksums of its files with Contournado's list and downloads only those that
+  changed. When none did, it says so.
 - Long downloads no longer stop after some hours for want of internal memory: small objects are kept in PSRAM, and the
   list of regions is let go of once a choice is made. Not yet confirmed on a device.
 - The online map closes its connection when the Map tab is left, so that a download has the memory for its own.

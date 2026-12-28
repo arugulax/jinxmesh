@@ -254,6 +254,10 @@ disconnected" and the download continues by itself once it is back. Other troubl
 some minutes. After that the region is listed as "Paused": open it and choose **Continue**. A restart or **Stop** keeps
 the files of a region that are complete ("3 of 10 files"), and **Continue** in the region's menu fetches the rest.
 
+**Update** in a region's menu compares its files with the ones Contournado has now, by their checksums, and downloads
+only those that changed. Contournado's maps change only rarely, so most of the time there are no updates. For an
+OpenFreeMap map it downloads the newest map, which changes about every week, from the start.
+
 **Views.** A view limits which nodes the map shows: all nodes, your favorites, or the nodes heard
 on one channel. The radio keeps no member list for a channel, so a channel view shows nodes that
 have been *heard* on that channel. Someone who has the channel and has sent nothing does not
