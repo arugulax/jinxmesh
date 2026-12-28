@@ -1100,6 +1100,9 @@ struct MvtFeature {
     const char *label; // places, peaks, waters, street numbers: UTF-8 in the tile, made ASCII when drawn
     uint32_t labelLength;
     int32_t number; // the height of a peak or a contour line, feet
+    const char *ref; // the number of a road
+    uint32_t refLength;
+    uint8_t road; // the kind of the road a name is of
 };
 
 // the order of drawing, the last on top
@@ -1112,7 +1115,140 @@ int rankOf(uint8_t kind)
     for (size_t i = 0; i < sizeof(order); i++)
         if (order[i] == kind)
             return (int)i;
-    return 100;
+    // the names, the most important first: one that has no room next to those before it is left out
+    switch (kind) {
+    case VectorMap::City:
+        return 100;
+    case VectorMap::Town:
+        return 101;
+    case VectorMap::Village:
+        return 102;
+    case VectorMap::Peak:
+        return 103;
+    case VectorMap::RoadName:
+        return 110; // and up to 119 by the road, see nameRank
+    case VectorMap::WaterName:
+        return 114;
+    default:
+        return 120;
+    }
+}
+
+uint8_t nameRank(uint8_t road)
+{
+    switch (road) {
+    case VectorMap::Motorway:
+        return 110;
+    case VectorMap::Primary:
+        return 111;
+    case VectorMap::Secondary:
+        return 112;
+    case VectorMap::Minor:
+        return 113;
+    case VectorMap::Path:
+    case VectorMap::Track:
+        return 115;
+    default:
+        return 116;
+    }
+}
+
+// the first zoom at which the names of such roads are shown; before it a road with a number has that
+uint8_t nameZoom(uint8_t road)
+{
+    switch (road) {
+    case VectorMap::Motorway:
+    case VectorMap::Primary:
+        return 13;
+    case VectorMap::Secondary:
+        return 13;
+    case VectorMap::Minor:
+        return 14;
+    default:
+        return 15;
+    }
+}
+
+// Where names are in a tile already, in squares of 4 pixels: the next one goes where there is room
+class Taken
+{
+  public:
+    // the squares under a strip of that length and height around a place, turned; mark: take them. True: all were free
+    bool strip(float x, float y, float co, float si, int length, int height, bool mark)
+    {
+        bool free = true;
+        for (float along = -length * 0.5f; along <= length * 0.5f + 2; along += 3) {
+            for (float across = -height * 0.5f; across <= height * 0.5f + 2; across += 3) {
+                const int cx = (int)floorf((x + along * co - across * si) / 4), cy = (int)floorf((y + along * si + across * co) / 4);
+                if ((unsigned)cx >= c_squares || (unsigned)cy >= c_squares)
+                    continue;
+                if (mark)
+                    rows[cy] |= 1ull << cx;
+                else if (rows[cy] >> cx & 1)
+                    free = false;
+            }
+        }
+        return free;
+    }
+
+  private:
+    static constexpr unsigned c_squares = c_size / 4;
+    uint64_t rows[c_squares] = {};
+};
+
+/**
+ * A place for a name of that width on a line (sixteenths of a pixel): a stretch that is nearly straight, whole inside
+ * the tile, and free. Of those the one nearest to the middle of the tile. angle in 256ths of a turn, never upside down.
+ */
+bool placeOnLine(const std::vector<Point> &line, int width, Taken &taken, Point &middle, int8_t &angle)
+{
+    constexpr int height = 11;
+    // how far along the line each of its points is
+    std::vector<float> at(line.size(), 0);
+    for (size_t i = 1; i < line.size(); i++)
+        at[i] = at[i - 1] + hypotf((line[i].x - line[i - 1].x) / 16.0f, (line[i].y - line[i - 1].y) / 16.0f);
+    const float all = at.empty() ? 0 : at.back();
+    if (all < width * 0.9f)
+        return false; // a name longer than its road says nothing
+    size_t from = 0, to = 0;
+    auto pointAt = [&](float along, size_t &hint, float &x, float &y) {
+        while (hint + 2 < line.size() && at[hint + 1] < along)
+            hint++;
+        const float span = at[hint + 1] - at[hint], part = span > 0 ? std::min(1.0f, std::max(0.0f, (along - at[hint]) / span)) : 0;
+        x = (line[hint].x + (line[hint + 1].x - line[hint].x) * part) / 16.0f;
+        y = (line[hint].y + (line[hint + 1].y - line[hint].y) * part) / 16.0f;
+    };
+    // a long line that is mostly outside is walked in longer steps: no more than 400 of them
+    const float room = std::max(0.0f, all - width), step = std::max(6.0f, room / 400);
+    float best = 1e9f;
+    for (float along = 0; along <= room; along += step) {
+        float ax, ay, bx, by;
+        pointAt(along, from, ax, ay);
+        pointAt(along + width, to, bx, by);
+        const float x = (ax + bx) * 0.5f, y = (ay + by) * 0.5f;
+        if (x < 0 || y < 0 || x > c_size || y > c_size)
+            continue;
+        const float chord = hypotf(bx - ax, by - ay);
+        if (chord < width * 0.94f)
+            continue; // the road bends too much under it
+        float co = (bx - ax) / chord, si = (by - ay) / chord;
+        if (co < 0 || (co < 0.01f && si > 0))
+            co = -co, si = -si;
+        const float reachX = (fabsf(co) * width + fabsf(si) * height) * 0.5f + 2, reachY = (fabsf(si) * width + fabsf(co) * height) * 0.5f + 2;
+        if (x - reachX < 0 || y - reachY < 0 || x + reachX > c_size || y + reachY > c_size)
+            continue; // cut at the edge of the tile
+        const float far = hypotf(x - c_size / 2, y - c_size / 2);
+        if (far >= best || !taken.strip(x, y, co, si, width + 4, height, false))
+            continue;
+        best = far;
+        middle = {(int)(x * 16), (int)(y * 16)};
+        angle = (int8_t)lroundf(atan2f(si, co) * (128.0f / 3.14159265f));
+    }
+    if (best > 1e8f)
+        return false;
+    const float turn = angle * (3.14159265f / 128.0f);
+    taken.strip(middle.x / 16.0f, middle.y / 16.0f, cosf(turn), sinf(turn), width + 4, height, true);
+    return true;
 }
 
 // UTF-8 to what the map font has: accents dropped from the Latin letters, anything else left out; no more
@@ -1273,8 +1409,14 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
         const bool contours = named("contours"), water = named("water"), waterway = named("waterway"),
                    transportation = named("transportation"), boundary = named("boundary"), place = named("place"),
                    peak = named("mountain_peak"), waterName = named("water_name"), building = named("building"),
-                   houseNumber = named("housenumber");
-        if (!(contours || water || waterway || transportation || boundary || place || peak || waterName || building || houseNumber))
+                   houseNumber = named("housenumber"), roadName = named("transportation_name");
+        if (!(contours || water || waterway || transportation || boundary || place || peak || waterName || building || houseNumber || roadName))
+            continue;
+        // the lines and the names are drawn in passes of their own: what is not of this one is not read
+        const bool isName = place || peak || waterName || houseNumber || roadName;
+        if (!(parts & (isName ? Names : Lines)))
+            continue;
+        if (roadName && !layers.names)
             continue;
         if ((building || houseNumber) && (!layers.structures || z < 15))
             continue; // a town's worth of shapes for nothing
@@ -1285,7 +1427,7 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                 break;
             if (!one.first)
                 continue;
-            MvtFeature f{0, 0, 0, nullptr, 0, (uint16_t)extent, nullptr, 0, 0};
+            MvtFeature f{0, 0, 0, nullptr, 0, (uint16_t)extent, nullptr, 0, 0, nullptr, 0, 0};
             const uint8_t *tags = nullptr;
             uint32_t tagsLength = 0;
             Reader feature(one.first, one.second);
@@ -1306,7 +1448,7 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
             if (!feature.good() || !f.geometry)
                 continue;
             // the tags this drawing reads
-            MvtValue cls, name, latin, ele, eleFt, idx, level, maritime, number;
+            MvtValue cls, name, latin, ele, eleFt, idx, level, maritime, number, ref;
             Reader tagReader(tags ? tags : (const uint8_t *)"", tagsLength);
             while (tags && tagReader.more()) {
                 const uint32_t k = tagReader.varint(), v = tagReader.varint();
@@ -1332,6 +1474,8 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                     maritime = valueOf(values[v].first, values[v].second);
                 else if (keyIs("housenumber"))
                     number = valueOf(values[v].first, values[v].second);
+                else if (keyIs("ref"))
+                    ref = valueOf(values[v].first, values[v].second);
             }
             if (contours) {
                 // Contournado: ele in feet, idx on every fifth line (the hundreds, or every 50 m). A height that is no
@@ -1351,23 +1495,40 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                 f.kind = HouseNumber;
             } else if (waterway) {
                 f.kind = (cls.is("river") || cls.is("canal")) ? River : Stream;
-            } else if (transportation) {
+            } else if (transportation || roadName) {
+                uint8_t road = 0;
                 if (cls.is("motorway") || cls.is("trunk"))
-                    f.kind = Motorway;
+                    road = Motorway;
                 else if (cls.is("primary"))
-                    f.kind = Primary;
+                    road = Primary;
                 else if (cls.is("secondary") || cls.is("tertiary"))
-                    f.kind = Secondary;
+                    road = Secondary;
                 else if (cls.is("minor"))
-                    f.kind = Minor;
+                    road = Minor;
                 else if (cls.is("service"))
-                    f.kind = Service;
+                    road = Service;
                 else if (cls.is("track"))
-                    f.kind = Track;
+                    road = Track;
                 else if (cls.is("path"))
-                    f.kind = Path;
+                    road = Path;
                 else if (cls.is("rail") || cls.is("transit"))
-                    f.kind = Rail;
+                    road = Rail;
+                f.kind = road;
+                if (roadName) {
+                    // no name for a road that is not drawn, nor before there is room for it
+                    const MvtValue &label = latin.text ? latin : name;
+                    const bool named = label.text && z >= nameZoom(road);
+                    const bool numbered = ref.text && ref.length <= 8 && road >= Motorway && road <= Secondary;
+                    if (!road || road == Rail || f.type != 2 || !(named || numbered) ||
+                        !(road == Track || road == Path ? layers.trails : layers.roads))
+                        continue;
+                    if (named)
+                        f.label = label.text, f.labelLength = label.length;
+                    if (numbered)
+                        f.ref = ref.text, f.refLength = ref.length;
+                    f.road = road;
+                    f.kind = RoadName;
+                }
             } else if (boundary) {
                 const int admin = (int)level.number;
                 if (maritime.number != 0 || maritime.isTrue)
@@ -1397,7 +1558,7 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                 }
             }
             if (f.kind) {
-                f.rank = (uint8_t)rankOf(f.kind);
+                f.rank = f.kind == RoadName ? nameRank(f.road) : (uint8_t)rankOf(f.kind);
                 features.push_back(f);
             }
         }
@@ -1417,7 +1578,96 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
         looks[kind] = lookOf(kind, z, palette, layers);
     bool drawn = false;
     Rings rings;
+    Taken taken;
+    std::vector<Point> road;
+    std::vector<std::string> roadsNamed; // each road once a tile, however many pieces it is in
     const int64_t scale = (int64_t)1 << shift;
+    // the name of a road along it, or its number in a frame
+    auto nameRoad = [&](const MvtFeature &f) {
+        if (!canvas.afford((uint64_t)f.labelLength + f.geometryLength + 64))
+            return false;
+        std::string name = f.label ? asciiOf(f.label, f.labelLength, c_labelLetters) : "";
+        const bool framed = name.empty();
+        if (framed && f.ref)
+            name = asciiOf(f.ref, f.refLength, c_labelLetters);
+        if (name.empty() || std::find(roadsNamed.begin(), roadsNamed.end(), name) != roadsNamed.end())
+            return false;
+        const int64_t span = f.extent, subX = (int64_t)(x - (tx << shift)), subY = (int64_t)(y - (ty << shift));
+        const int width = Canvas::textWidth(vectormapfont::small, name.c_str(), name.size());
+        bool done = false;
+        Point middle{0, 0};
+        int8_t angle = 0;
+        auto place = [&]() {
+            if (done || road.size() < 2)
+                return;
+            int left = INT32_MAX, right = INT32_MIN, top = INT32_MAX, bottom = INT32_MIN;
+            for (const Point &p : road)
+                left = std::min(left, p.x), right = std::max(right, p.x), top = std::min(top, p.y), bottom = std::max(bottom, p.y);
+            if (right < 0 || bottom < 0 || left > c_size * 16 || top > c_size * 16 || !canvas.afford((uint64_t)road.size() * 4 + 4000))
+                return; // the road is not in this part of the tile
+            if (!framed) {
+                done = placeOnLine(road, width, taken, middle, angle);
+                return;
+            }
+            // a number lies level, somewhere on the road: also between its points, which may be far apart
+            float best = 1e9f;
+            for (size_t i = 1; i < road.size(); i++) {
+                const Point &a = road[i - 1], &b = road[i];
+                const int64_t reach = std::max(std::llabs((int64_t)b.x - a.x), std::llabs((int64_t)b.y - a.y));
+                const int steps = (int)std::min<int64_t>(256, reach / (8 * 16) + 1);
+                if (std::max(a.x, b.x) < 0 || std::max(a.y, b.y) < 0 || std::min(a.x, b.x) > c_size * 16 || std::min(a.y, b.y) > c_size * 16 ||
+                    !canvas.afford((uint64_t)steps * 4))
+                    continue;
+                for (int k = 0; k <= steps; k++) {
+                    const Point p{(int)(a.x + ((int64_t)b.x - a.x) * k / steps), (int)(a.y + ((int64_t)b.y - a.y) * k / steps)};
+                    const float px = p.x / 16.0f, py = p.y / 16.0f, far = hypotf(px - c_size / 2, py - c_size / 2);
+                    if (far >= best || px < width / 2 + 5 || py < 9 || px > c_size - width / 2 - 5 || py > c_size - 9 ||
+                        !taken.strip(px, py, 1, 0, width + 10, 16, false))
+                        continue;
+                    best = far;
+                    middle = p;
+                }
+            }
+            done = best < 1e8f;
+            if (done)
+                taken.strip(middle.x / 16.0f, middle.y / 16.0f, 1, 0, width + 10, 16, true);
+        };
+        road.clear();
+        Reader g(f.geometry, f.geometryLength);
+        int32_t cx = 0, cy = 0;
+        while (g.more() && !done) {
+            const uint32_t command = g.varint(), id = command & 7, count = command >> 3;
+            if (id != 1 && id != 2)
+                break;
+            for (uint32_t i = 0; i < count && g.good() && !done; i++) {
+                cx = (int32_t)((uint32_t)cx + (uint32_t)g.zigzag());
+                cy = (int32_t)((uint32_t)cy + (uint32_t)g.zigzag());
+                if (id == 1) {
+                    place();
+                    road.clear();
+                }
+                if (road.size() < c_maxRingPoints)
+                    road.push_back({(int)(((int64_t)cx * scale - subX * span) * 4096 / span), (int)(((int64_t)cy * scale - subY * span) * 4096 / span)});
+            }
+        }
+        place();
+        if (!done)
+            return false;
+        const uint16_t ink = rgb(palette.text), rim = rgb(palette.halo);
+        if (framed) {
+            const int left = middle.x / 16 - width / 2 - 3, top = middle.y / 16 - 6, right = left + width + 5, bottom = top + 12;
+            for (int py = top; py <= bottom; py++)
+                for (int px = left; px <= right; px++)
+                    canvas.dot(px, py, py == top || py == bottom || px == left || px == right ? ink : rim);
+            canvas.text(vectormapfont::small, left + 3, top + 2, name.c_str(), name.size(), ink, rim);
+        } else if (angle == 0) {
+            canvas.text(vectormapfont::small, middle.x / 16 - width / 2, middle.y / 16 - vectormapfont::smallHeight / 2, name.c_str(), name.size(), ink, rim);
+        } else {
+            canvas.turned(vectormapfont::small, middle, angle, name.c_str(), name.size(), ink, rim);
+        }
+        roadsNamed.push_back(name);
+        return true;
+    };
     for (const MvtFeature &f : features) {
         if (canvas.spent())
             break;
@@ -1430,6 +1680,11 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
                 continue;
             if ((f.kind == Village && z < 12) || (f.kind == Town && z < 10) || (f.kind == Peak && z < 12) || (f.kind == WaterName && z < 12))
                 continue;
+            if (f.kind == RoadName) {
+                if (nameRoad(f))
+                    drawn = true;
+                continue;
+            }
             // a long label of letters the font has not is walked to its end: charged like the rest
             if (!canvas.afford((uint64_t)f.labelLength + 1))
                 continue;
@@ -1484,6 +1739,9 @@ bool VectorMap::drawMvt(const uint8_t *data, size_t size, uint8_t tz, uint32_t t
             const int left = at.x - w / 2, top = f.kind == Peak ? at.y + 4 : at.y - h / 2;
             if (left < 1 || top < 1 || left + w > c_size - 1 || top + h > c_size - 1)
                 continue;
+            if (!canvas.afford((uint64_t)w * h / 8 + 1) || !taken.strip(left + w * 0.5f, top + h * 0.5f, 1, 0, w, h, false))
+                continue; // another name is there
+            taken.strip(left + w * 0.5f, top + h * 0.5f, 1, 0, w, h, true);
             if (f.kind == Peak)
                 for (int row = 0; row < 4; row++)
                     for (int col = -row; col <= row; col++)

@@ -117,3 +117,56 @@ TEST_CASE("Contour lines: a height that is no number is drawn as sea level, not 
 {
     CHECK(weights({{std::nan(""), false}, {1e300, false}}).size() == 2);
 }
+
+TEST_CASE("OpenFreeMap: the name of a road lies along it, with the names and not with the lines")
+{
+    auto varint = [](std::string &out, uint32_t v) {
+        for (; v > 127; v >>= 7)
+            out += (char)(v | 128);
+        out += (char)v;
+    };
+    auto field = [&](std::string &out, uint32_t number, const std::string &data) {
+        varint(out, number << 3 | 2);
+        varint(out, (uint32_t)data.size());
+        out += data;
+    };
+    // one road across the middle of the tile, from (100, 2048) to (4000, 2048)
+    auto tileOf = [&](const char *cls, const char *key, const char *value) {
+        std::string geometry, tags("\0\0\1\1", 4), feature, layer, tile, text;
+        for (uint32_t v : {9u, 200u, 4096u, 10u, 7800u, 0u})
+            varint(geometry, v);
+        field(feature, 2, tags);
+        varint(feature, 3 << 3), varint(feature, 2);
+        field(feature, 4, geometry);
+        field(layer, 1, "transportation_name");
+        field(layer, 2, feature);
+        field(layer, 3, "class");
+        field(layer, 3, key);
+        for (const char *v : {cls, value})
+            text.clear(), field(text, 1, v), field(layer, 4, text);
+        field(tile, 3, layer);
+        return tile;
+    };
+    std::vector<uint16_t> pixels(VectorMap::c_tile * VectorMap::c_tile);
+    auto drawn = [&](const std::string &tile, uint8_t z, const VectorMap::Layers &layers, uint8_t parts, int &top, int &bottom) {
+        std::fill(pixels.begin(), pixels.end(), 0x1234);
+        VectorMap::renderMvt((const uint8_t *)tile.data(), tile.size(), z, 5, 5, z, 5, 5, pixels.data(), false, layers, parts);
+        int count = 0;
+        top = 999, bottom = -1;
+        for (int i = 0; i < (int)pixels.size(); i++)
+            if (pixels[i] != 0x1234)
+                count++, top = std::min(top, i / VectorMap::c_tile), bottom = std::max(bottom, i / VectorMap::c_tile);
+        return count;
+    };
+    VectorMap::Layers all, none;
+    none.names = false;
+    int top, bottom;
+    const std::string street = tileOf("minor", "name", "Elm Street"), route = tileOf("primary", "ref", "302"), rail = tileOf("rail", "name", "Main Line");
+    CHECK(drawn(street, 14, all, VectorMap::Names, top, bottom) > 200);
+    CHECK((top >= 118 && bottom <= 138));
+    CHECK(drawn(street, 12, all, VectorMap::Names, top, bottom) == 0); // too far out for a small street
+    CHECK(drawn(street, 14, all, VectorMap::Lines, top, bottom) == 0);
+    CHECK(drawn(street, 14, none, VectorMap::Names, top, bottom) == 0);
+    CHECK(drawn(route, 10, all, VectorMap::Names, top, bottom) > 200); // its number
+    CHECK(drawn(rail, 14, all, VectorMap::Names, top, bottom) == 0);
+}
