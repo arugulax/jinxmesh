@@ -35,20 +35,40 @@ function term(text, cls) {
   if (!termTimer) termTimer = setTimeout(termFlush, 250);
 }
 
+// What the pane holds is laid out anew with every addition: with hours of a device's log in it, that took so long
+// that everything else on the page came late, the answers of a chip being flashed among it. So it holds the last
+// part only (all of it is in the server's log), and nothing is drawn while nobody can see it.
+const TERM_KEEP = 60000;
+let termSize = 0;
+
 function termFlush() {
   termTimer = 0;
+  if (document.hidden) {
+    let held = termPending.reduce((sum, p) => sum + p.text.length, 0);
+    while (termPending.length > 1 && held > TERM_KEEP) held -= termPending.shift().text.length;
+    if (termPending[0]?.text.length > TERM_KEEP) termPending[0].text = termPending[0].text.slice(-TERM_KEEP);
+    return; // drawn when the page is looked at again
+  }
   const pane = $("terminal");
   const follow = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
   for (const { text, cls } of termPending) {
     const span = document.createElement("span");
     if (cls) span.className = cls;
-    span.textContent = text;
+    span.textContent = text.slice(-TERM_KEEP);
+    termSize += span.textContent.length;
     pane.append(span);
   }
   termPending = [];
-  while (pane.childNodes.length > 1500) pane.firstChild.remove();
+  while (pane.childNodes.length > 1 && (termSize > TERM_KEEP || pane.childNodes.length > 1500)) {
+    termSize -= pane.firstChild.textContent.length;
+    pane.firstChild.remove();
+  }
   if (follow) pane.scrollTop = pane.scrollHeight;
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && termPending.length && !termTimer) termTimer = setTimeout(termFlush, 50);
+});
 
 // A line about what the page is doing; the server sees it too.
 function tool(text, cls = "tool") {
@@ -137,6 +157,8 @@ async function run(cmd) {
     case "reset":
       await resetDevice(device);
       return {};
+    case "loader":
+      return intoLoader(device);
     case "chip":
       return identify(device);
     case "flash":
@@ -289,6 +311,9 @@ async function withLoader(device, baud, work) {
     const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal: loaderTerminal });
     const intoBootloader = bootloaderReset(device.port, transport);
     loader.resetConstructors.classicReset = () => intoBootloader;
+    // the library waits a tenth of a second for the chip's first answers; a busy computer takes longer
+    const readPacket = loader.readPacket.bind(loader);
+    loader.readPacket = (op, timeout = 3000) => readPacket(op, Math.max(timeout, 1000));
     await loader.main();
     const result = await work(loader);
     await loader.after("hard_reset");
@@ -301,6 +326,20 @@ async function withLoader(device, baud, work) {
       await openDevice(device, monitored).catch((e) => tool(`device ${device.id}: monitor did not reopen (${e.message})`, "err"));
     }
   }
+}
+
+// Into the bootloader and no further: a tool on the server talks to the chip through the raw bridge.
+async function intoLoader(device) {
+  const baud = device.state === "open" ? device.baud : 115200;
+  await closeDevice(device);
+  if (device.state !== "closed") throw new Error(`device ${device.id} is ${device.state}`);
+  const transport = new Transport(device.port, false);
+  await transport.connect(115200);
+  transport.readLoop?.();
+  await bootloaderReset(device.port, transport).reset();
+  await transport.disconnect().catch(() => {});
+  await openDevice(device, baud);
+  return {};
 }
 
 function identify(device) {
@@ -1711,7 +1750,7 @@ $("add").onclick = async () => {
   }
 };
 $("remote").onchange = report;
-$("clear").onclick = () => $("terminal").replaceChildren();
+$("clear").onclick = () => { $("terminal").replaceChildren(); termSize = 0; };
 
 if ("serial" in navigator) {
   navigator.serial.addEventListener("connect", refresh);

@@ -117,6 +117,10 @@ def cmd_reset(args):
     command(args, "reset")
 
 
+def cmd_loader(args):
+    command(args, "loader")
+
+
 def cmd_chip(args):
     for key, value in command(args, "chip").items():
         print(f"{key}: {value}")
@@ -393,6 +397,7 @@ def main():
     sub.add_parser("close").set_defaults(run=cmd_close)
     sub.add_parser("reset").set_defaults(run=cmd_reset)
     sub.add_parser("chip").set_defaults(run=cmd_chip)
+    sub.add_parser("loader").set_defaults(run=cmd_loader)
     p = sub.add_parser("read", help="copy the device's flash into a file, a backup")
     p.add_argument("file")
     p.add_argument("--offset", type=lambda v: int(v, 0), default=0)
