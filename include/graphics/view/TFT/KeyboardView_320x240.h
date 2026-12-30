@@ -1097,7 +1097,10 @@ class KeyboardView_320x240 : public MeshtasticView
     void openRegionCountries(void);
     // the area picked and the ones beside it, to mark; every: all of the country's
     void openMoreAreas(size_t focus = 0);
-    bool openAreas(size_t country);  // the areas of a country, those around this device first; false: no list
+    bool openAreas(const std::string &country); // the areas of a country, those around this device first; false: no list yet
+    void openAreasHere(void);                   // the state this device is in
+    void regionsNews(void);                     // lists that came in the background, for what is on screen
+    void fetchRegionLists(void);                // the ones that are likely needed, ahead of time
     void pickArea(size_t index);     // what to download of it
     // the code of the state this device is in ("us-vt"), by the town data; empty: not known
     std::string stateHere(void);
@@ -1470,6 +1473,7 @@ class KeyboardView_320x240 : public MeshtasticView
     meshtastic_Config_NetworkConfig network{};
     std::vector<KnownNetwork> wifiKnown; // saved networks; out of reach of one, the strongest of the others is used
     bool wifiStarted = false;
+    bool wifiAgain = false; // applyWifi() is to be called again: a connection was being made
     bool wifiParked = false; // switched off behind a dark screen, back on with the screen
     bool passwordLost = false; // the stored Wi-Fi password could not be opened and has to be typed again
     bool wifiUp = false;

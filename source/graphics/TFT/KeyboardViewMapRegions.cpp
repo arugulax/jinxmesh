@@ -35,10 +35,13 @@ std::set<size_t> areaMarked;     // of areaList: to be downloaded with it
 uint8_t areaKinds = mapregions::AllKinds; // what of them
 bool areaAll = false;            // all are offered
 std::set<size_t> areaAsked;      // the marked ones whose hillshade was asked for: once each
+std::string countryShown;        // the code of the country whose areas are listed
+bool hereWanted = false;         // and once they are there, on to the one this device is in
 uint64_t freeBytes = 0;          // on the card, with freeText; 0: not known
 uint32_t nextTried = 0;          // when the next area of the queue was last begun
 int regionCount = -1; // regions on the card, for the tile; -1: not read yet
 bool wasRunning = false;
+bool wasLoading = false; // files or tiles were coming
 bool wasDeleting = false;
 uint32_t deleteAgain = 0;             // when a deletion the card refused is tried once more; 0: not
 uint8_t deleteTries = 0;
@@ -74,7 +77,8 @@ uint32_t partsOf(uint32_t tiles)
 
 constexpr uint32_t c_regionDownload = 0xFFFF0001, c_regionStop = 0xFFFF0002, c_deleting = 0xFFFF0003, c_deleteAll = 0xFFFF0004,
                    c_waiting = 0xFFFF0005, c_start = 0xFFFF0006, c_allAreas = 0xFFFF0007,
-                   c_here = 0xFFFF0008, c_around = 0xFFFF0009;
+                   c_here = 0xFFFF0008, c_around = 0xFFFF0009, c_loading = 0xFFFF000A;
+constexpr uint32_t c_week = 7 * mapregions::c_day;
 constexpr double c_aroundMiles = 25; // at most latitudes that is one part of OpenFreeMap's, see c_partTiles
 constexpr size_t c_mostNeighbors = 16;
 constexpr uint32_t c_set = 0x10000;    // and up: an entry of setList; below it one of regionList
@@ -156,6 +160,9 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
             snprintf(text, sizeof(text), "Stop: %s, tile %u of %u", p.what.c_str(), (unsigned)p.done, (unsigned)p.total);
         items.push_back(p.trouble.empty() ? std::string(text) : text + (" · " + p.trouble));
         values.push_back(c_regionStop);
+    } else if (!p.preparing.empty()) {
+        items.push_back("Cancel: " + p.preparing + ", connecting");
+        values.push_back(c_regionStop);
     } else {
         items.push_back("Download a region");
         values.push_back(c_regionDownload);
@@ -165,7 +172,7 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
             values.push_back(c_around);
         }
     }
-    if (p.waiting) {
+    if (p.waiting && p.preparing != p.next) {
         items.push_back((p.held ? "Paused: " : "Next: ") + p.next + (p.waiting > 1 ? " and " + std::to_string(p.waiting - 1) + " more" : ""));
         values.push_back(c_waiting);
     }
@@ -254,9 +261,10 @@ void KeyboardView_320x240::openRegionCountries(void)
         toast("Wi-Fi first: Settings, Wi-Fi");
         return;
     }
-    std::string error;
-    if (!mapregions::countries(countryList, error)) {
-        toast(("Contournado's list: " + error).c_str(), 4000);
+    const bool listed = mapregions::countries(countryList);
+    mapregions::refresh(mapregions::c_countries); // an old list shows meanwhile
+    if (!listed) {
+        openPicker(Setting::MapCountry, "Download a region", {"Loading the list..."}, {c_loading}, -1, "Contournado's list is kept on the SD card after this");
         return;
     }
     std::vector<std::string> items;
@@ -345,11 +353,17 @@ std::vector<size_t> KeyboardView_320x240::areasHere(void)
     return out;
 }
 
-bool KeyboardView_320x240::openAreas(size_t country)
+bool KeyboardView_320x240::openAreas(const std::string &country)
 {
-    std::string error;
-    if (country >= countryList.size() || !mapregions::areas(countryList[country], areaList, error)) {
-        toast(("Contournado's list: " + error).c_str(), 4000);
+    countryShown = country;
+    std::string title = country;
+    for (const mapregions::Country &c : countryList)
+        if (c.code == country)
+            title = c.name;
+    const bool listed = mapregions::areas(country, areaList);
+    mapregions::refresh(country);
+    if (!listed) {
+        openPicker(Setting::MapArea, title.c_str(), {"Loading the list..."}, {c_loading}, -1, "Contournado's list is kept on the SD card after this");
         return false;
     }
     std::vector<std::string> items;
@@ -365,9 +379,20 @@ bool KeyboardView_320x240::openAreas(size_t country)
         items.push_back(areaList[i].name + ", " + megabytes(areaList[i].mapBytes(mapregions::Contours)));
         values.push_back((uint32_t)i);
     }
-    openPicker(Setting::MapArea, countryList[country].name.c_str(), std::move(items), std::move(values), -1,
+    openPicker(Setting::MapArea, title.c_str(), std::move(items), std::move(values), -1,
                "Sizes are for contour lines. Hillshade is much larger and can be selected next");
     return true;
+}
+
+void KeyboardView_320x240::openAreasHere(void)
+{
+    hereWanted = !openAreas("us");
+    if (hereWanted)
+        return;
+    // straight to the state; where it comes in pieces (Montana), the list with the likeliest on top
+    const std::vector<size_t> here = areasHere();
+    if (here.size() == 1)
+        pickArea(here[0]);
 }
 
 void KeyboardView_320x240::pickArea(size_t index)
@@ -376,6 +401,7 @@ void KeyboardView_320x240::pickArea(size_t index)
         return;
     areaChosen = index;
     mapregions::hillshade(areaList[index]); // its pieces, where Contournado has made them
+    mapregions::refresh(mapregions::hillshadeList(areaList[index].code));
     const mapregions::Area &a = areaList[index];
     const uint32_t tiles = mapregions::openFreeMapTiles(a.west, a.south, a.east, a.north);
     char ofm[96];
@@ -387,8 +413,8 @@ void KeyboardView_320x240::pickArea(size_t index)
     for (uint8_t kinds : {mapregions::AllKinds, mapregions::Contours, mapregions::Hillshade}) {
         std::string line = kindName(kinds);
         line[0] = (char)toupper((unsigned char)line[0]);
-        // the size of the hillshade is not known when its list did not come: it is asked for again at the start
-        items.push_back(line + (a.shadeAsked || kinds == mapregions::Contours ? ", " + megabytes(a.mapBytes(kinds)) : ""));
+        // the size of the hillshade is not known before its list is there. It can be chosen all the same
+        items.push_back(line + ", " + (a.shadeAsked || kinds == mapregions::Contours ? megabytes(a.mapBytes(kinds)) : "size pending"));
         values.push_back(kinds);
     }
     items.push_back(ofm);
@@ -456,13 +482,14 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
             mapregions::dropWaiting();
             mapregions::cancel();
             toast(more ? "All downloads stopped" : "Download stopped");
+            openMapRegions();
         } else if (value == c_around) {
             const mapregions::Area area = aroundHere();
             std::string error = "No position yet";
             if (!wifiUp)
                 toast("Wi-Fi first: Settings, Wi-Fi");
             else if (!area.code.empty() && mapregions::startOpenFreeMap(area, error))
-                toast((area.name + ": " + std::to_string(mapregions::aroundTiles(area)) + " tiles").c_str(), 3000);
+                toast((area.name + ": connecting, " + std::to_string(mapregions::aroundTiles(area)) + " tiles").c_str(), 3000);
             else
                 toast(error.c_str(), 4000);
         } else if (value == c_waiting) {
@@ -526,9 +553,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         } else if (value == 2   ? mapregions::nextOpenFreeMapPart(r, error)
                    : value == 3 ? mapregions::update(r, error, mapregions::AllKinds & ~r.kinds)
                                 : mapregions::update(r, error)) {
-            const mapregions::Progress p = mapregions::progress();
-            const unsigned percent = p.total ? (unsigned)(p.done * 100 / p.total) : 0;
-            toast((r.name + (value == 3 ? ": downloading " + kindName(mapregions::AllKinds & ~r.kinds) : r.complete() ? ": update found, downloading" : percent ? ": continuing at " + std::to_string(percent) + "%" : ": downloading")).c_str());
+            toast((r.name + (value == 2 ? ": connecting" : value == 3 ? ": looking up " + kindName(mapregions::AllKinds & ~r.kinds) : r.complete() ? ": checking for updates" : ": continuing")).c_str());
         } else {
             toast(error.c_str(), 5000);
         }
@@ -555,23 +580,20 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
             openMapRegions();
         return true;
     case Setting::MapCountry: {
-        if (value != c_here) {
-            openAreas(value);
-            return true;
-        }
-        for (size_t i = 0; i < countryList.size(); i++) {
-            if (countryList[i].code != "us" || !openAreas(i))
-                continue;
-            // straight to the state; where it comes in pieces (Montana), the list with the likeliest on top
-            const std::vector<size_t> here = areasHere();
-            if (here.size() == 1)
-                pickArea(here[0]);
-            break;
-        }
+        hereWanted = false;
+        if (value == c_here)
+            openAreasHere();
+        else if (value < countryList.size())
+            openAreas(std::string(countryList[value].code));
+        else
+            openRegionCountries();
         return true;
     }
     case Setting::MapArea:
-        pickArea(value);
+        if (value == c_loading)
+            openAreas(std::string(countryShown));
+        else
+            pickArea(value);
         return true;
     case Setting::MapWaiting:
         if (value == 1)
@@ -634,7 +656,7 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         if (mapregions::progress().busy())
             toast("A download is already in progress");
         else if (mapregions::startOpenFreeMap(a, error))
-            toast((a.name + ": downloading").c_str());
+            toast((a.name + ": connecting").c_str());
         else
             toast(error.c_str(), 4000);
         return true;
@@ -688,6 +710,82 @@ void watchMemory(void)
 } // namespace
 #endif
 
+/**
+ * A list came, or did not: what is on screen and shows it, or waits for it, follows. The focus stays where it is.
+ */
+void KeyboardView_320x240::regionsNews(void)
+{
+    mapregions::News n;
+    while (mapregions::takeNews(n)) {
+        // of a hillshade list, the area whose it is
+        const auto shaded = std::find_if(areaList.begin(), areaList.end(), [&n](const mapregions::Area &a) { return mapregions::hillshadeList(a.code) == n.list; });
+        if (shaded != areaList.end() && n.error.empty())
+            mapregions::hillshade(*shaded);
+        if (menu != Menu::Pick)
+            continue;
+        const bool loading = popup.values.size() == 1 && popup.values[0] == c_loading;
+        const bool mine = (popup.what == Setting::MapCountry && n.list == mapregions::c_countries) || (popup.what == Setting::MapArea && n.list == countryShown);
+        if (mine && loading && !n.error.empty()) {
+            hereWanted = false;
+            closeMenu();
+            toast(("Contournado's list: " + n.error).c_str(), 4000);
+            dirty = true;
+            continue;
+        }
+        const size_t focus = popup.focus, top = popup.top;
+        const Setting what = popup.what;
+        if (mine && n.error.empty() && (loading || n.changed)) {
+            if (what == Setting::MapCountry)
+                openRegionCountries();
+            else if (hereWanted)
+                openAreasHere();
+            else
+                openAreas(std::string(countryShown));
+        } else if (shaded != areaList.end() && what == Setting::MapAreaSource && (size_t)(shaded - areaList.begin()) == areaChosen) {
+            pickArea(areaChosen);
+        } else if (shaded != areaList.end() && what == Setting::MapAreaMore) {
+            openMoreAreas(focus);
+        } else {
+            continue;
+        }
+        if (!loading && menu == Menu::Pick && popup.what == what) {
+            popup.focus = std::min(focus, popup.items.size() - 1);
+            popup.top = top;
+        }
+        dirty = true;
+    }
+}
+
+/**
+ * Once after a start with Wi-Fi: the list of countries, and that of the country this device is in, unless the card has
+ * them from the last week. So they are there when they are wanted.
+ */
+void KeyboardView_320x240::fetchRegionLists(void)
+{
+    static uint32_t upSince = 0;
+    static uint8_t next = 0;
+    if (next > 2 || !mounted || screenOff)
+        return;
+    if (!upSince) {
+        upSince = lv_tick_get() | 1;
+        return;
+    }
+    if ((int32_t)(lv_tick_get() - upSince) < 20000 || mapregions::progress().busy() || mapregions::netBusy())
+        return;
+    mapregions::setStorage(storage);
+    if (next == 0) {
+        mapregions::refresh(mapregions::c_countries, c_week);
+    } else {
+        const std::string state = stateHere();
+        if (state.empty()) {
+            upSince = lv_tick_get() | 1; // no position yet: later
+            return;
+        }
+        mapregions::refresh(next == 1 ? state.substr(0, state.find('-')) : mapregions::hillshadeList(state), c_week);
+    }
+    next++;
+}
+
 void KeyboardView_320x240::regionsTask(void)
 {
 #if defined(ARDUINO_ARCH_ESP32)
@@ -707,8 +805,8 @@ void KeyboardView_320x240::regionsTask(void)
     } else {
         mapregions::closeTiles(); // and the other way round
         const mapregions::Progress p = mapregions::progress();
-        if (!p.running && p.waiting && !p.held && mounted && (!nextTried || lv_tick_elaps(nextTried) > 1500)) {
-            // asks for the hillshade of the area first, which takes a moment
+        if (!p.running && p.waiting && !p.held && mounted && (!nextTried || lv_tick_elaps(nextTried) > 250)) {
+            // its lists come first, where the ones on the card are old
             nextTried = lv_tick_get() | 1;
             mapregions::setStorage(storage);
             std::string error;
@@ -716,7 +814,9 @@ void KeyboardView_320x240::regionsTask(void)
                 toast(error.c_str(), 4000);
         }
         // not under the map: its own tile fetching needs the memory a second secure connection would take
-        mapregions::step();
+        // while keys are pressed most of the time is theirs
+        mapregions::step(lv_display_get_inactive_time(nullptr) < 2000 ? 8 : 30);
+        fetchRegionLists();
     }
     if (menu != Menu::Pick && (!areaList.empty() || !countryList.empty())) {
         // the lists to choose from are read anew each time: the hundreds of names in them do not stay
@@ -731,18 +831,21 @@ void KeyboardView_320x240::regionsTask(void)
         for (size_t i : areaMarked) {
             if (i >= areaList.size() || !areaAsked.insert(i).second)
                 continue;
-            mapregions::hillshade(areaList[i]);
-            openMoreAreas(popup.focus);
+            if (mapregions::hillshade(areaList[i]))
+                openMoreAreas(popup.focus);
+            mapregions::refresh(mapregions::hillshadeList(areaList[i].code));
             break;
         }
     }
-    const bool running = mapregions::progress().running;
+    regionsNews();
+    const bool running = mapregions::progress().busy();
     const std::string message = mapregions::takeMessage();
     if (!message.empty()) {
         toast(message.c_str(), 4000);
         regionCount = -1;
-        // what came is shown at once
-        rechooseMap(mapStyleShown());
+        // what came is shown at once; opening all maps again takes a moment, so only then
+        if (wasLoading)
+            rechooseMap(mapStyleShown());
     }
     // deleted maps: on with it, a little at a time; and what a restart or a pulled card left undone, once a mount
     if (mounted && storage) {
@@ -756,6 +859,7 @@ void KeyboardView_320x240::regionsTask(void)
         }
         mapcard::step(*storage, c_deleteFor);
     }
+    wasLoading = mapregions::progress().running;
     const bool deleting = mapcard::progress().running;
     if (wasDeleting && !deleting) {
         // one bad answer of the card is not the end of it: some more tries, from where it stopped

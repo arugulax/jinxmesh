@@ -190,7 +190,12 @@ void KeyboardView_320x240::applyWifi(void)
 {
 #if defined(ARDUINO_ARCH_ESP32)
     const bool want = prefs.wifi && !prefs.ssid.empty() && !network.wifi_enabled && !wifiParked;
+    wifiAgain = false;
     if (wifiStarted && (!want || prefs.ssid != activeSsid || prefs.password != activePassword)) {
+        if (!mapregions::quiet()) {
+            wifiAgain = true; // a connection is still being made, see below: once it is through
+            return;
+        }
         if (uploading)
             toggleUpload();
         // the tile fetchers hold open connections whose buffers belong to the Wi-Fi driver: closed after it is
@@ -206,6 +211,7 @@ void KeyboardView_320x240::applyWifi(void)
         wifiStarted = false;
         ILOG_INFO("Wi-Fi off");
     }
+    mapregions::wake();
     if (want && !wifiStarted) {
         WiFi.persistent(false); // or the driver writes the network and its password to its own storage, in clear
         WiFi.mode(WIFI_STA);
@@ -287,9 +293,11 @@ void KeyboardView_320x240::wifiTask(void)
     wifiChecked = lv_tick_get();
 
 #if defined(ARDUINO_ARCH_ESP32)
+    if (wifiAgain)
+        applyWifi();
     // A Wi-Fi link costs more than everything else together and keeps the processor from sleeping. Behind a dark
     // screen only the upload page and a map download use it; without those the link goes and comes back with the screen.
-    if (wifiStarted && screenOff && !uploading && !scanning && !mapregions::progress().busy() && lv_tick_elaps(screenOffAt) >= c_wifiParkTime) {
+    if (wifiStarted && screenOff && !uploading && !scanning && !mapregions::progress().busy() && !mapregions::netBusy() && lv_tick_elaps(screenOffAt) >= c_wifiParkTime) {
         wifiParked = true;
         applyWifi();
     }

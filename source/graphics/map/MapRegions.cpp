@@ -1,3 +1,4 @@
+#include "graphics/map/BlockingQueue.h"
 #include "graphics/map/MapRegions.h"
 #include "graphics/map/TileRanges.h"
 #include "graphics/map/TlsRoots.h"
@@ -9,19 +10,27 @@
 #include "util/Sha256.h"
 #include "lvgl.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include <HTTPClient.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/idf_additions.h>
+#include <freertos/task.h>
 #include <new>
 #elif defined(ARCH_PORTDUINO)
 #include <curl/curl.h>
+#include <thread>
 #endif
 
 namespace mapregions
@@ -606,6 +615,445 @@ Installed *findIn(std::vector<Installed> &list, const std::string &source, const
     return nullptr;
 }
 
+
+// said(): an error for the person who reads it, see below
+std::string said(const std::string &error);
+
+// -------- the task that waits for servers --------
+// A secure connection takes the M9 many seconds, most of it arithmetic: on the display's task that is a dead screen. So
+// one task makes them, one after the other (the memory holds one, not two), and hands over what came.
+
+struct NetJob {
+    enum What : uint8_t { List, Line, Tile } what = List;
+    uint32_t id = 0;
+    std::string name, url; // a list: its name on the card
+    uint64_t most = 0, from = 0;
+};
+struct NetAnswer {
+    uint32_t id = 0;
+    NetJob::What what = NetJob::List;
+    std::string name, error;
+    bool ok = false, changed = false;
+    std::unique_ptr<Get> line; // the open answer of a file
+    std::string text;          // a tile
+};
+
+const char *const c_lists = "/geo/contournado/";
+const char *const c_tiles = "openfreemap"; // the list with the address of OpenFreeMap's tiles
+const char *const c_listMark = "JXLIST1";
+
+std::string listPath(const std::string &name)
+{
+    return c_lists + name + ".txt";
+}
+
+// a field of a line of a list
+std::string field(std::string text)
+{
+    for (char &c : text)
+        if ((uint8_t)c < 32)
+            c = ' ';
+    return text;
+}
+
+std::string fileLine(const minijson::Value &f)
+{
+    std::string sum = f["sha256"].str();
+    checksum(sum); // in lower case; startContournado refuses a file without one
+    return "F\t" + field(f["name"].str()) + "\t" + field(f["url"].str()) + "\t" + field(sum) + "\t" +
+           std::to_string(whole(f["bytes"].num(), c_mostFileBytes)) + "\n";
+}
+
+// a list as its server gives it, in the lines that the card keeps: what the device uses of it, quick to read
+bool listLines(const std::string &name, const std::string &text, std::string &out, std::string &error)
+{
+    minijson::Value root;
+    const bool tiles = name == c_tiles;
+    error = tiles ? "Invalid response from OpenFreeMap" : "Invalid response from Contournado";
+    if (!minijson::parse(text, root))
+        return false;
+    if (tiles) {
+        if (root["tiles"].size() == 0)
+            return false;
+        // ".../planet/20261214_190122_pt/{z}/{x}/{y}.pbf": the version is the folder before {z}
+        const std::string url = root["tiles"].at(0).str();
+        const size_t z = url.find("/{z}");
+        const size_t slash = z == std::string::npos || !z ? std::string::npos : url.rfind('/', z - 1);
+        out = "T\t" + field(url) + "\t" + field(slash == std::string::npos ? "" : url.substr(slash + 1, z - slash - 1)) + "\n";
+        return !url.empty();
+    }
+    if (name == c_countries) {
+        if (root.type != minijson::Value::Array)
+            return false;
+        for (const minijson::Value &c : root.items)
+            out += "C\t" + field(c["code"].str()) + "\t" + field(c["name"].str()) + "\t" + field(c["url"].str()) + "\n";
+        return !out.empty();
+    }
+    if (endsWith(name, "-hillshade")) {
+        for (const minijson::Value &piece : root["areas"].items)
+            for (const minijson::Value &f : piece["files"].items)
+                if (endsWith(f["name"].str(), "-hillshade.pmtiles"))
+                    out += fileLine(f);
+        return true;
+    }
+    for (const minijson::Value &a : root["areas"].items) {
+        const minijson::Value &b = a["bounds"];
+        char bounds[80];
+        snprintf(bounds, sizeof(bounds), "\t%.5f\t%.5f\t%.5f\t%.5f\n", latLon(b.at(0).num(), 180), latLon(b.at(1).num(), 90), latLon(b.at(2).num(), 180),
+                 latLon(b.at(3).num(), 90));
+        out += "A\t" + field(a["code"].str()) + "\t" + field(a["name"].str()) + "\t" + field(a["made"].str()) + bounds;
+        for (const minijson::Value &f : a["files"].items)
+            if (kindOf(f["name"].str()))
+                out += fileLine(f);
+    }
+    return !out.empty();
+}
+
+// the seconds since 1970, where the clock is set; else 0
+uint32_t clockNow(void)
+{
+    const time_t now = time(nullptr);
+    return now > 1700000000 ? (uint32_t)now : 0;
+}
+
+// a list from the card, without its first line; fetched: when, 0 when the clock was not set
+bool readLines(const std::string &name, std::string &out, uint32_t *fetched = nullptr)
+{
+    out.clear();
+    if (!store)
+        return false;
+    auto file = store->open(listPath(name).c_str(), OpenMode::Read);
+    if (!file || file->size() < 10 || file->size() > 512 * 1024 || !memoryRoom((size_t)file->size()))
+        return false;
+    out.resize((size_t)file->size());
+    if (file->read((uint8_t *)&out[0], (uint32_t)out.size()) != (int32_t)out.size() || out.compare(0, strlen(c_listMark), c_listMark) != 0) {
+        out.clear();
+        return false;
+    }
+    if (fetched)
+        *fetched = (uint32_t)strtoul(out.c_str() + strlen(c_listMark), nullptr, 10);
+    const size_t line = out.find('\n');
+    out.erase(0, line == std::string::npos ? out.size() : line + 1);
+    return true;
+}
+
+bool writeLines(const std::string &name, const std::string &lines)
+{
+    if (!store)
+        return false;
+    store->mkdir("/geo");
+    store->mkdir(std::string(c_lists, strlen(c_lists) - 1).c_str());
+    const std::string path = listPath(name), part = path + ".part";
+    {
+        auto file = store->open(part.c_str(), OpenMode::Write);
+        const std::string head = std::string(c_listMark) + "\t" + std::to_string(clockNow()) + "\n";
+        if (!file || file->write(head.data(), (uint32_t)head.size()) != (int32_t)head.size() ||
+            (!lines.empty() && file->write(lines.data(), (uint32_t)lines.size()) != (int32_t)lines.size()))
+            return false;
+    }
+    store->remove(path.c_str());
+    return store->rename(part.c_str(), path.c_str());
+}
+
+// the fields of the next line; false: no more
+bool nextLine(const std::string &text, size_t &at, std::vector<std::string> &fields)
+{
+    fields.clear();
+    if (at >= text.size())
+        return false;
+    const size_t end = std::min(text.find('\n', at), text.size());
+    for (;;) {
+        const size_t tab = std::min(text.find('\t', at), end);
+        fields.push_back(text.substr(at, tab - at));
+        if (tab == end)
+            break;
+        at = tab + 1;
+    }
+    at = end + 1;
+    return true;
+}
+
+bool fileOf(const std::vector<std::string> &fields, File &file)
+{
+    if (fields.size() < 5 || fields[0] != "F")
+        return false;
+    file.name = fields[1], file.url = fields[2], file.sha256 = fields[3];
+    file.bytes = std::min<uint64_t>(strtoull(fields[4].c_str(), nullptr, 10), c_mostFileBytes);
+    return true;
+}
+
+class Net
+{
+  public:
+    // 0: not now
+    uint32_t ask(NetJob job)
+    {
+        if (resting)
+            return 0;
+        job.id = ++last ? last : ++last;
+        const uint32_t id = job.id;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            wanted.push_back(id);
+        }
+        const bool there = start();
+        if (there)
+            jobs.push(std::move(job));
+        else
+            work(job); // no memory for the task: here, as it was before there was one
+        return id;
+    }
+    bool take(uint32_t id, NetAnswer &out)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        for (auto it = answers.begin(); it != answers.end(); ++it)
+            if (it->id == id) {
+                out = std::move(*it);
+                answers.erase(it);
+                wanted.erase(std::remove(wanted.begin(), wanted.end(), id), wanted.end());
+                return true;
+            }
+        return false;
+    }
+    // nobody waits for it any more: what it brings goes away with it
+    void forget(uint32_t id)
+    {
+        if (!id)
+            return;
+        std::lock_guard<std::mutex> guard(lock);
+        wanted.erase(std::remove(wanted.begin(), wanted.end(), id), wanted.end());
+        answers.erase(std::remove_if(answers.begin(), answers.end(), [id](const NetAnswer &a) { return a.id == id; }), answers.end());
+    }
+    // the connection kept from one tile to the next
+    void hangUp(void) { drop = true; }
+    void rest(bool on) { resting = on; }
+    bool busy(void)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        return working || kept || !wanted.empty();
+    }
+    // nothing open and nothing under way
+    bool idle(void)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        return !working && !kept;
+    }
+
+  private:
+    BlockingQueue<NetJob> jobs;
+    std::mutex lock; // of what is below
+    std::vector<NetAnswer> answers;
+    std::vector<uint32_t> wanted;
+    bool working = false, kept = false;
+    // the UI task's
+    uint32_t last = 0;
+    bool resting = false, running = false;
+    std::atomic<bool> drop{false};
+    std::unique_ptr<Get> tileLine; // the task's own
+    uint32_t tileAt = 0;
+
+    bool isWanted(uint32_t id)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        return std::find(wanted.begin(), wanted.end(), id) != wanted.end();
+    }
+    void closeTile(void)
+    {
+        tileLine.reset();
+        std::lock_guard<std::mutex> guard(lock);
+        kept = false;
+    }
+    void work(NetJob &job)
+    {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            working = true;
+        }
+        if (isWanted(job.id)) {
+            NetAnswer a;
+            a.id = job.id, a.what = job.what, a.name = job.name;
+            const uint32_t since = lv_tick_get();
+            if (job.what != NetJob::Tile)
+                closeTile();
+            if (job.what == NetJob::List)
+                list(job, a);
+            else if (job.what == NetJob::Line) {
+                a.line.reset(new (std::nothrow) Get());
+                a.error = "Out of memory";
+                a.ok = a.line && a.line->begin(job.url, a.error, job.most, job.from);
+                if (!a.ok)
+                    a.line.reset();
+            } else {
+                if (!tileLine)
+                    tileLine.reset(new (std::nothrow) Get());
+                a.error = "Out of memory";
+                a.ok = tileLine && tileLine->text(job.url, a.text, (size_t)job.most, a.error);
+                if (!a.ok && a.error != "Answer 204" && a.error != "Answer 404")
+                    closeTile();
+                tileAt = lv_tick_get();
+            }
+            if (job.what != NetJob::Tile)
+                ILOG_DEBUG("%s %s in %u ms", job.what == NetJob::List ? job.name.c_str() : "connection", a.ok ? "came" : a.error.c_str(),
+                           (unsigned)lv_tick_elaps(since));
+            std::lock_guard<std::mutex> guard(lock);
+            kept = tileLine != nullptr;
+            if (std::find(wanted.begin(), wanted.end(), job.id) != wanted.end())
+                answers.push_back(std::move(a));
+        }
+        // an answer that nobody wanted has gone by now, and its connection with it
+        std::lock_guard<std::mutex> guard(lock);
+        working = false;
+    }
+    void list(const NetJob &job, NetAnswer &a)
+    {
+        std::string text, lines, before;
+        {
+            Get get;
+            if (!get.text(job.url, text, 512 * 1024, a.error)) {
+                // no hillshade yet for this area is no error: its contour lines come without. Any other failure (Wi-Fi,
+                // the certificate, a broken list) is not taken as "none"
+                if (a.error != "Answer 404" || !endsWith(job.name, "-hillshade")) {
+                    a.error = said(a.error);
+                    return;
+                }
+                text = "{}";
+            }
+        }
+        if (!listLines(job.name, text, lines, a.error))
+            return;
+        std::string().swap(text);
+        a.changed = !readLines(job.name, before) || before != lines;
+        a.ok = writeLines(job.name, lines);
+        a.error = a.ok ? "" : "Cannot write to the SD card";
+    }
+    void loop(void)
+    {
+        for (;;) {
+            NetJob job;
+            const bool any = jobs.pop(job, 200);
+            if (tileLine && (drop.exchange(false) || lv_tick_elaps(tileAt) > 5000))
+                closeTile();
+            drop = false;
+            if (any)
+                work(job);
+        }
+    }
+    bool start(void)
+    {
+        if (running)
+            return true;
+#if defined(ARDUINO_ARCH_ESP32)
+        // like the task that fetches tiles: beside the display's processor, its stack in PSRAM (it never writes the flash)
+        constexpr uint32_t c_stack = 16384;
+#if defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 4 * c_stack)
+            running = xTaskCreatePinnedToCoreWithCaps([](void *self) { ((Net *)self)->loop(); }, "mapNet", c_stack, this, 1, nullptr, 0,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
+#endif
+        if (!running)
+            running = xTaskCreatePinnedToCore([](void *self) { ((Net *)self)->loop(); }, "mapNet", c_stack, this, 1, nullptr, 0) == pdPASS;
+        if (!running)
+            ILOG_WARN("no memory for the task of map downloads");
+#else
+        std::thread([this]() { loop(); }).detach();
+        running = true;
+#endif
+        return running;
+    }
+};
+// never taken down: its task may be at work when the program ends
+Net &net = *new Net();
+
+// a question to the task: forgotten when it goes, or another takes its place
+struct Asked {
+    uint32_t id = 0;
+    Asked() = default;
+    Asked(const Asked &) = delete;
+    ~Asked() { net.forget(id); }
+    Asked &operator=(Asked &&other)
+    {
+        if (this != &other) {
+            net.forget(id);
+            id = other.id;
+            other.id = 0;
+        }
+        return *this;
+    }
+    void ask(NetJob job)
+    {
+        net.forget(id);
+        id = net.ask(std::move(job));
+    }
+    bool take(NetAnswer &a)
+    {
+        if (!id || !net.take(id, a))
+            return false;
+        id = 0;
+        return true;
+    }
+    void forget(void)
+    {
+        net.forget(id);
+        id = 0;
+    }
+};
+
+// what became of the lists since the start
+struct ListState {
+    Asked asked;
+    bool ok = false, known = false; // known: the one on the card was looked at
+    uint32_t at = 0;                // lv tick of the last outcome
+    uint32_t fetched = 0;           // clock of the one on the card
+    uint8_t tries = 0;              // in a row that failed
+    std::string error;
+};
+std::map<std::string, ListState> lists;
+std::vector<News> news;
+
+void takeLists(void)
+{
+    for (auto &l : lists) {
+        NetAnswer a;
+        if (!l.second.asked.take(a))
+            continue;
+        ListState &s = l.second;
+        s.at = lv_tick_get();
+        s.ok = a.ok;
+        s.error = a.error;
+        s.tries = a.ok ? 0 : std::min(s.tries + 1, 100);
+        if (a.ok)
+            s.known = true, s.fetched = clockNow();
+        if (news.size() < 40)
+            news.push_back({l.first, a.ok ? "" : a.error, a.changed});
+    }
+}
+
+// the one on the card cannot be read: it is as if there were none
+bool unusable(const std::string &name)
+{
+    ListState &s = lists[name];
+    s.ok = false, s.known = true, s.fetched = 0;
+    return false;
+}
+
+// the one on the card is younger than that
+bool young(const std::string &name, uint32_t age)
+{
+    if (!store || !store->exists(listPath(name).c_str()))
+        return false; // another card, or it was deleted
+    ListState &s = lists[name];
+    if (s.ok)
+        return lv_tick_elaps(s.at) < age;
+    if (!s.known) {
+        std::string lines;
+        s.known = true;
+        if (!readLines(name, lines, &s.fetched))
+            s.fetched = 0;
+    }
+    const uint32_t now = clockNow();
+    return s.fetched && now >= s.fetched && now - s.fetched < age / 1000;
+}
+
 // -------- the tiles of an area, for OpenFreeMap: zoom 0 to 14, row by row --------
 
 // -------- the download under way --------
@@ -663,8 +1111,16 @@ struct Run {
     uint64_t done = 0, total = 0;
     uint64_t kept = 0; // what was on the card before this download: shown as done, so that it goes on and not from 0%
     std::vector<std::string> paths, sums;
+    Asked asked_; // its connection, or its next tile
 } run;
-Get get; // the connection of the download under way
+std::unique_ptr<Get> line; // the connection of the download under way
+
+void hangUp(void)
+{
+    line.reset();
+    run.asked_.forget();
+    net.hangUp();
+}
 // a file that was cut off and could not be ended: gone on with from here, when the same one is asked for again
 struct Half {
     std::string path, sha256;
@@ -682,7 +1138,7 @@ std::vector<uint8_t> buffer;
 
 void finish(const std::string &message)
 {
-    get.end();
+    hangUp();
     run.out.reset();
     run.active = false;
     run.jobs.clear();
@@ -749,8 +1205,7 @@ bool lasting(const std::string &error)
 // the connection failed: true when it is tried again, after a pause that grows while nothing comes
 bool again(const std::string &error)
 {
-    get.end();
-    get.drop();
+    hangUp();
     run.started = false;
     if (lasting(error))
         return false;
@@ -973,25 +1428,33 @@ bool enoughRoom(uint64_t bytes, std::string &error, uint64_t freed = 0)
     return true;
 }
 
-bool ofmTemplate(std::string &tileUrl, std::string &version, std::string &error)
+// where OpenFreeMap's tiles are, as the card has it
+bool tilesAt(std::string &tileUrl, std::string &version)
+{
+    std::string lines;
+    std::vector<std::string> f;
+    size_t at = 0;
+    if (!readLines(c_tiles, lines) || !nextLine(lines, at, f) || f.size() < 3 || f[0] != "T")
+        return unusable(c_tiles);
+    tileUrl = f[1], version = f[2];
+    return !tileUrl.empty();
+}
+
+// fetched here and now, for the map's own tiles, which have a task of their own
+bool ofmTemplate(std::string &tileUrl, std::string &error)
 {
     Get get;
-    std::string text;
+    std::string text, lines;
     if (!get.text(c_ofmTileJson, text, 64 * 1024, error)) {
         error = said(error);
         return false;
     }
-    minijson::Value tj;
-    if (!minijson::parse(text, tj) || tj["tiles"].size() == 0) {
-        error = "Invalid response from OpenFreeMap";
+    std::vector<std::string> f;
+    size_t at = 0;
+    if (!listLines(c_tiles, text, lines, error) || !nextLine(lines, at, f) || f.size() < 3)
         return false;
-    }
-    tileUrl = tj["tiles"].at(0).str();
-    // ".../planet/20261214_190122_pt/{z}/{x}/{y}.pbf": the version is the folder before {z}
-    const size_t z = tileUrl.find("/{z}");
-    const size_t slash = z == std::string::npos ? std::string::npos : tileUrl.rfind('/', z - 1);
-    version = slash == std::string::npos ? "" : tileUrl.substr(slash + 1, z - slash - 1);
-    return !tileUrl.empty();
+    tileUrl = f[1];
+    return true;
 }
 
 // an area's code and bounds come out of a list: the code becomes a file's name (and has to fit it), the bounds
@@ -1016,8 +1479,10 @@ bool startPart(const std::string &area, const std::string &name, double west, do
     if (!partUsable(area, name, west, south, east, north, error))
         return false;
     std::string tileUrl, version;
-    if (!ofmTemplate(tileUrl, version, error))
+    if (!tilesAt(tileUrl, version)) {
+        error = "Invalid response from OpenFreeMap";
         return false;
+    }
     if (!enoughRoom(c_partBytes, error))
         return false;
     const TileRanges ranges(west, south, east, north, area.compare(0, strlen(c_aroundCode), c_aroundCode) == 0);
@@ -1125,8 +1590,22 @@ bool stepTile(void)
     if (!run.ranges)
         run.ranges.reset(new TileRanges(run.west, run.south, run.east, run.north, isAround(run.area)));
     run.ranges->tile(run.tile, z, x, y);
-    std::string error, tile;
-    if (!get.text(expand(job.tileUrl, z, x, y), tile, 4u * 1024 * 1024, error)) {
+    NetAnswer answer;
+    const auto askFor = [&job, &z, &x, &y]() {
+        NetJob next;
+        next.what = NetJob::Tile;
+        next.url = expand(job.tileUrl, z, x, y);
+        next.most = 4u * 1024 * 1024;
+        run.asked_.ask(std::move(next));
+    };
+    if (!run.asked_.id) {
+        askFor();
+        return true;
+    }
+    if (!run.asked_.take(answer))
+        return true; // on its way
+    std::string &error = answer.error, &tile = answer.text;
+    if (!answer.ok) {
         // tiles of empty sea and the like are not there: that is no failure
         if (error == "Answer 204" || error == "Answer 404") {
             run.tile++;
@@ -1177,6 +1656,10 @@ bool stepTile(void)
         run.safeBytes = run.dataBytes;
         run.safeTile = run.tile;
     }
+    if (run.tile < job.last && run.dataBytes < c_partBytes) {
+        run.ranges->tile(run.tile, z, x, y);
+        askFor(); // one at a time, as OpenFreeMap asks for, but no pause between them
+    }
     return true;
 }
 
@@ -1217,7 +1700,24 @@ bool stepFile(uint32_t budgetMs)
             run.safeBytes = run.written;
             run.safeSha = run.sha;
         }
-        if (run.written < job.bytes && !get.begin(job.url, error, job.bytes - run.written, run.written)) {
+        bool ok = true;
+        if (run.written < job.bytes) {
+            if (!run.asked_.id) {
+                NetJob next;
+                next.what = NetJob::Line;
+                next.url = job.url;
+                next.most = job.bytes - run.written, next.from = run.written;
+                run.asked_.ask(std::move(next));
+                return true;
+            }
+            NetAnswer answer;
+            if (!run.asked_.take(answer))
+                return true; // being made
+            ok = answer.ok;
+            error = answer.error;
+            line = std::move(answer.line);
+        }
+        if (!ok) {
             const bool whole = run.written && (error == "Answer 416" || error == "Answer 200");
             if (again(error)) {
                 if (whole) { // a server that does not give the rest of a file: all of it, then
@@ -1236,12 +1736,12 @@ bool stepFile(uint32_t budgetMs)
     buffer.resize(16 * 1024);
     const uint32_t start = lv_tick_get();
     while (lv_tick_elaps(start) < budgetMs) {
-        const int32_t n = get.read(buffer.data(), (uint32_t)buffer.size());
+        const int32_t n = line ? line->read(buffer.data(), (uint32_t)buffer.size()) : -1;
         if (n == 0)
             return true; // nothing yet
         if (n < 0) {
             // the end of the file
-            get.end();
+            line.reset();
             // no file goes in place without its size and checksum (startContournado takes none that has neither)
             if (run.written != job.bytes) {
                 if (again("Connection lost"))
@@ -1328,102 +1828,151 @@ void setStorage(IStorage *storage)
     store = storage;
 }
 
-bool countries(std::vector<Country> &out, std::string &error)
+std::string hillshadeList(const std::string &area)
 {
-    out.clear();
-    suspend(); // the memory holds one secure connection, not two; the download goes on after this
-    Get get;
-    std::string text;
-    if (!get.text(c_catalog, text, 64 * 1024, error)) {
-        error = said(error);
-        return false;
-    }
-    minijson::Value root;
-    if (!minijson::parse(text, root) || root.type != minijson::Value::Array) {
-        error = "Invalid response from Contournado";
-        return false;
-    }
-    for (const minijson::Value &c : root.items)
-        out.push_back({c["code"].str(), c["name"].str(), c["url"].str()});
-    return !out.empty();
+    return area + "-hillshade";
 }
 
-bool areas(const Country &country, std::vector<Area> &out, std::string &error)
+bool countries(std::vector<Country> &out)
 {
     out.clear();
-    suspend();
-    Get get;
-    std::string text;
-    if (!get.text(country.catalog, text, 512 * 1024, error)) {
-        error = said(error);
+    std::string lines;
+    std::vector<std::string> f;
+    size_t at = 0;
+    if (!readLines(c_countries, lines))
+        return unusable(c_countries);
+    while (nextLine(lines, at, f))
+        if (f.size() >= 4 && f[0] == "C")
+            out.push_back({f[1], f[2], f[3]});
+    return !out.empty() || unusable(c_countries);
+}
+
+bool areas(const std::string &country, std::vector<Area> &out)
+{
+    out.clear();
+    std::string lines;
+    std::vector<std::string> f;
+    size_t at = 0;
+    if (!plainName(country))
         return false;
-    }
-    minijson::Value root;
-    if (!minijson::parse(text, root)) {
-        error = "Invalid response from Contournado";
-        return false;
-    }
-    for (const minijson::Value &a : root["areas"].items) {
-        Area area;
-        area.code = a["code"].str();
-        area.name = a["name"].str();
-        area.made = a["made"].str();
-        const minijson::Value &b = a["bounds"];
-        area.west = latLon(b.at(0).num(), 180), area.south = latLon(b.at(1).num(), 90);
-        area.east = latLon(b.at(2).num(), 180), area.north = latLon(b.at(3).num(), 90);
-        for (const minijson::Value &f : a["files"].items) {
-            File file = {f["name"].str(), f["url"].str(), f["sha256"].str(), f["what"].str(), whole(f["bytes"].num(), c_mostFileBytes)};
-            checksum(file.sha256); // in lower case; startContournado refuses a file without one
-            area.files.push_back(std::move(file));
+    if (!readLines(country, lines))
+        return unusable(country);
+    const bool current = young(country, c_day);
+    while (nextLine(lines, at, f)) {
+        File file;
+        if (f.size() >= 8 && f[0] == "A") {
+            out.emplace_back();
+            Area &a = out.back();
+            a.code = f[1], a.name = f[2], a.made = f[3];
+            a.west = latLon(atof(f[4].c_str()), 180), a.south = latLon(atof(f[5].c_str()), 90);
+            a.east = latLon(atof(f[6].c_str()), 180), a.north = latLon(atof(f[7].c_str()), 90);
+            a.current = current;
+        } else if (!out.empty() && fileOf(f, file)) {
+            out.back().files.push_back(std::move(file));
         }
-        out.push_back(std::move(area));
     }
-    // the first list is done with: its text and tree make room for the next
-    root = minijson::Value();
-    std::string().swap(text);
     std::sort(out.begin(), out.end(), [](const Area &a, const Area &b) { return a.name < b.name; });
-    return !out.empty();
+    return !out.empty() || unusable(country);
 }
 
 bool hillshade(Area &area)
 {
     if (area.shadeAsked)
         return true;
-    // the country is the start of the code (us-vt); both become part of an address
-    const std::string country = area.code.substr(0, area.code.find('-'));
-    if (!plainName(area.code) || !plainName(country) || area.code.size() > 30) {
-        area.shadeAsked = true; // no address can be made for it: there is nothing to ask
-        return true;
-    }
-    char url[200];
-    snprintf(url, sizeof(url), c_hillshadeList, country.c_str(), area.code.c_str());
-    suspend();
-    Get get;
-    std::string text, why;
-    minijson::Value root;
-    // none yet for this area is no error: its contour lines come without. Any other failure (Wi-Fi, the
-    // certificate, a broken list) is not taken as "none": it is asked again next time
-    if (!get.text(url, text, 512 * 1024, why)) {
-        if (why == "Answer 404") {
-            area.shadeAsked = true;
-            return true;
-        }
+    std::string lines;
+    std::vector<std::string> f;
+    size_t at = 0;
+    if (!plainName(area.code))
         return false;
-    }
-    if (!minijson::parse(text, root))
-        return false;
+    if (!readLines(hillshadeList(area.code), lines))
+        return unusable(hillshadeList(area.code));
     area.shadeAsked = true;
-    for (const minijson::Value &piece : root["areas"].items) {
-        for (const minijson::Value &f : piece["files"].items) {
-            const std::string name = f["name"].str();
-            if (!endsWith(name, "-hillshade.pmtiles"))
-                continue;
-            File file = {name, f["url"].str(), f["sha256"].str(), f["what"].str(), whole(f["bytes"].num(), c_mostFileBytes)};
-            checksum(file.sha256);
+    area.current = area.current && young(hillshadeList(area.code), c_day);
+    while (nextLine(lines, at, f)) {
+        File file;
+        if (fileOf(f, file))
             area.files.push_back(std::move(file));
-        }
     }
     return true;
+}
+
+bool fetching(const std::string &list)
+{
+    const auto it = lists.find(list);
+    return it != lists.end() && it->second.asked.id;
+}
+
+namespace
+{
+// where a list comes from; empty: from nowhere
+std::string addressOf(const std::string &list)
+{
+    if (list == c_countries)
+        return c_catalog;
+    if (list == c_tiles)
+        return c_ofmTileJson;
+    if (!plainName(list) || list.size() > 45)
+        return "";
+    if (endsWith(list, "-hillshade")) {
+        // the country is the start of the code (us-vt)
+        const std::string area = list.substr(0, list.rfind('-')), country = area.substr(0, area.find('-'));
+        char url[200];
+        snprintf(url, sizeof(url), c_hillshadeList, country.c_str(), area.c_str());
+        return url;
+    }
+    std::vector<Country> all;
+    countries(all);
+    for (const Country &c : all)
+        if (c.code == list)
+            return c.catalog;
+    return "";
+}
+} // namespace
+
+bool refresh(const std::string &list, uint32_t age)
+{
+    takeLists();
+    if (!store || fetching(list) || young(list, age))
+        return false;
+    NetJob job;
+    job.name = list;
+    job.url = addressOf(list);
+    if (job.url.empty())
+        return false;
+    suspend(); // the memory holds one secure connection, not two; the download goes on after this
+    lists[list].asked.ask(std::move(job));
+    return fetching(list);
+}
+
+bool takeNews(News &out)
+{
+    takeLists();
+    if (news.empty())
+        return false;
+    out = news.front();
+    news.erase(news.begin());
+    return true;
+}
+
+bool quiet(void)
+{
+    suspend();
+    for (auto &l : lists)
+        l.second.asked.forget();
+    net.rest(true);
+    net.hangUp();
+    return net.idle();
+}
+
+void wake(void)
+{
+    net.rest(false);
+}
+
+bool netBusy(void)
+{
+    takeLists();
+    return net.busy();
 }
 
 namespace
@@ -1689,27 +2238,172 @@ void enqueue(const Area &area)
     queue.push_back(area);
 }
 
+namespace
+{
+enum class Ready : uint8_t { Wait, Yes, No };
+
+// a list that is needed: fetched, and again after a failure, with growing pauses, so many times
+Ready need(const std::string &name, uint32_t age, uint8_t most, std::string &why)
+{
+    takeLists();
+    if (fetching(name))
+        return Ready::Wait;
+    if (young(name, age))
+        return Ready::Yes;
+    ListState &s = lists[name];
+    if (s.tries >= most) {
+        s.tries = 0;
+        why = s.error;
+        return Ready::No;
+    }
+    if (s.tries && lv_tick_elaps(s.at) < std::min<uint32_t>(c_longWait, 1000u << std::min<uint8_t>(s.tries, 6)))
+        return Ready::Wait;
+    if (addressOf(name).empty()) {
+        why = "Not found on the server";
+        return Ready::No;
+    }
+    refresh(name, age);
+    return Ready::Wait;
+}
+
+// an area as Contournado has it now, with its hillshade when that is wanted
+Ready look(const std::string &code, uint8_t kinds, uint32_t age, uint8_t most, Area &out, std::string &why)
+{
+    const std::string country = code.substr(0, code.find('-'));
+    std::vector<Country> all;
+    Ready r = Ready::Yes;
+    if (!young(country, age) && !fetching(country) && !countries(all))
+        r = need(c_countries, age, most, why); // it has the address of the other
+    if (r == Ready::Yes)
+        r = need(country, age, most, why);
+    if (r != Ready::Yes)
+        return r;
+    const bool shade = kinds & Hillshade;
+    if (shade) {
+        r = need(hillshadeList(code), age, most, why);
+        if (r == Ready::No)
+            why = "the hillshade list is not available"; // without it the hillshade would be missing and nobody told
+        if (r != Ready::Yes)
+            return r;
+    }
+    std::vector<Area> list;
+    areas(country, list);
+    for (Area &a : list) {
+        if (a.code != code)
+            continue;
+        if (shade)
+            hillshade(a);
+        out = std::move(a);
+        out.kinds = kinds;
+        return Ready::Yes;
+    }
+    why = "no longer available from Contournado";
+    return Ready::No;
+}
+
+// what was asked for and waits for a list
+struct Pending {
+    enum What : uint8_t { None, Part, Update } what = None;
+    Installed region;
+    uint8_t add = 0;
+} pending;
+bool lookingUp = false; // for the first of the queue
+constexpr uint32_t c_fresh = 10 * 60 * 1000; // ms, for Update: lists older than this are asked for again
+constexpr uint8_t c_askTries = 2;            // with somebody waiting for the answer
+
+// Contournado: the area's files as they are now; those that changed come again
+void updateNow(const Installed &region, const Area &a)
+{
+    bool changed = false;
+    for (const File &f : a.files)
+        if ((kindOf(f.name) & a.kinds) && std::find(region.sha256.begin(), region.sha256.end(), f.sha256) == region.sha256.end())
+            changed = true;
+    const std::string none = a.name + ": no updates available. Contournado maps change only rarely";
+    std::string error;
+    if (!changed && region.complete())
+        lastMessage = none;
+    else if (!startContournado(a, error))
+        lastMessage = error == a.name + c_upToDate ? none : error; // all here already, only the list did not have their checksums
+}
+
+// OpenFreeMap: a part, or for Update a newer map, which starts over
+void partNow(Installed region, bool updating)
+{
+    std::string error, tileUrl, version;
+    if (updating && tilesAt(tileUrl, version)) {
+        if (version == region.version && region.complete()) {
+            lastMessage = region.name + ": no updates available";
+            return;
+        }
+        if (version != region.version) {
+            // a newer map: its parts come again from the first, each started by the user. The old one goes
+            // only when the new one can begin: room once the old is gone
+            if (!partUsable(region.area, region.name, region.west, region.south, region.east, region.north, error) ||
+                !enoughRoom(c_partBytes, error, region.bytes)) {
+                lastMessage = error;
+                return;
+            }
+            remove(region);
+            region.nextTile = 0;
+        }
+    }
+    if (!startPart(region.area, region.name, region.west, region.south, region.east, region.north, region.nextTile, error))
+        lastMessage = error;
+}
+
+void servePending(void)
+{
+    std::string why;
+    Area area;
+    const bool tiles = pending.region.source == "openfreemap";
+    const Ready r = tiles ? need(c_tiles, pending.what == Pending::Update ? c_fresh : c_day, c_askTries, why)
+                          : look(pending.region.area, pending.add ? pending.add : pending.region.kinds, c_fresh, c_askTries, area, why);
+    if (r == Ready::Wait)
+        return;
+    const Pending now = pending;
+    pending = Pending();
+    if (r == Ready::No)
+        lastMessage = now.region.name + ": " + why;
+    else if (tiles)
+        partNow(now.region, now.what == Pending::Update);
+    else
+        updateNow(now.region, area);
+}
+
+bool ask(Pending::What what, const Installed &region, uint8_t add, std::string &error)
+{
+    if (run.active || pending.what) {
+        error = "A download is already in progress";
+        return false;
+    }
+    pending.what = what;
+    pending.region = region;
+    pending.add = add;
+    // what failed before is asked for anew
+    for (auto &l : lists)
+        l.second.tries = 0;
+    return true;
+}
+} // namespace
+
 bool startNext(std::string &error)
 {
     error.clear();
-    if (run.active || queue.empty())
+    lookingUp = false;
+    if (run.active || pending.what || queue.empty())
         return false;
-    static uint8_t asked = 0;
-    static uint32_t askedAt = 0;
-    if (asked && lv_tick_elaps(askedAt) < std::min<uint32_t>(c_longWait, 1000u << asked))
-        return false;
-    if ((queue.front().kinds & Hillshade) && !hillshade(queue.front())) {
-        askedAt = lv_tick_get();
-        if (++asked <= c_tries)
-            return false; // again in a while
-        asked = 0;
-        // without its list the hillshade would be missing and nobody told
-        error = queue.front().name + ": the hillshade list is not available";
-        queueHeld = true;
-        return false;
+    Area area = queue.front();
+    // its lists may be old ones from the card: with the checksums of then, a file that changed would come for nothing
+    if (!area.current || area.files.empty() || (!area.shadeAsked && (area.kinds & Hillshade))) {
+        const Ready r = look(queue.front().code, queue.front().kinds, c_day, c_tries, area, error);
+        lookingUp = r == Ready::Wait;
+        if (r == Ready::No) {
+            error = queue.front().name + ": " + error;
+            queueHeld = true;
+        }
+        if (r != Ready::Yes)
+            return false;
     }
-    asked = 0;
-    const Area area = queue.front();
     queue.erase(queue.begin());
     if (startContournado(area, error))
         return true;
@@ -1730,7 +2424,8 @@ void goOn(void)
 void dropWaiting(void)
 {
     queue.clear();
-    queueHeld = false;
+    queueHeld = lookingUp = false;
+    pending = Pending();
     if (store && !run.active)
         dropHalf();
 }
@@ -1744,7 +2439,12 @@ bool startOpenFreeMap(const Area &area, std::string &error)
 {
     std::vector<Installed> list = readList();
     const Installed *had = findIn(list, "openfreemap", area.code);
-    return startPart(area.code, area.name, area.west, area.south, area.east, area.north, had ? had->nextTile : 0, error);
+    Installed region;
+    region.source = "openfreemap";
+    region.area = area.code, region.name = area.name;
+    region.west = area.west, region.south = area.south, region.east = area.east, region.north = area.north;
+    region.nextTile = had ? had->nextTile : 0;
+    return nextOpenFreeMapPart(region, error);
 }
 
 Area around(double latitude, double longitude, double miles, const std::string &name)
@@ -1770,77 +2470,18 @@ uint32_t aroundTiles(const Area &area)
 
 bool nextOpenFreeMapPart(const Installed &region, std::string &error)
 {
-    return startPart(region.area, region.name, region.west, region.south, region.east, region.north, region.nextTile, error);
+    if (!partUsable(region.area, region.name, region.west, region.south, region.east, region.north, error) || !enoughRoom(c_partBytes, error))
+        return false;
+    if (region.nextTile >= TileRanges(region.west, region.south, region.east, region.north, isAround(region.area)).count()) {
+        error = "This map is already complete";
+        return false;
+    }
+    return ask(Pending::Part, region, 0, error);
 }
 
 bool update(const Installed &region, std::string &error, uint8_t add)
 {
-    if (region.source == "openfreemap") {
-        std::string tileUrl, version;
-        if (!ofmTemplate(tileUrl, version, error))
-            return false;
-        if (version == region.version && region.complete()) {
-            error = region.name + ": no updates available";
-            return false;
-        }
-        if (version != region.version) {
-            // a newer map: its parts come again from the first, each started by the user. The old one goes
-            // only when the new one can begin: no other download under way, and room once the old is gone
-            if (run.active) {
-                error = "A download is already in progress";
-                return false;
-            }
-            if (!partUsable(region.area, region.name, region.west, region.south, region.east, region.north, error) ||
-                !enoughRoom(c_partBytes, error, region.bytes))
-                return false;
-            Installed fresh = region;
-            remove(region);
-            fresh.nextTile = 0;
-            return nextOpenFreeMapPart(fresh, error);
-        }
-        return nextOpenFreeMapPart(region, error);
-    }
-    // Contournado: the area's files as they are now; those that changed come again
-    std::vector<Country> all;
-    if (!countries(all, error))
-        return false;
-    const std::string code = region.area.substr(0, region.area.find('-'));
-    for (const Country &c : all) {
-        if (c.code != code)
-            continue;
-        std::vector<Area> list;
-        if (!areas(c, list, error))
-            return false;
-        for (Area &a : list) {
-            if (a.code != region.area)
-                continue;
-            a.kinds = add ? add : region.kinds;
-            // without the hillshade list, a new download would drop the hillshade on the card from the region
-            if ((a.kinds & Hillshade) && !hillshade(a)) {
-                error = region.name + ": the hillshade list is not available";
-                return false;
-            }
-            bool changed = false;
-            for (const File &f : a.files)
-                if ((kindOf(f.name) & a.kinds) &&
-                    std::find(region.sha256.begin(), region.sha256.end(), f.sha256) == region.sha256.end())
-                    changed = true;
-            const std::string none = a.name + ": no updates available. Contournado maps change only rarely";
-            if (!changed && region.complete()) {
-                error = none;
-                return false;
-            }
-            if (startContournado(a, error))
-                return true;
-            if (error == a.name + c_upToDate) { // all here already, only the list did not have their checksums
-                error = none;
-                lastMessage.clear();
-            }
-            return false;
-        }
-    }
-    error = region.area + " is no longer available from Contournado";
-    return false;
+    return ask(Pending::Update, region, add, error);
 }
 
 static std::mutex tileLock;
@@ -1913,8 +2554,7 @@ bool openFreeMapTiles(std::string &tileUrl, std::string &error)
         tileUrl = known;
         return true;
     }
-    std::string version;
-    if (!ofmTemplate(tileUrl, version, error))
+    if (!ofmTemplate(tileUrl, error))
         return false;
     known = tileUrl;
     askedAt = lv_tick_get();
@@ -1939,6 +2579,7 @@ bool remove(const Installed &region)
 void cancel(void)
 {
     current = Area(); // it does not come back by itself
+    pending = Pending();
     if (run.active)
         fail("stopped");
 }
@@ -1953,16 +2594,19 @@ void suspend(bool noWifi)
         ILOG_INFO("map download: %s", lastMessage.c_str());
     }
     // the file stays open and nothing of it is lost: the next step() asks for the rest
-    get.end();
-    get.drop();
+    hangUp();
     run.started = false;
     if (noWifi)
         run.wait = 0, run.tries = 0;
 }
 
-bool step(void)
+bool step(uint32_t budgetMs)
 {
-    if (!run.active || !store)
+    if (!store)
+        return false;
+    if (!run.active && pending.what)
+        servePending();
+    if (!run.active)
         return false;
     if (run.noCard) {
         StorageInfo info;
@@ -1977,7 +2621,7 @@ bool step(void)
     if (run.source == "openfreemap")
         stepTile();
     else
-        stepFile(30);
+        stepFile(budgetMs);
     return run.active;
 }
 
@@ -1992,6 +2636,10 @@ Progress progress(void)
     p.message = lastMessage;
     if (run.active)
         p.trouble = run.trouble;
+    if (pending.what)
+        p.preparing = pending.region.name;
+    else if (lookingUp && !queue.empty())
+        p.preparing = queue.front().name;
     p.waiting = queue.size();
     p.held = queueHeld;
     if (!queue.empty())
