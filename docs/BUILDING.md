@@ -106,9 +106,10 @@ Keys in the simulator window:
 | `BackSpace` | Del |
 | `ctrl+e` | control center |
 | `ctrl+g` | `@` |
+| `ctrl+l` | Location |
 
 What the simulator cannot show: it has no radio, no keyboard chip, no SD card driver, no
-Wi-Fi chip and a display that never sleeps. The M9's Chat, Preset, Location and MAP keys have
+Wi-Fi chip and a display that never sleeps. The M9's Chat, Preset and MAP keys have
 no stand-in. Xvfb also drops keys sent less than about 60 ms apart, so a test that types
 faster proves nothing.
 

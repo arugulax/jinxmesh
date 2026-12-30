@@ -67,7 +67,7 @@ Other things worth knowing on day one:
 | Home | The Home tab. Pressed on Home with nothing open, it turns the screen off |
 | Chat | The Chats tab |
 | Preset | In a chat: quick replies. Elsewhere: mentions and unread messages |
-| Location | Announces the device: it sends its node info ("Node info sent"). On the MeshCore and Reticulum builds: "Ping sent" |
+| Location (the map marker) | The map on your own position, following it. Settings, Display, Location key gives it another job: announce this device, Nearby, Compass, Navigate, Emergency messages, Trip, or no action |
 | Location held | GPS on or off |
 | MAP | The Map tab. On the map, switches between moving the map and the tab bar |
 | Del | Backspace |
@@ -568,7 +568,7 @@ here without a restart.
 
 **Display:** look (dark or light), brightness, screen off after, units (metric or imperial), 12
 or 24-hour clock, keyboard light (Off, On, Auto), lock when the screen sleeps, names in chats
-(short or long), and your list of quick replies.
+(short or long), your list of quick replies, and what the Location key does.
 
 ### Position and Bluetooth
 
