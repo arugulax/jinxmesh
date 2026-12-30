@@ -352,6 +352,7 @@ class KeyboardView_320x240 : public MeshtasticView
         McScope,
         TimerMenu,
         TimerLength,
+        LocationKey, // what the key with the map marker does
     };
 
     /**
@@ -549,6 +550,7 @@ class KeyboardView_320x240 : public MeshtasticView
         uint16_t compassTurn = 0;    // degrees to add because of how the sensor sits in the case
         bool light = false;          // the light look
         bool screenSound = false;    // a short sound when the screen goes on or off
+        uint8_t locationKey = 0;     // what the key with the map marker does, see c_locationKey
         bool longNames = false;      // chats name who wrote by the long name
         uint8_t mapLayersOff = 0;    // what a vector map leaves out: a bit each for contours, water, roads, trails, boundaries, names
         bool borderWarn = true;      // a warning when the border of a country comes near
@@ -572,6 +574,7 @@ class KeyboardView_320x240 : public MeshtasticView
     virtual void holdAction(void);
     virtual void mapKey(void);
     virtual void quickKey(void);
+    virtual void locationKey(void);
     virtual void handleKey(uint32_t key);
     virtual void moveListFocus(int delta);
     virtual void sendDraft(void);
@@ -1120,6 +1123,7 @@ class KeyboardView_320x240 : public MeshtasticView
     virtual void placeMarker(uint32_t nodeNum);
     virtual void dropMarker(uint32_t nodeNum);
     virtual void showOnMap(uint32_t nodeNum);
+    virtual void showOwnPosition(void);
     virtual void handleMapKey(uint32_t key);
 
     // model

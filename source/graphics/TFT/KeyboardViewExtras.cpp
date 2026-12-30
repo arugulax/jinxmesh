@@ -49,6 +49,9 @@ constexpr uint32_t c_defaultBrightness = 153;
 enum ControlRow : uint32_t { RowLight, RowAlert, RowBrightness, RowTimeout, RowGps, RowBluetooth, RowWifi, RowLock, RowScreenOff };
 
 const char *const c_lightNames[] = {"Off", "On", "Auto"};
+// what the key with the map marker can do; the place in this list is what is kept
+const char *const c_locationKey[] = {"My position on the map", "Announce this device", "Nearby", "Compass", "Navigate", "Emergency messages", "Trip", "No action"};
+constexpr uint8_t c_locationKeys = sizeof(c_locationKey) / sizeof(c_locationKey[0]);
 
 // "10 s", "2 min"
 std::string lightTimeName(uint16_t seconds)
@@ -304,6 +307,8 @@ void KeyboardView_320x240::loadPrefs(void)
             prefs.wake = number != 0;
         else if (key == "screenSound")
             prefs.screenSound = number != 0;
+        else if (key == "locationKey")
+            prefs.locationKey = (uint8_t)std::clamp(number, 0, (int)c_locationKeys - 1);
         else if (key == "longNames")
             prefs.longNames = number != 0;
         else if (key == "quickOwn")
@@ -480,7 +485,8 @@ void KeyboardView_320x240::savePrefs(void)
     snprintf(buf, sizeof(buf), "screenSound=%u\ndeclinationAuto=%u\nlight=%u\n", (unsigned)prefs.screenSound,
              (unsigned)prefs.declinationAuto, (unsigned)prefs.light);
     out += buf;
-    snprintf(buf, sizeof(buf), "longNames=%u\nborderWarn=%u\n", (unsigned)prefs.longNames, (unsigned)prefs.borderWarn);
+    snprintf(buf, sizeof(buf), "longNames=%u\nborderWarn=%u\nlocationKey=%u\n", (unsigned)prefs.longNames, (unsigned)prefs.borderWarn,
+             (unsigned)prefs.locationKey);
     out += buf;
     snprintf(buf, sizeof(buf), "keyLightSecs=%u\nlookMode=%u\ndayStart=%u\nnightStart=%u\n", (unsigned)prefs.keyLightSecs,
              (unsigned)prefs.lookMode, (unsigned)prefs.dayStart, (unsigned)prefs.nightStart);
@@ -1248,6 +1254,10 @@ bool KeyboardView_320x240::extraPick(Setting what, uint32_t value, uint32_t targ
     case Setting::Control:
         controlStep(value, 1);
         return true;
+    case Setting::LocationKey:
+        prefs.locationKey = (uint8_t)std::min<uint32_t>(value, c_locationKeys - 1);
+        savePrefs();
+        return true;
     case Setting::KeyLight:
         prefs.keyLight = (uint8_t)std::min<uint32_t>(value, 2);
         savePrefs();
@@ -1455,6 +1465,39 @@ bool KeyboardView_320x240::extraEdit(Setting what, const std::string &text, uint
 }
 
 /**
+ * The key with the map marker, pressed: what the settings say it does.
+ */
+void KeyboardView_320x240::locationKey(void)
+{
+    switch (prefs.locationKey) {
+    case 0:
+        showOwnPosition();
+        break;
+    case 1:
+        controller->sendPing();
+        toast(mcBuild() || rnsBuild() ? "Ping sent" : "Node info sent");
+        break;
+    case 2:
+        openTile(Tile::Nearby);
+        break;
+    case 3:
+        openTile(Tile::Compass);
+        break;
+    case 4:
+        openTile(Tile::Navigate);
+        break;
+    case 5:
+        openTile(Tile::Mecp);
+        break;
+    case 6:
+        openTile(Tile::Trip);
+        break;
+    default:
+        break;
+    }
+}
+
+/**
  * Rows of the settings that this file, the map or the files look after; false passes the row on.
  */
 bool KeyboardView_320x240::extraSetting(const SettingRow &row)
@@ -1479,6 +1522,10 @@ bool KeyboardView_320x240::extraSetting(const SettingRow &row)
     case Setting::LockOnSleep:
         prefs.lockOnSleep = !prefs.lockOnSleep;
         savePrefs();
+        return true;
+    case Setting::LocationKey:
+        openPicker(Setting::LocationKey, "Location key", std::vector<std::string>(c_locationKey, c_locationKey + c_locationKeys), {},
+                   prefs.locationKey, "The key with the map marker. Held, it turns GPS on or off");
         return true;
     case Setting::ChatNames:
         prefs.longNames = !prefs.longNames;
@@ -1571,6 +1618,7 @@ void KeyboardView_320x240::extraRows(Page of, std::vector<SettingRow> &rows) con
                 rows.push_back({Setting::KeyLightTime, "Keyboard light duration", lightTimeName(prefs.keyLightSecs)});
         }
         rows.push_back({Setting::LockOnSleep, "Lock when the screen turns off", prefs.lockOnSleep ? "On" : "Off"});
+        rows.push_back({Setting::LocationKey, "Location key", c_locationKey[std::min<uint8_t>(prefs.locationKey, c_locationKeys - 1)]});
         rows.push_back({Setting::ChatNames, "Names in chats", prefs.longNames ? "Long" : "Short"});
         rows.push_back({Setting::QuickList, "Quick replies", std::to_string(quickReplies().size())});
         {

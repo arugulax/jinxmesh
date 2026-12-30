@@ -499,6 +499,25 @@ void KeyboardView_320x240::showOnMap(uint32_t nodeNum)
     mapTarget = nodeNum;
 }
 
+/**
+ * The map on this device, following it: from any screen.
+ */
+void KeyboardView_320x240::showOwnPosition(void)
+{
+    const NodeRecord *own = nodeStore.find(ownNode);
+    if (!own || !own->position.hasCoordinates()) {
+        toast("No GPS fix yet");
+        return;
+    }
+    switchTab(Tab::Map);
+    if (!map)
+        loadMap();
+    map->setGpsPosition(own->position.latitude * 1e-7f, own->position.longitude * 1e-7f);
+    map->setLocked(true);
+    ownMoved = false;
+    mapTarget = 0;
+}
+
 void KeyboardView_320x240::handleMapKey(uint32_t key)
 {
     if (!map)

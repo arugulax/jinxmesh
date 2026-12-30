@@ -114,23 +114,11 @@ void MapPanel::redraw(void)
 
     int16_t size = MapTileSettings::getTileSize();
 #if defined(MAP_FULL_REDRAW)
-    for (int x = 0; x < tilesX; x++) {
-        for (int y = 0; y < tilesY; y++) {
-            uint32_t hash = HASH(xStart + x, yStart + y);
-            if (tiles.find(hash) != tiles.end()) {
-                ILOG_ERROR("internal error: tile %d/%d (hash:%u) already exists", xStart + x, yStart + y, hash);
-                needsRedraw = true;
-                return;
-            }
-            tiles[hash] = std::move(std::unique_ptr<MapTile>(new MapTile(xStart + x, yStart + y)));
-            loadTile(hash, x * size + xOffset, y * size + yOffset);
-        }
-    }
-    redrawCompleted = true;
-    drawLocation();
-    drawObjects();
-#else // incremental redraw: as many tiles as fit in a moment, at least one; keys are handled in between
+    constexpr uint32_t DRAW_FOR_MS = UINT32_MAX; // all tiles in one go
+#else
+    // incremental redraw: as many tiles as fit in a moment, at least one; keys are handled in between
     constexpr uint32_t DRAW_FOR_MS = 25;
+#endif
     const uint32_t start = lv_tick_get();
     while (y < tilesY) {
         if (x >= tilesX) {
@@ -152,7 +140,6 @@ void MapPanel::redraw(void)
     redrawCompleted = true;
     drawLocation();
     drawObjects();
-#endif
 }
 
 void MapPanel::keepTiles(void)

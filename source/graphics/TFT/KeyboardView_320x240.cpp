@@ -102,10 +102,7 @@ void KeyboardView_320x240::init(IClientBase *client)
     bind(input_policy::UICommand::OpenMap, [this]() { mapKey(); });
     bind(input_policy::UICommand::QuickChat, [this]() { quickKey(); });
     bind(input_policy::UICommand::ToggleGps, [this]() { activateSetting(SettingRow{Setting::Gps, "", ""}); });
-    bind(input_policy::UICommand::SendPing, [this]() {
-        controller->sendPing();
-        toast(mcBuild() || rnsBuild() ? "Ping sent" : "Node info sent");
-    });
+    bind(input_policy::UICommand::SendPing, [this]() { locationKey(); }); // the key with the map marker
 
 #if defined(ARCH_PORTDUINO)
     if (getenv("KBVIEW_DEMO"))
@@ -359,11 +356,15 @@ void KeyboardView_320x240::chooseNetwork(void)
 void KeyboardView_320x240::handleKey(uint32_t key)
 {
 #if defined(ARCH_PORTDUINO)
-    // stand-ins on a desktop keyboard: Ctrl+E for the CTRL key, Ctrl+G for the @ key
+    // stand-ins on a desktop keyboard: Ctrl+E for the CTRL key, Ctrl+G for the @ key, Ctrl+L for the key with the map marker
     if (key == 5)
         key = LV_KEY_CUSTOM_DIACRITIC;
     else if (key == 7)
         key = '@';
+    else if (key == 12 && !splash && !locked && !restarting && !bluetoothMode) {
+        locationKey();
+        return;
+    }
 #endif
     if (locked) {
         // only holding OK gets past the lock screen
