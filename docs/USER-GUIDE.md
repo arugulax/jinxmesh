@@ -240,8 +240,11 @@ and still take up space.
 **Downloading maps.** This needs Wi-Fi and a card. Settings > Maps offers:
 
 - **Download a region:** contour lines and hillshade of a state or province, from Contournado. With town data and a
-  position, the state you are in comes first ("Here: ..."), unless you have it already. After you pick a region, its
-  neighbors are offered: OK marks the ones you also want. They download one after another. A region's OpenFreeMap map
+  position, the state you are in comes first ("Here: ..."), unless you have it already. After you pick a region, choose
+  **Contours + hillshade**, **Contours**, or **Hillshade**, each with its size. Hillshade is by far the larger: for
+  Vermont 2.3 GB, against 81 MB for the contour lines. What you leave out can be added later with **Add hillshade** or
+  **Add contours** in the region's menu. Then the region's neighbors are offered: OK marks the ones you also want, with
+  the same choice. They download one after another. A region's OpenFreeMap map
   comes in parts of up to 50 MB, each started by you.
 - **Map, 25 miles around <town>:** the OpenFreeMap map of the area around you, as one download. It is offered when your
   position is known and no map on the card covers it.
@@ -255,8 +258,8 @@ some minutes. After that the region is listed as "Paused": open it and choose **
 the files of a region that are complete ("3 of 10 files"), and **Continue** in the region's menu fetches the rest.
 
 **Update** in a region's menu compares its files with the ones Contournado has now, by their checksums, and downloads
-only those that changed. Contournado's maps change only rarely, so most of the time there are no updates. For an
-OpenFreeMap map it downloads the newest map, which changes about every week, from the start.
+only those that changed. It keeps to your choice: a region with contour lines alone gets no hillshade from it.
+Contournado's maps change only rarely, so most of the time there are no updates. For an OpenFreeMap map it downloads the newest map, which changes about every week, from the start.
 
 **Views.** A view limits which nodes the map shows: all nodes, your favorites, or the nodes heard
 on one channel. The radio keeps no member list for a channel, so a channel view shows nodes that

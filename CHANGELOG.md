@@ -6,6 +6,9 @@ version followed by the JinxMesh firmware commit.
 
 ## Unreleased
 
+- Contour lines and hillshade of a region can be downloaded apart: "Contours + hillshade", "Contours", or "Hillshade",
+  each with its size, also for several regions at once. "Add hillshade" or "Add contours" in the region's menu fetches
+  the other one later. Hillshade shows over picture maps (OSM, topo) without contour lines too. Not yet tried on a device.
 - Map downloads survive a bad connection. A connection that fails is tried again and the file picks up where it
   stopped; Wi-Fi that drops pauses the download. The finished files of a region are kept across a restart, and
   "Continue" fetches the rest. On an M9, a region of 2.3 GB came whole over a connection that was lost 15 times.
