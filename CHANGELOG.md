@@ -21,6 +21,10 @@ version followed by the JinxMesh firmware commit.
   changed. When none did, it says so.
 - Long downloads no longer stop after some hours for want of internal memory: small objects are kept in PSRAM, and the
   list of regions is let go of once a choice is made. Not yet confirmed on a device.
+- The map stays drawn while other tabs are shown: coming back to it, or passing over it on the tab bar, no longer draws
+  it anew or interrupts a download. Moving the map draws only what comes into view, tiles out of sight are not drawn,
+  and keys are handled between tiles. A download that waits while the map is open says so on the map, and continues when
+  the screen is off. Not yet tried on a device.
 - The online map closes its connection when the Map tab is left, so that a download has the memory for its own.
 - A Wi-Fi password shows while it is typed; Up hides it.
 - Clearer wording on all screens. Long messages and notes wrap inside the screen.
