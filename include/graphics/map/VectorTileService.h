@@ -60,6 +60,8 @@ class VectorTileService : public ITileService
     static bool onlineSource(void);
     // the tile load() drew last was not the one wanted (only its parent's lines, or nothing): worth fetching
     static bool lastTilePartial(void);
+    // the same, also while the fetching of that tile pauses after a failure
+    static bool lastTileCoarse(void);
     // on the fetching task: gets the tile of name (a z/x/y path) from OpenFreeMap into the cache
     static bool fetchTile(const char *name);
 

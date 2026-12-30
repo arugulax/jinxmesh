@@ -1253,6 +1253,8 @@ class KeyboardView_320x240 : public MeshtasticView
     IStorage *storage = nullptr;
     std::map<uint32_t, lv_obj_t *> markers;
     bool mapShown = false;
+    bool mapSettled = false; // and has been for a moment: walking over its tab neither draws nor stops a download
+    uint32_t mapShownAt = 0; // lv tick
     bool mapTiles = false;  // a tile source was found on the card
     uint8_t mapZoomMin = 2; // an archive without a download source narrows these to what it holds
     uint8_t mapZoomMax = 18;

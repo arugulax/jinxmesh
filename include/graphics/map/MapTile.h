@@ -25,6 +25,7 @@ class MapTile : public OSMTiles<lv_obj_t>::Tile
     static void dropStretchSource(void);
 
     bool isPending = false; // enqueued in AsyncTileLoader, result not yet applied
+    bool coarse = false;    // drawn from less than the tile itself, which could be fetched
     uint8_t stretch = 0;    // zoom levels the shown image was stretched over, 0: the tile itself (or none)
 
   protected:

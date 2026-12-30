@@ -43,6 +43,8 @@ class MapPanel
     void setScrolledPosition(float lat, float lon);
     void setGpsPosition(float lat, float lon);
     bool scroll(int16_t deltaX, int16_t deltaY, uint16_t fraction = 3); // -1, 0, +1, 1/3
+    // the same, also while tiles are still being drawn: what is on screen moves at once, what is missing follows
+    bool pan(int16_t deltaX, int16_t deltaY, uint16_t fraction = 3);
     void moveHome(bool zoomDefault = true);
     void moveCurrent(void);
     // placing objects
@@ -56,6 +58,8 @@ class MapPanel
     void setGpsPositionImage(lv_obj_t *img);
     void setNoTileImage(const lv_image_dsc_t *img_src);
     void forceRedraw(bool onlyObjects = false);
+    // the map was out of sight: its tiles are still there; those that were not the real ones are tried again
+    void refresh(void);
     bool redrawComplete(void) { return redrawCompleted; }
     // most zoom levels a tile on screen is stretched over, 0: none is
     uint8_t getStretch(void) const;
@@ -74,6 +78,8 @@ class MapPanel
 
     void center(void);
     void redraw(void);
+    // the tiles that are drawn already go to their place in the new grid, the others go away
+    void keepTiles(void);
     // lvgl callback of the panel's LV_EVENT_SIZE_CHANGED (resized window or display)
     static void lv_event_PanelResize(lv_event_t *e);
     // create or reload one tile at (tx,ty); handles async enqueue and retry scheduling
@@ -82,7 +88,9 @@ class MapPanel
     void drawObjects(void);
     void drawObject(MapObject &obj, bool count = false);
 
-    bool needsRedraw = false;
+    bool needsRedraw = false; // all tiles anew
+    bool needsLayout = false; // the grid moved: only the tiles that are not there yet
+    uint8_t drawnZoom = 0;    // of the tiles in the grid
     bool redrawCompleted = true;
     bool locked = false; // map follows GPS location
 

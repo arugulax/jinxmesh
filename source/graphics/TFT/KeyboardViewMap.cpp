@@ -2,6 +2,7 @@
 
 #include "graphics/common/ViewController.h"
 #include "graphics/map/MapPanel.h"
+#include "graphics/map/MapRegions.h"
 #include "graphics/map/MapTileSettings.h"
 #include "graphics/map/PMTileService.h"
 #include "graphics/map/VectorTileService.h"
@@ -50,6 +51,7 @@ constexpr uint8_t c_zoomOwn = 13;    // first view around this device
 constexpr uint8_t c_zoomNode = 11;   // first view around some other node
 constexpr uint8_t c_zoomWorld = 3;   // nothing to center on yet
 constexpr uint8_t c_zoomMax = 18;    // tile servers and tile sets end around here
+constexpr uint32_t c_mapSettle = 350; // ms on the map's tab before anything is drawn or a download waits
 constexpr uint8_t c_stretch = 2;     // zoom levels past a style's deepest tiles, drawn from those at 2x and 4x
 constexpr uint8_t c_zoomShow = 14;   // "Show on map" zooms in at least this far
 constexpr int32_t c_scaleWidth = 80; // longest scale bar in px
@@ -112,11 +114,11 @@ lv_obj_t *chip(lv_obj_t *parent, int32_t x, int32_t y, const char *text, uint32_
  */
 void KeyboardView_320x240::showMap(bool show)
 {
-    if (show && !map)
-        loadMap();
     if (show == mapShown)
         return;
     mapShown = show;
+    mapSettled = false;
+    mapShownAt = lv_tick_get();
     if (show) {
         lv_obj_set_hidden(mapLayer, false);
         lv_obj_set_hidden(mapHud, false);
@@ -124,14 +126,30 @@ void KeyboardView_320x240::showMap(bool show)
         lv_obj_set_hidden(mapLayer, true);
         lv_obj_set_hidden(mapHud, true);
     }
+    // the tiles are kept while other tabs are shown; what changed meanwhile has asked for a redraw itself
     if (show && map)
-        map->forceRedraw();
+        map->refresh();
 }
 
 void KeyboardView_320x240::mapTask(void)
 {
-    if (!map || !mapShown || screenOff)
-        return; // tiles are read and decoded for somebody who looks
+    if (!mapShown || screenOff) {
+        // tiles are read and decoded for somebody who looks
+        mapSettled = false;
+        mapShownAt = lv_tick_get();
+        return;
+    }
+    if (!mapSettled) {
+        if (lv_tick_elaps(mapShownAt) < c_mapSettle)
+            return; // maybe only on the way to another tab
+        mapSettled = true;
+        mapregions::suspend(); // the map's own tiles need the memory
+        if (!map)
+            loadMap();
+        dirty = true;
+    }
+    if (!map)
+        return;
     if (ownMoved) {
         ownMoved = false;
         map->setGpsPosition(pendingLat, pendingLon);
@@ -484,11 +502,10 @@ void KeyboardView_320x240::showOnMap(uint32_t nodeNum)
 void KeyboardView_320x240::handleMapKey(uint32_t key)
 {
     if (!map)
-        return;
+        loadMap();
     auto pan = [this](int16_t dx, int16_t dy) {
         map->setLocked(false);
-        if (!map->scroll(dx, dy))
-            map->forceRedraw();
+        map->pan(dx, dy);
     };
     auto zoom = [this](int delta) {
         const int level = MapTileSettings::getZoomLevel() + delta;
@@ -593,6 +610,9 @@ void KeyboardView_320x240::renderMap(void)
     snprintf(buf, sizeof(buf), "Z%u%s · %s%s", (unsigned)zoom, stretched, map->isLocked() ? "Follow" : "Free",
              downloading ? " · Online" : "");
     chip(mapHud, 4, 4, buf, map->isLocked() ? c_focus : c_text);
+
+    if (mapSettled && wifiUp && mapregions::progress().busy())
+        chip(mapHud, 4, 24, "Download paused on the map", c_focusMuted);
 
     const NodeRecord *target = mapTarget ? nodeStore.find(mapTarget) : nullptr;
     if (target) {
@@ -704,7 +724,7 @@ void KeyboardView_320x240::applyTileDownload(void)
 void KeyboardView_320x240::openMapMenu(void)
 {
     if (!map)
-        return;
+        loadMap();
     std::vector<std::string> items;
     std::vector<uint32_t> values;
     auto add = [&items, &values](const std::string &name, uint32_t value) {

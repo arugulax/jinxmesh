@@ -169,6 +169,7 @@ std::vector<uint8_t> mvtBytes;
 std::string onlineFolder; // the style's folder when it is OpenFreeMap's, else empty
 bool onlineOn = false;
 bool partialTile = false;
+bool coarseTile = false;
 std::mutex fetchLock;
 std::map<uint64_t, uint32_t> fetchFailed; // tile key -> when it failed, not asked again for a while
 constexpr uint8_t c_onlineMaxZoom = 14;
@@ -215,7 +216,19 @@ struct HillTile {
     uint32_t x = 0, y = 0;
     Shades s;         // z/x/y in it: the tile it came from, maybe a parent
 };
-HillTile hillCache[6];
+constexpr size_t c_hillsMin = 6;             // 64 KB each
+constexpr size_t c_hillsRoom = 1024 * 1024; // that much PSRAM stays free when more of them are kept
+HillTile hillCache[12];
+
+// how many of them may be in use: all when there is memory to spare
+size_t hillSlots(void)
+{
+#ifdef ARDUINO_ARCH_ESP32
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < c_hillsRoom)
+        return c_hillsMin;
+#endif
+    return sizeof(hillCache) / sizeof(hillCache[0]);
+}
 
 void clearHeights(void)
 {
@@ -473,9 +486,17 @@ const Shades *hillshadeOf(uint8_t z, uint32_t x, uint32_t y)
         }
     }
     HillTile *slot = &hillCache[0];
-    for (HillTile &h : hillCache)
-        if (h.s.used < slot->s.used)
+    const size_t slots = hillSlots();
+    for (size_t i = 0; i < sizeof(hillCache) / sizeof(hillCache[0]); i++) {
+        HillTile &h = hillCache[i];
+        if (i >= slots) {
+            // memory got short: these go
+            h.z = 0xFF;
+            std::vector<int8_t>().swap(h.s.grid);
+        } else if (h.s.used < slot->s.used) {
             slot = &h;
+        }
+    }
     HillTile &h = *slot;
     h.z = kz, h.x = kx, h.y = ky;
     h.s.used = ++shadeTick;
@@ -1003,6 +1024,7 @@ bool VectorTileService::loadMvt(const char *name, void *img)
     if (onlineOn && !onlineFolder.empty() && (!found || tz < cz)) {
         std::lock_guard<std::mutex> guard(fetchLock);
         auto failed = fetchFailed.find(tileKey(cz, cx, cy));
+        coarseTile = true;
         partialTile = failed == fetchFailed.end() || lv_tick_elaps(failed->second) > c_fetchPause;
     }
     if (!found && !partialTile)
@@ -1155,6 +1177,7 @@ uint32_t VectorTileService::lastTileMs(void)
 bool VectorTileService::load(const char *name, void *img)
 {
     partialTile = false;
+    coarseTile = false;
     if ((baseTiles.inUse() || !onlineFolder.empty()) && !overlayOnly)
         return loadMvt(name, img);
     if (catalog.empty() || overlayOnly) {
@@ -1300,6 +1323,11 @@ bool VectorTileService::onlineSource(void)
 bool VectorTileService::lastTilePartial(void)
 {
     return partialTile;
+}
+
+bool VectorTileService::lastTileCoarse(void)
+{
+    return coarseTile;
 }
 
 bool VectorTileService::fetchTile(const char *name)

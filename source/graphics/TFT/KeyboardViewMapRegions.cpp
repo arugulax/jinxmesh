@@ -702,7 +702,7 @@ void KeyboardView_320x240::regionsTask(void)
     if (!wifiUp) {
         mapregions::suspend(true); // it goes on by itself when Wi-Fi is back
         mapregions::closeTiles();
-    } else if (mapShown) {
+    } else if (mapSettled) {
         mapregions::suspend(); // the map's own tiles need the memory
     } else {
         mapregions::closeTiles(); // and the other way round

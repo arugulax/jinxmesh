@@ -4,6 +4,7 @@
 #include "graphics/map/TileService.h"
 #include "screens.h"
 #include "util/ILog.h"
+#include <algorithm>
 #include <assert.h>
 
 #define HASH(X, Y) (((X) << 16) | ((Y) & 0xFFFF))
@@ -40,6 +41,7 @@ void MapPanel::lv_event_PanelResize(lv_event_t *e)
         return;
 
     mapPanel->center();
+    mapPanel->needsRedraw = true;
 }
 
 /**
@@ -86,6 +88,7 @@ void MapPanel::redraw(void)
 
     if (needsRedraw) {
         needsRedraw = false;
+        needsLayout = false;
         redrawCompleted = false;
         x = 0;
         y = 0;
@@ -93,6 +96,15 @@ void MapPanel::redraw(void)
         service->resetAsync();
         tiles.clear();
         failedTilesRetryAt_.clear();
+        drawnZoom = MapTileSettings::getZoomLevel();
+    } else if (needsLayout) {
+        needsLayout = false;
+        redrawCompleted = false;
+        x = 0;
+        y = 0;
+        keepTiles();
+        drawLocation();
+        drawObjects();
     }
 
     if (redrawCompleted) {
@@ -117,26 +129,48 @@ void MapPanel::redraw(void)
     redrawCompleted = true;
     drawLocation();
     drawObjects();
-#else // incremental redraw
-    for (int i = 0; i < tilesY; i++) {
-        if (x < tilesX && y < tilesY) {
-            uint32_t hash = HASH(xStart + x, yStart + y);
-            tiles[hash] = std::move(std::unique_ptr<MapTile>(new MapTile(xStart + x, yStart + y)));
-            loadTile(hash, x * size + xOffset, y * size + yOffset);
-            x++;
-        } else {
-            if (y < tilesY) {
-                x = 0;
-                y++;
-                if (y >= tilesY) {
-                    redrawCompleted = true;
-                    drawLocation();
-                    drawObjects();
-                }
-            }
+#else // incremental redraw: as many tiles as fit in a moment, at least one; keys are handled in between
+    constexpr uint32_t DRAW_FOR_MS = 25;
+    const uint32_t start = lv_tick_get();
+    while (y < tilesY) {
+        if (x >= tilesX) {
+            x = 0;
+            y++;
+            continue;
         }
+        const uint32_t hash = HASH(xStart + x, yStart + y);
+        const int tx = x * size + xOffset, ty = y * size + yOffset;
+        const uint32_t xTile = xStart + x, yTile = yStart + y;
+        x++;
+        if (tiles.find(hash) != tiles.end())
+            continue;
+        tiles[hash] = std::unique_ptr<MapTile>(new MapTile(xTile, yTile));
+        loadTile(hash, tx, ty);
+        if (lv_tick_elaps(start) >= DRAW_FOR_MS)
+            return;
     }
+    redrawCompleted = true;
+    drawLocation();
+    drawObjects();
 #endif
+}
+
+void MapPanel::keepTiles(void)
+{
+    const int16_t size = MapTileSettings::getTileSize();
+    for (auto it = tiles.begin(); it != tiles.end();) {
+        MapTile &tile = *it->second;
+        const int32_t column = (int32_t)(tile.xTile - xStart), row = (int32_t)(tile.yTile - yStart);
+        if (column < 0 || row < 0 || column >= tilesX || row >= tilesY) {
+            failedTilesRetryAt_.erase(it->first);
+            it = tiles.erase(it);
+            continue;
+        }
+        const int16_t tx = column * size + xOffset, ty = row * size + yOffset;
+        if (tx != tile.getX() || ty != tile.getY())
+            tile.move(tx - tile.getX(), ty - tile.getY());
+        ++it;
+    }
 }
 
 /**
@@ -226,13 +260,19 @@ void MapPanel::center(void)
     int16_t size = MapTileSettings::getTileSize();
     int16_t xpos = widthPixel / 2 - scrolled.xPos;
     int16_t ypos = heightPixel / 2 - scrolled.yPos;
-    xOffset = xpos % size - size;
-    yOffset = ypos % size - size;
-    tilesX = (widthPixel - xOffset + size - 2) / size;
-    tilesY = (heightPixel - yOffset + size - 2) / size;
-    xStart = scrolled.xTile - (xpos / size + 1);
-    yStart = scrolled.yTile - (ypos / size + 1);
-    needsRedraw = true;
+    // whole tiles left of and above the middle one that are needed to reach the edge; none that is out of sight
+    const int16_t left = xpos > 0 ? (xpos + size - 1) / size : 0;
+    const int16_t above = ypos > 0 ? (ypos + size - 1) / size : 0;
+    xOffset = xpos - left * size;
+    yOffset = ypos - above * size;
+    tilesX = (widthPixel - xOffset + size - 1) / size;
+    tilesY = (heightPixel - yOffset + size - 1) / size;
+    xStart = scrolled.xTile - left;
+    yStart = scrolled.yTile - above;
+    if (tiles.empty() || drawnZoom != MapTileSettings::getZoomLevel())
+        needsRedraw = true;
+    else
+        needsLayout = true;
 }
 
 void MapPanel::loadTile(uint32_t hash, int tx, int ty)
@@ -241,6 +281,7 @@ void MapPanel::loadTile(uint32_t hash, int tx, int ty)
     bool ok = tiles[hash]->load(panel, tx, ty, noTileImage);
     // a vector tile drawn from its parent's lines while its own could be fetched counts as missing
     const bool partial = VectorTileService::lastTilePartial();
+    tiles[hash]->coarse = VectorTileService::lastTileCoarse();
     if (ok && !partial && (!tiles[hash]->stretch || !service->hasAsync())) {
         // a stretched tile is as good as it gets when nothing can fetch the real one
         failedTilesRetryAt_.erase(hash);
@@ -353,6 +394,21 @@ void MapPanel::setLocked(bool lock)
     locked = lock;
     if (lock)
         moveCurrent();
+}
+
+bool MapPanel::pan(int16_t deltaX, int16_t deltaY, uint16_t fraction)
+{
+    const int16_t size = MapTileSettings::getTileSize();
+    const int16_t scrollX = deltaX * std::min<int16_t>(widthPixel / fraction, size);
+    const int16_t scrollY = deltaY * std::min<int16_t>(heightPixel / fraction, size);
+    // not past the edge of the world: its first and last tile stay in the middle
+    const uint32_t last = (1u << MapTileSettings::getZoomLevel()) - 1;
+    if ((scrolled.xTile == 0 && scrolled.xPos < scrollX) || (scrolled.yTile == 0 && scrolled.yPos < scrollY) ||
+        (scrolled.xTile >= last && scrolled.xPos - scrollX >= size) || (scrolled.yTile >= last && scrolled.yPos - scrollY >= size))
+        return false;
+    scrolled.move(scrollX, scrollY);
+    center();
+    return true;
 }
 
 /**
@@ -580,6 +636,18 @@ void MapPanel::forceRedraw(bool onlyObjects)
     } else {
         needsRedraw = true;
     }
+}
+
+void MapPanel::refresh(void)
+{
+    const uint32_t now = lv_tick_get();
+    for (const auto &it : tiles) {
+        const MapTile &tile = *it.second;
+        if (!tile.isPending && (tile.coarse || (tile.stretch && service->hasAsync())))
+            failedTilesRetryAt_[it.first] = now;
+    }
+    for (auto &it : failedTilesRetryAt_)
+        it.second = now;
 }
 
 void MapPanel::task_handler(void)
