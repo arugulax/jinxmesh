@@ -246,6 +246,9 @@ and still take up space.
   **Add contours** in the region's menu. Then the region's neighbors are offered: OK marks the ones you also want, with
   the same choice. They download one after another. A region's OpenFreeMap map
   comes in parts of up to 50 MB, each started by you.
+  The lists of countries and regions are kept on the card (`/geo/contournado`). They open at once, and one older than a day
+  is brought up to date in the background. The first time, a list says "Loading the list..." for some seconds: you can
+  leave it and do something else.
 - **Map, 25 miles around <town>:** the OpenFreeMap map of the area around you, as one download. It is offered when your
   position is known and no map on the card covers it.
 

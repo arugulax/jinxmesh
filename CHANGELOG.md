@@ -8,7 +8,7 @@ version followed by the JinxMesh firmware commit.
 
 - Contour lines and hillshade of a region can be downloaded apart: "Contours + hillshade", "Contours", or "Hillshade",
   each with its size, also for several regions at once. "Add hillshade" or "Add contours" in the region's menu fetches
-  the other one later. Hillshade shows over picture maps (OSM, topo) without contour lines too. Not yet tried on a device.
+  the other one later. Hillshade shows over picture maps (OSM, topo) without contour lines too.
 - Map downloads survive a bad connection. A connection that fails is tried again and the file picks up where it
   stopped; Wi-Fi that drops pauses the download. The finished files of a region are kept across a restart, and
   "Continue" fetches the rest. On an M9, a region of 2.3 GB came whole over a connection that was lost 15 times.
@@ -24,13 +24,13 @@ version followed by the JinxMesh firmware commit.
 - "Download a region" no longer stops the screen while it connects. Contournado's lists are kept on the SD card and show
   at once; a newer list is fetched behind them. Connections, lists, update checks, and OpenFreeMap tiles are fetched by a
   task of their own, for downloads as well. The lists of countries and of your own country are fetched ahead of time.
-  Not yet tried on a device.
+  On an M9 a list takes 5 to 13 seconds, and the keys work meanwhile.
 - The Location key (the map marker) shows the map on your own position, from any screen. Settings, Display, Location key
   gives it another job; announcing the device, what it did before, is one of them and is also under Position.
 - The map stays drawn while other tabs are shown: coming back to it, or passing over it on the tab bar, no longer draws
   it anew or interrupts a download. Moving the map draws only what comes into view, tiles out of sight are not drawn,
   and keys are handled between tiles. A download that waits while the map is open says so on the map, and continues when
-  the screen is off. Not yet tried on a device.
+  the screen is off.
 - The online map closes its connection when the Map tab is left, so that a download has the memory for its own.
 - A Wi-Fi password shows while it is typed; Up hides it.
 - Clearer wording on all screens. Long messages and notes wrap inside the screen.
