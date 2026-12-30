@@ -32,6 +32,8 @@ class VectorTileService : public ITileService
     static bool overlayInUse(void);
     // only Contournado's contour lines (<mapsFolder>/contours/*.pmtiles) over picture tiles
     static bool useContours(const std::string &mapsFolder);
+    // only its hillshade (<mapsFolder>/hillshade/*.pmtiles) over them, where no contour lines are on the card
+    static bool useHillshade(const std::string &mapsFolder);
     // Contournado's contour lines are on the card and drawn over the map
     static bool contoursInUse(void);
     // the contour lines of tile z/x/y drawn into a decoded picture tile (256 x 256 RGB565); false: nothing drawn

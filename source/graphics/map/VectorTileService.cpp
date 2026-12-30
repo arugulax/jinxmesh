@@ -1068,7 +1068,7 @@ bool VectorTileService::useOverlay(const std::string &folder)
         baseTiles.close();
         catalog.clear();
     }
-    if (!ours && !contourTiles.inUse())
+    if ((!ours || catalog.empty()) && !contourTiles.inUse())
         return false;
     overlayOnly = true;
     return true;
@@ -1084,36 +1084,41 @@ bool VectorTileService::useContours(const std::string &mapsFolder)
     return true;
 }
 
+bool VectorTileService::useHillshade(const std::string &mapsFolder)
+{
+    closeAll();
+    contourTiles.close();
+    if (!hillshadeTiles.load(mapsFolder + "/hillshade"))
+        return false;
+    overlayOnly = true;
+    return true;
+}
+
 bool VectorTileService::overlayInUse(void)
 {
-    return (!catalog.empty() || contourTiles.inUse()) && overlayOnly;
+    return (!catalog.empty() || contourTiles.inUse() || hillshadeTiles.inUse()) && overlayOnly;
 }
 
 bool VectorTileService::overlay(uint8_t z, uint32_t x, uint32_t y, lv_image_dsc_t *dsc)
 {
     if (!overlayOnly || !dsc)
         return false;
+    if (!dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 || dsc->header.w != VectorMap::c_tile ||
+        dsc->header.h != VectorMap::c_tile || (dsc->header.stride && dsc->header.stride != VectorMap::c_tile * 2))
+        return false; // a grey or odd-sized picture: left as it is
+    // the hillshade over picture tiles only from the layer made ahead: making it here would hold up every tile
+    const bool shaded = shownLayers.hillshade && hillshadeTiles.inUse() && drawHillshade(z, x, y, (uint16_t *)dsc->data, false);
     if (contourTiles.inUse()) {
         // Contournado's lines, when they are on the card
-        if (dsc->data && dsc->header.cf == LV_COLOR_FORMAT_RGB565 && dsc->header.w == VectorMap::c_tile && dsc->header.h == VectorMap::c_tile &&
-            (!dsc->header.stride || dsc->header.stride == VectorMap::c_tile * 2)) {
-            // the hillshade over picture tiles only from the layer made ahead: making it here would hold up every tile
-            bool drawn = shownLayers.hillshade && hillshadeTiles.inUse() && drawHillshade(z, x, y, (uint16_t *)dsc->data, false);
-            const VectorMap::Tile budget;
-            return drawContours(z, x, y, (uint16_t *)dsc->data) || drawn;
-        }
-        return false;
+        const VectorMap::Tile budget;
+        return drawContours(z, x, y, (uint16_t *)dsc->data) || shaded;
     }
-    if (catalog.empty() || !dsc || !dsc->data || dsc->header.cf != LV_COLOR_FORMAT_RGB565 ||
-        dsc->header.w != VectorMap::c_tile || dsc->header.h != VectorMap::c_tile ||
-        (dsc->header.stride && dsc->header.stride != VectorMap::c_tile * 2))
-        return false; // a grey or odd-sized picture: left as it is
-    if (z < lowZoom || z > highZoom + 2)
-        return false;
+    if (catalog.empty() || z < lowZoom || z > highZoom + 2)
+        return shaded;
     // the contour lines alone, in the light look: picture maps are light
     VectorMap::Layers contours;
     contours.water = contours.roads = contours.trails = contours.boundaries = contours.names = false;
-    return drawTile(z, x, y, (uint16_t *)dsc->data, false, contours, true);
+    return drawTile(z, x, y, (uint16_t *)dsc->data, false, contours, true) || shaded;
 }
 
 uint8_t VectorTileService::minZoom(void)

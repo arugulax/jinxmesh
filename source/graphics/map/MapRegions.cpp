@@ -481,6 +481,22 @@ bool endsWith(const std::string &text, const char *end)
     return text.size() > n && text.compare(text.size() - n, n, end) == 0;
 }
 
+// what a file of Contournado is, by its name; 0: nothing the device uses
+uint8_t kindOf(const std::string &name)
+{
+    return endsWith(name, "-contours.pmtiles")                                            ? Contours
+           : endsWith(name, "-elevation.pmtiles") || endsWith(name, "-hillshade.pmtiles") ? Hillshade
+                                                                                          : 0;
+}
+
+uint8_t kindsOf(const std::vector<std::string> &paths)
+{
+    uint8_t kinds = 0;
+    for (const std::string &p : paths)
+        kinds |= kindOf(p);
+    return kinds;
+}
+
 // a SHA-256 as the lists give it: 64 hex digits, here in lower case as Sha256 writes them
 bool checksum(std::string &sum)
 {
@@ -528,6 +544,9 @@ std::vector<Installed> readList(void)
         one.east = latLon(r["east"].num(), 180), one.north = latLon(r["north"].num(), 90);
         one.nextTile = (uint32_t)whole(r["nextTile"].num(), UINT32_MAX);
         one.tiles = (uint32_t)whole(r["tiles"].num(), UINT32_MAX);
+        one.kinds = (uint8_t)whole(r["kinds"].num(), AllKinds);
+        if (!one.kinds) // written before there was a choice
+            one.kinds = AllKinds;
         for (const minijson::Value &p : r["paths"].items)
             one.paths.push_back(p.str());
         for (const minijson::Value &p : r["sha256"].items)
@@ -546,9 +565,9 @@ bool writeList(const std::vector<Installed> &list)
         const Installed &r = list[i];
         // the size not with %llu: the C library of the device has no such thing and writes the letters "lu", which
         // made every list written there one that cannot be read
-        char numbers[200];
-        snprintf(numbers, sizeof(numbers), "\"west\": %.5f, \"south\": %.5f, \"east\": %.5f, \"north\": %.5f, \"nextTile\": %u, \"tiles\": %u",
-                 r.west, r.south, r.east, r.north, (unsigned)r.nextTile, (unsigned)r.tiles);
+        char numbers[220];
+        snprintf(numbers, sizeof(numbers), "\"west\": %.5f, \"south\": %.5f, \"east\": %.5f, \"north\": %.5f, \"nextTile\": %u, \"tiles\": %u, \"kinds\": %u",
+                 r.west, r.south, r.east, r.north, (unsigned)r.nextTile, (unsigned)r.tiles, (unsigned)r.kinds);
         text += "  {\"source\": " + quoted(r.source) + ", \"area\": " + quoted(r.area) + ", \"name\": " + quoted(r.name) +
                 ", \"version\": " + quoted(r.version) + ", \"bytes\": " + std::to_string(r.bytes) + ", " + numbers + ", \"paths\": [";
         for (size_t j = 0; j < r.paths.size(); j++)
@@ -626,6 +645,7 @@ struct Run {
     size_t safeEntries = 0;
     uint32_t safeTile = 0;
     uint32_t files = 0; // of Contournado's area, with those that are on the card already
+    uint8_t kinds = AllKinds, asked = AllKinds; // what the area has after this download, and what this one is for
     // a part of OpenFreeMap
     uint32_t tile = 0;
     struct Entry {
@@ -929,6 +949,7 @@ bool saveRegion(bool partDone)
         r->sha256 = sums;
         r->nextTile = (uint32_t)run.paths.size();
         r->tiles = run.files;
+        r->kinds = run.kinds;
     }
     r->bytes = 0;
     for (const std::string &p : r->paths) {
@@ -1247,12 +1268,9 @@ bool stepFile(uint32_t budgetMs)
                     return false;
                 }
                 // hillshade only where one came, ready-made or as elevation to shade from
-                bool shaded = false;
-                for (const std::string &p : run.paths)
-                    if (p.find("/hillshade/") != std::string::npos || p.find("/elevation/") != std::string::npos)
-                        shaded = true;
+                const uint8_t came = kindsOf(run.paths) & run.asked;
                 current = Area();
-                finish(run.name + (shaded ? ": contour lines and hillshade ready" : ": contour lines ready"));
+                finish(run.name + (came == AllKinds ? ": contour lines and hillshade ready" : came == Hillshade ? ": hillshade ready" : ": contour lines ready"));
                 return false;
             }
             // what is here is known as the area's, also when the rest comes another day
@@ -1296,11 +1314,11 @@ bool stepFile(uint32_t budgetMs)
 
 // -------- what the view calls --------
 
-uint64_t Area::mapBytes(void) const
+uint64_t Area::mapBytes(uint8_t kinds) const
 {
     uint64_t sum = 0;
     for (const File &f : files)
-        if (f.name.size() > 8 && f.name.compare(f.name.size() - 8, 8, ".pmtiles") == 0)
+        if (kindOf(f.name) & kinds)
             sum += f.bytes;
     return sum;
 }
@@ -1470,27 +1488,35 @@ bool recognize(std::vector<Installed> &list)
         auto file = store->open(path.c_str(), OpenMode::Read);
         return file ? file->size() : (uint64_t)0;
     };
-    // Contournado's, by the contour lines that every area has: "us-vt-contours", "us-vt-elevation", "us-vt-1-hillshade"
-    for (const std::string &name : names[0]) {
+    // Contournado's, by the contour lines or the elevation, one of which every download of an area brings first:
+    // "us-vt-contours", "us-vt-elevation", then "us-vt-1-hillshade" or "ca-ab-north-2-4a-hillshade"
+    std::vector<std::pair<int, std::string>> firsts;
+    for (int k = 0; k < 2; k++)
+        for (const std::string &name : names[k])
+            firsts.push_back({k, name});
+    for (const auto &[k, name] : firsts) {
         Installed one;
         one.source = "contournado";
-        one.area = name.substr(0, name.size() - strlen(ends[0]));
+        one.area = name.substr(0, name.size() - strlen(ends[k]));
         uint32_t tiles;
-        if (one.area.size() < 4 || one.area[2] != '-' || findIn(list, one.source, one.area) || !headerOf(folders[0] + name, one, tiles))
+        if (one.area.size() < 4 || one.area[2] != '-' || findIn(list, one.source, one.area) || !headerOf(folders[k] + name, one, tiles))
             continue;
         for (const char c : one.area) // the name is in Contournado's list only: until that is read
             one.name += (char)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
-        one.paths.push_back(folders[0] + name);
+        one.paths.push_back(folders[k] + name);
         const std::string elevation = one.area + ends[1];
-        if (std::find(names[1].begin(), names[1].end(), elevation) != names[1].end())
+        if (k == 0 && std::find(names[1].begin(), names[1].end(), elevation) != names[1].end())
             one.paths.push_back(folders[1] + elevation);
         bool shaded = false;
         for (const std::string &piece : names[2]) {
             if (piece.compare(0, one.area.size(), one.area) != 0)
                 continue;
             const std::string middle = piece.substr(one.area.size(), piece.size() - one.area.size() - std::min(piece.size() - one.area.size(), strlen(ends[2])));
-            const bool number = middle.size() > 1 && middle[0] == '-' && middle.find_first_not_of("0123456789", 1) == std::string::npos;
-            if (middle.empty() || number) {
+            // a number, or one with a letter where a piece was cut once more: "-3", "-4a"
+            const size_t digits = middle.find_first_not_of("0123456789", 1);
+            const bool cut = middle.size() > 1 && middle[0] == '-' && digits != 1 &&
+                             (digits == std::string::npos || (digits + 1 == middle.size() && middle[digits] >= 'a' && middle[digits] <= 'z'));
+            if (middle.empty() || cut) {
                 one.paths.push_back(folders[2] + piece);
                 shaded = true;
             }
@@ -1500,7 +1526,9 @@ bool recognize(std::vector<Installed> &list)
         for (const std::string &path : one.paths)
             one.bytes += sizeOf(path);
         one.nextTile = (uint32_t)one.paths.size();
-        one.tiles = one.nextTile + (shaded ? 0 : 1); // without hillshade it was cut off, or there is none: "Continue" asks
+        one.kinds = kindsOf(one.paths);
+        // elevation without hillshade: it was cut off, or there is none: "Continue" asks. Contour lines alone are a choice
+        one.tiles = one.nextTile + (shaded || one.kinds == Contours ? 0 : 1);
         list.push_back(std::move(one));
     }
     // OpenFreeMap's of the places around the device: "here-442n0724w-0001", or "-t002345" for a part that began at that tile
@@ -1568,12 +1596,12 @@ bool startContournado(const Area &area, std::string &error)
     std::vector<Installed> list = readList();
     const Installed *had = findIn(list, "contournado", area.code);
     bool any = false, found = false;
+    uint32_t missing = had ? had->tiles - std::min(had->nextTile, had->tiles) : 0; // of the area, as it was asked for before
     for (const File &f : area.files) {
-        const bool contours = endsWith(f.name, "-contours.pmtiles");
-        const bool elevation = endsWith(f.name, "-elevation.pmtiles");
-        const bool hillshade = endsWith(f.name, "-hillshade.pmtiles");
-        if (!contours && !elevation && !hillshade)
+        const uint8_t kind = kindOf(f.name);
+        if (!(kind & area.kinds))
             continue;
+        const bool contours = kind == Contours, elevation = endsWith(f.name, "-elevation.pmtiles");
         // the name becomes a file on the card, and the size and checksum are all that says the file is the
         // one meant: a list that is wrong in any of them is not followed
         Job job;
@@ -1598,6 +1626,8 @@ bool startContournado(const Area &area, std::string &error)
             here = file && file->size() == job.bytes;
             found = found || here;
         }
+        if (missing && at >= had->paths.size() && (kind & had->kinds))
+            missing--;
         if (here) {
             run.paths.push_back(job.path);
             run.sums.push_back(job.sha256);
@@ -1611,7 +1641,17 @@ bool startContournado(const Area &area, std::string &error)
         error = "No Contournado maps available for " + area.name;
         return false;
     }
-    run.files = (uint32_t)(run.paths.size() + run.jobs.size());
+    // what the card has of the area beside this stays the area's; what was asked for once and never came does not count
+    run.asked = run.kinds = area.kinds;
+    uint32_t others = 0;
+    for (size_t i = 0; had && i < had->paths.size(); i++)
+        if (const uint8_t kind = kindOf(had->paths[i]) & ~area.kinds) {
+            run.kinds |= kind;
+            run.paths.push_back(had->paths[i]);
+            run.sums.push_back(i < had->sha256.size() ? had->sha256[i] : "");
+            others++;
+        }
+    run.files = (uint32_t)(run.paths.size() + run.jobs.size()) + (others ? missing : 0);
     if (found) {
         ILOG_INFO("map download: %s: %u of %u files are on the card already", area.name.c_str(), (unsigned)run.paths.size(), (unsigned)run.files);
         if (!saveRegion(false))
@@ -1620,6 +1660,8 @@ bool startContournado(const Area &area, std::string &error)
     if (run.jobs.empty()) {
         if (found)
             lastMessage = area.name + ": found on the SD card";
+        else if (had && (had->kinds != run.kinds || had->nextTile != run.paths.size() || had->tiles != run.files))
+            saveRegion(false); // all of what is wanted now is here
         error = area.name + c_upToDate;
         return false;
     }
@@ -1637,9 +1679,11 @@ bool startContournado(const Area &area, std::string &error)
 
 void enqueue(const Area &area)
 {
-    for (const Area &a : queue)
-        if (a.code == area.code)
+    for (Area &a : queue)
+        if (a.code == area.code) {
+            a.kinds |= area.kinds;
             return;
+        }
     if (queue.empty())
         queueHeld = false;
     queue.push_back(area);
@@ -1654,7 +1698,7 @@ bool startNext(std::string &error)
     static uint32_t askedAt = 0;
     if (asked && lv_tick_elaps(askedAt) < std::min<uint32_t>(c_longWait, 1000u << asked))
         return false;
-    if (!hillshade(queue.front())) {
+    if ((queue.front().kinds & Hillshade) && !hillshade(queue.front())) {
         askedAt = lv_tick_get();
         if (++asked <= c_tries)
             return false; // again in a while
@@ -1729,7 +1773,7 @@ bool nextOpenFreeMapPart(const Installed &region, std::string &error)
     return startPart(region.area, region.name, region.west, region.south, region.east, region.north, region.nextTile, error);
 }
 
-bool update(const Installed &region, std::string &error)
+bool update(const Installed &region, std::string &error, uint8_t add)
 {
     if (region.source == "openfreemap") {
         std::string tileUrl, version;
@@ -1770,18 +1814,19 @@ bool update(const Installed &region, std::string &error)
         for (Area &a : list) {
             if (a.code != region.area)
                 continue;
+            a.kinds = add ? add : region.kinds;
             // without the hillshade list, a new download would drop the hillshade on the card from the region
-            if (!hillshade(a)) {
+            if ((a.kinds & Hillshade) && !hillshade(a)) {
                 error = region.name + ": the hillshade list is not available";
                 return false;
             }
             bool changed = false;
             for (const File &f : a.files)
-                if (f.name.size() > 8 && f.name.compare(f.name.size() - 8, 8, ".pmtiles") == 0 &&
+                if ((kindOf(f.name) & a.kinds) &&
                     std::find(region.sha256.begin(), region.sha256.end(), f.sha256) == region.sha256.end())
                     changed = true;
             const std::string none = a.name + ": no updates available. Contournado maps change only rarely";
-            if (!changed) {
+            if (!changed && region.complete()) {
                 error = none;
                 return false;
             }

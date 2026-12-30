@@ -200,14 +200,18 @@ void KeyboardView_320x240::selectMapStyle(const std::string &style)
             ILOG_INFO("contour lines from Contournado over %s", tileDir);
         } else if (prefs.contourOverlay) {
             char otherDir[MapTileSettings::TILE_STYLE_SIZE];
+            bool lines = false;
             for (const std::string &other : MapStorage::loadMapStyles(*storage, MapTileSettings::getPrefix())) {
                 MapTileSettings::styleToDir(other.c_str(), otherDir, sizeof(otherDir));
                 if (strcmp(otherDir, tileDir) != 0 && strcmp(otherDir, "contours") != 0 && strcmp(otherDir, "elevation") != 0 && strcmp(otherDir, "hillshade") != 0 &&
                     VectorTileService::useOverlay(std::string(MapTileSettings::getPrefix()) + "/" + otherDir)) {
                     ILOG_INFO("contour lines from the vector maps of %s over %s", otherDir, tileDir);
+                    lines = true;
                     break;
                 }
             }
+            if (!lines && VectorTileService::useHillshade(MapTileSettings::getPrefix()))
+                ILOG_INFO("hillshade from Contournado over %s", tileDir);
         }
     }
     if (!VectorTileService::inUse() && archive && styleUrl.empty()) {
@@ -722,7 +726,7 @@ void KeyboardView_320x240::openMapMenu(void)
         add("Clear my trail", 5);
     add(prefs.tileDownload ? "Stop downloading missing tiles" : "Download missing tiles over Wi-Fi", 6);
     if (!VectorTileService::inUse())
-        add(prefs.contourOverlay ? "Contour lines: on" : "Contour lines: off", 11);
+        add(prefs.contourOverlay ? "Contours, hillshade: on" : "Contours, hillshade: off", 11);
     openPicker(Setting::MapMenu, "Map", std::move(items), std::move(values), -1, "", mapTarget);
 }
 
@@ -1099,9 +1103,9 @@ bool KeyboardView_320x240::mapPick(Setting what, uint32_t value, uint32_t target
             savePrefs();
             selectMapStyle(MapTileSettings::getTileStyle());
             map->forceRedraw();
-            toast(!prefs.contourOverlay                ? "Contour lines off"
-                  : VectorTileService::overlayInUse() ? "Contour lines are read from the vector maps on the SD card"
-                                                      : "On, but the SD card has no vector maps (.jmv)",
+            toast(!prefs.contourOverlay                ? "Contours and hillshade off"
+                  : VectorTileService::overlayInUse() ? "Contours and hillshade are read from the SD card"
+                                                      : "On, but the SD card has no contours or hillshade",
                   3000);
             break;
         }

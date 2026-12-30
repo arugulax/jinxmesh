@@ -19,6 +19,12 @@ namespace mapregions
 struct Country {
     std::string code, name, catalog; // catalog: the url of its list of areas
 };
+// what Contournado has of an area, to be downloaded apart or together
+enum Kind : uint8_t {
+    Contours = 1,
+    Hillshade = 2, // the layer made ahead, and the elevation that the device shades from where there is none
+    AllKinds = Contours | Hillshade
+};
 struct File {
     std::string name, url, sha256, what;
     uint64_t bytes = 0;
@@ -27,8 +33,9 @@ struct Area {
     std::string code, name, made;
     double west = 0, south = 0, east = 0, north = 0;
     std::vector<File> files;
-    bool shadeAsked = false;       // hillshade() was asked for this area's pieces
-    uint64_t mapBytes(void) const; // the contour lines, elevation and hillshade, the files the device uses
+    bool shadeAsked = false;   // hillshade() was asked for this area's pieces
+    uint8_t kinds = AllKinds;  // what of it is to be downloaded
+    uint64_t mapBytes(uint8_t kinds) const; // of the files the device uses
 };
 struct Installed {
     std::string source; // "contournado" or "openfreemap"
@@ -39,6 +46,7 @@ struct Installed {
     double west = 0, south = 0, east = 0, north = 0;
     // OpenFreeMap: where the next part begins, of how many tiles. Contournado: how many of its files are here, of how many
     uint32_t nextTile = 0, tiles = 0;
+    uint8_t kinds = AllKinds; // Contournado: what of the area was asked for; Update and Continue keep to it
     bool complete(void) const { return nextTile >= tiles; }
 };
 struct Progress {
@@ -63,7 +71,7 @@ bool hillshade(Area &area);
 // the regions on the card, also those that its list has lost
 std::vector<Installed> installed(void);
 constexpr const char *c_aroundName = "Around "; // begins the name of a map found again, its place in degrees after it
-// starts the download of Contournado's files of an area (contour lines, elevation)
+// starts the download of Contournado's files of an area, those of area.kinds. What else of it is on the card stays
 bool startContournado(const Area &area, std::string &error);
 // more areas, one after another: they wait here (in memory), and startNext() begins the first of them. An area whose
 // download failed goes back to the front. False: nothing began; error says why, empty when only
@@ -83,7 +91,8 @@ uint32_t aroundTiles(const Area &area);
 constexpr uint32_t c_partTiles = 2900;
 constexpr uint64_t c_partBytes = 49ull * 1000 * 1000;
 // Update: Contournado files that changed are fetched again; OpenFreeMap starts over when its map is newer
-bool update(const Installed &region, std::string &error);
+// add: what the region does not have yet, a Kind of Contournado's, fetched instead
+bool update(const Installed &region, std::string &error, uint8_t add = 0);
 bool remove(const Installed &region);
 void cancel(void);
 // lets go of the connection, for Wi-Fi that is gone or for others that need its memory. Nothing is lost: the next step()

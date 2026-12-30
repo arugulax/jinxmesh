@@ -32,6 +32,7 @@ std::string freeText;              // " · 12.3 GB free", as of the last look at
 size_t areaChosen = 0;
 std::vector<size_t> areaOffered; // of areaList: what is next to the one picked, or all of them
 std::set<size_t> areaMarked;     // of areaList: to be downloaded with it
+uint8_t areaKinds = mapregions::AllKinds; // what of them
 bool areaAll = false;            // all are offered
 std::set<size_t> areaAsked;      // the marked ones whose hillshade was asked for: once each
 uint64_t freeBytes = 0;          // on the card, with freeText; 0: not known
@@ -55,9 +56,14 @@ std::string megabytes(uint64_t bytes)
     return text;
 }
 
-std::string sourceName(const std::string &source)
+std::string kindName(uint8_t kinds)
 {
-    return source == "openfreemap" ? "map" : "contours";
+    return kinds == mapregions::Contours ? "contours" : kinds == mapregions::Hillshade ? "hillshade" : "contours + hillshade";
+}
+
+std::string sourceName(const mapregions::Installed &region)
+{
+    return region.source == "openfreemap" ? "map" : kindName(region.kinds);
 }
 
 uint32_t partsOf(uint32_t tiles)
@@ -165,7 +171,7 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
     }
     for (size_t i = 0; i < regionList.size(); i++) {
         const mapregions::Installed &r = regionList[i];
-        std::string line = r.name + ": " + sourceName(r.source) + ", " + megabytes(r.bytes);
+        std::string line = r.name + ": " + megabytes(r.bytes); // first, what is cut off at the end is the longest
         if (r.source == "openfreemap" && !r.complete()) {
             char part[40];
             snprintf(part, sizeof(part), ", %u/%u", (unsigned)partsOf(r.nextTile), (unsigned)partsOf(r.tiles));
@@ -173,6 +179,7 @@ void KeyboardView_320x240::openMapRegions(bool rescan)
         } else if (!r.complete()) {
             line += ", " + std::to_string(r.nextTile) + " of " + std::to_string(r.tiles) + " files";
         }
+        line += ", " + sourceName(r);
         items.push_back(line);
         values.push_back((uint32_t)i);
     }
@@ -231,7 +238,7 @@ void KeyboardView_320x240::deleteMaps(uint32_t what)
             gone = mapcard::discard(*storage, path) && gone;
     } else if (what < regionList.size()) {
         const mapregions::Installed r = regionList[what];
-        name = r.name + ": " + sourceName(r.source);
+        name = r.name + ": " + sourceName(r);
         gone = mapregions::remove(r);
     }
     toast(gone ? (name + " deleted").c_str() : "Could not delete from the SD card", 3000);
@@ -349,17 +356,17 @@ bool KeyboardView_320x240::openAreas(size_t country)
     std::vector<uint32_t> values;
     const std::vector<size_t> here = areasHere();
     for (size_t i : here) {
-        items.push_back("Near you: " + areaList[i].name + ", " + megabytes(areaList[i].mapBytes()));
+        items.push_back("Near you: " + areaList[i].name + ", " + megabytes(areaList[i].mapBytes(mapregions::Contours)));
         values.push_back((uint32_t)i);
     }
     for (size_t i = 0; i < areaList.size(); i++) {
         if (std::find(here.begin(), here.end(), i) != here.end())
             continue;
-        items.push_back(areaList[i].name + ", " + megabytes(areaList[i].mapBytes()));
+        items.push_back(areaList[i].name + ", " + megabytes(areaList[i].mapBytes(mapregions::Contours)));
         values.push_back((uint32_t)i);
     }
     openPicker(Setting::MapArea, countryList[country].name.c_str(), std::move(items), std::move(values), -1,
-               "Sizes are for contour lines. Hillshade is added when you select a region");
+               "Sizes are for contour lines. Hillshade is much larger and can be selected next");
     return true;
 }
 
@@ -375,8 +382,19 @@ void KeyboardView_320x240::pickArea(size_t index)
     snprintf(ofm, sizeof(ofm), "Map, %u parts", (unsigned)partsOf(tiles));
     if (partsOf(tiles) == 1)
         snprintf(ofm, sizeof(ofm), "Map, 1 part");
-    openPicker(Setting::MapAreaSource, a.name.c_str(), {"Contours + hillshade, " + megabytes(a.mapBytes()), ofm}, {0, 1}, -1,
-               "Contours: Contournado. Map: OpenFreeMap, up to 50 MB per part, started one at a time");
+    std::vector<std::string> items;
+    std::vector<uint32_t> values;
+    for (uint8_t kinds : {mapregions::AllKinds, mapregions::Contours, mapregions::Hillshade}) {
+        std::string line = kindName(kinds);
+        line[0] = (char)toupper((unsigned char)line[0]);
+        // the size of the hillshade is not known when its list did not come: it is asked for again at the start
+        items.push_back(line + (a.shadeAsked || kinds == mapregions::Contours ? ", " + megabytes(a.mapBytes(kinds)) : ""));
+        values.push_back(kinds);
+    }
+    items.push_back(ofm);
+    values.push_back(0);
+    openPicker(Setting::MapAreaSource, a.name.c_str(), std::move(items), std::move(values), -1,
+               "Contours, hillshade: Contournado. Map: OpenFreeMap, up to 50 MB per part, started one at a time");
 }
 
 /**
@@ -401,9 +419,9 @@ void KeyboardView_320x240::openMoreAreas(size_t focus)
             if (std::find(areaOffered.begin(), areaOffered.end(), i) == areaOffered.end())
                 areaOffered.push_back(i);
     }
-    uint64_t bytes = areaList[areaChosen].mapBytes();
+    uint64_t bytes = areaList[areaChosen].mapBytes(areaKinds);
     for (size_t i : areaMarked)
-        bytes += areaList[i].mapBytes();
+        bytes += areaList[i].mapBytes(areaKinds);
     std::vector<std::string> items;
     std::vector<uint32_t> values;
     items.push_back(areaMarked.empty() ? "Download " + areaList[areaChosen].name + ", " + megabytes(bytes)
@@ -412,8 +430,9 @@ void KeyboardView_320x240::openMoreAreas(size_t focus)
     for (size_t i : areaOffered) {
         const mapregions::Area &a = areaList[i];
         const bool have = std::any_of(regionList.begin(), regionList.end(),
-                                      [&a](const mapregions::Installed &r) { return r.source == "contournado" && r.complete() && r.area == a.code; });
-        items.push_back((areaMarked.count(i) ? "[x] " : "[ ] ") + a.name + (have ? ", downloaded" : areaAsked.count(i) || a.shadeAsked ? ", " + megabytes(a.mapBytes()) : ""));
+                                      [&a](const mapregions::Installed &r) { return r.source == "contournado" && r.complete() && r.area == a.code && (r.kinds & areaKinds) == areaKinds; });
+        const bool sized = areaKinds == mapregions::Contours || areaAsked.count(i) || a.shadeAsked;
+        items.push_back((areaMarked.count(i) ? "[x] " : "[ ] ") + a.name + (have ? ", downloaded" : sized ? ", " + megabytes(a.mapBytes(areaKinds)) : ""));
         values.push_back((uint32_t)i);
     }
     if (!areaAll && areaOffered.size() + 1 < areaList.size()) {
@@ -485,9 +504,13 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
                 items.push_back("Update");
                 values.push_back(0);
             }
+            if (r.source == "contournado" && r.kinds != mapregions::AllKinds) {
+                items.push_back(r.kinds == mapregions::Contours ? "Add hillshade" : "Add contours");
+                values.push_back(3);
+            }
             items.push_back("Delete");
             values.push_back(1);
-            openPicker(Setting::MapRegionMenu, (r.name + ": " + sourceName(r.source)).c_str(), std::move(items),
+            openPicker(Setting::MapRegionMenu, (r.name + ": " + sourceName(r)).c_str(), std::move(items),
                        std::move(values), -1, "", value);
         }
         return true;
@@ -497,13 +520,15 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         const mapregions::Installed r = regionList[target];
         std::string error;
         if (value == 1) {
-            askMapDelete(target, r.name + ": " + sourceName(r.source));
+            askMapDelete(target, r.name + ": " + sourceName(r));
         } else if (!wifiUp) {
             toast("Wi-Fi first: Settings, Wi-Fi");
-        } else if (value == 2 ? mapregions::nextOpenFreeMapPart(r, error) : mapregions::update(r, error)) {
+        } else if (value == 2   ? mapregions::nextOpenFreeMapPart(r, error)
+                   : value == 3 ? mapregions::update(r, error, mapregions::AllKinds & ~r.kinds)
+                                : mapregions::update(r, error)) {
             const mapregions::Progress p = mapregions::progress();
             const unsigned percent = p.total ? (unsigned)(p.done * 100 / p.total) : 0;
-            toast((r.name + (r.complete() ? ": update found, downloading" : percent ? ": continuing at " + std::to_string(percent) + "%" : ": downloading")).c_str());
+            toast((r.name + (value == 3 ? ": downloading " + kindName(mapregions::AllKinds & ~r.kinds) : r.complete() ? ": update found, downloading" : percent ? ": continuing at " + std::to_string(percent) + "%" : ": downloading")).c_str());
         } else {
             toast(error.c_str(), 5000);
         }
@@ -566,19 +591,23 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         } else if (value == c_start) {
             if (areaChosen >= areaList.size())
                 return true;
-            uint64_t bytes = areaList[areaChosen].mapBytes();
+            uint64_t bytes = areaList[areaChosen].mapBytes(areaKinds);
             for (size_t i : areaMarked)
-                bytes += areaList[i].mapBytes();
+                bytes += areaList[i].mapBytes(areaKinds);
             if (freeBytes && bytes >= freeBytes) {
                 toast(("Not enough space on the SD card" + freeText).c_str(), 3000);
                 openMoreAreas();
                 return true;
             }
             // the one picked first, then the marked ones as they were offered
-            mapregions::enqueue(areaList[areaChosen]);
+            const auto enqueue = [](mapregions::Area &a) {
+                a.kinds = areaKinds;
+                mapregions::enqueue(a);
+            };
+            enqueue(areaList[areaChosen]);
             for (size_t i : areaOffered)
                 if (areaMarked.count(i))
-                    mapregions::enqueue(areaList[i]);
+                    enqueue(areaList[i]);
             const size_t count = areaMarked.size() + 1;
             nextTried = 0;
             toast(count == 1 ? (areaList[areaChosen].name + ": downloading").c_str() : (std::to_string(count) + " regions queued").c_str());
@@ -593,7 +622,8 @@ bool KeyboardView_320x240::regionsPick(Setting what, uint32_t value, uint32_t ta
         if (areaChosen >= areaList.size())
             return true;
         const mapregions::Area &a = areaList[areaChosen];
-        if (value == 0) {
+        if (value) {
+            areaKinds = (uint8_t)value;
             areaMarked.clear();
             areaAsked.clear();
             areaAll = false;
@@ -696,7 +726,7 @@ void KeyboardView_320x240::regionsTask(void)
         areaMarked.clear();
         areaAsked.clear();
     }
-    if (wifiUp && menu == Menu::Pick && popup.what == Setting::MapAreaMore) {
+    if (wifiUp && menu == Menu::Pick && popup.what == Setting::MapAreaMore && (areaKinds & mapregions::Hillshade)) {
         // the hillshade is most of what a region takes: asked for once a region is marked, so that the sum is right
         for (size_t i : areaMarked) {
             if (i >= areaList.size() || !areaAsked.insert(i).second)
