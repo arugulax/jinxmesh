@@ -43,10 +43,10 @@ as they are, and every member needs the same ones, as for any channel.
 | TAK mode | On or off |
 | My team color | One of the fourteen colors of TAK |
 | My role | Team member, team lead, HQ, sniper, medic, forward observer, RTO, K9 |
-| Team channel | The channel position, alarms, and chat go out on; whoever has it is on the team. With "The first that shares my position" it is that channel, with its precision. The row turns orange when the channel shares no position: then no one sees the device |
+| Team channel | The channel position, alarms, and chat go out on; whoever has it is on the team. With "First channel that shares my position" it is that channel, with its precision. The row turns orange when the channel shares no position: then no one sees the device |
 | Invite a node | Sends the team to one other device (below) |
 | QR code for phones | The team's channel as a QR code for the Meshtastic app |
-| Save the team to the card, Load a team from the card | The team as a file (below) |
+| Save team to SD card, Load team from SD card | The team as a file (below) |
 
 The callsign is the device's long name (Settings, Device).
 
@@ -86,18 +86,19 @@ kept like any other message.
 - **Another node: Invite a node.** Pick the node from the list. The team's channel travels to that one node
   as a direct message encrypted to its own key; the radio does not send it any other way. The message reads
   "TAK team # name:" and the standard Meshtastic channel link. A JinxMesh device sounds, asks "Join the team
-  # name?", and on yes adds the channel, shares its position on it and switches TAK mode on. A Meshtastic
+  # name?" with the sender's name and node number and "Kept until a restart.", and on yes adds the channel, shares its position on it and switches TAK mode on. A Meshtastic
   app shows a link to tap, which adds the channel. The message is in the chat with that node on both devices,
-  with the channel's key in it, and its status is that of any message: "received" means the node's radio has
-  it, not that anyone joined. The two devices must have heard each other before, so that each knows the
+  shown as "Channel invitation from <name> (!<node number>)", or "Channel invitation sent" under your own;
+  the link is never shown and not stored, so after a restart the sender has to send it again. Its status
+  is that of any message: "received" means the node itself confirmed it, not that anyone joined. The two devices must have heard each other before, so that each knows the
   other's key; only such nodes are in the list. Invitations from JinxMesh builds before 2026-12-04 are still
   taken. A channel whose key is public in any form cannot be sent as an invitation or saved to the card: the
   default key, also written out, or no key of its own on a public primary channel. An invitation that
   arrives with such a key is offered as a plain channel, not as a team.
 - **A phone: QR code for phones.** Scan it with the Meshtastic app, then use ATAK with the Meshtastic plugin
   or the app's own TAK support.
-- **Several devices at a desk: the card.** "Save the team to the card" writes `/apps/team/team.cfg`; copy the
-  file to the other device's card and choose "Load a team from the card" there. The file holds the key of the
+- **Several devices at a desk: the card.** "Save team to SD card" writes `/apps/team/team.cfg`; copy the
+  file to the other device's card and choose "Load team from SD card" there. The file holds the key of the
   channel: whoever has it has the team.
 
 Leaving a team is switching TAK mode off, and removing the channel when the device is to forget it. Someone

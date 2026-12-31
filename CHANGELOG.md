@@ -4,7 +4,27 @@ What changed in JinxMesh, newest first. Builds are named by their date and time,
 device shows under Settings, System, About. The version string of a build is the Meshtastic
 version followed by the JinxMesh firmware commit.
 
-## Unreleased
+## 2026-12-30
+
+- Contour lines and hillshade of a region can be downloaded apart: "Contours + hillshade", "Contours", or "Hillshade",
+  each with its size, also for several regions at once. "Add hillshade" or "Add contours" in the region's menu fetches
+  the other one later. Hillshade shows over picture maps (OSM, topo) without contour lines too.
+- "Download a region" opens its lists at once. Contournado's lists are kept on the SD card and brought up to date in the
+  background. Downloads and update checks connect in the background too.
+- "Update" in a region's menu compares the checksums of its files with Contournado's list and downloads only those that
+  changed.
+- Map downloads continue where they stopped after a lost connection, and pause while Wi-Fi is off. The finished files of
+  a region are kept across a restart, and "Continue" fetches the rest.
+- Maps that are on the card are recognized by their files, and the area around the device is not offered again once it is
+  there.
+- The map stays drawn while other tabs are shown, and moving it draws only what comes into view. A download that waits
+  while the map is open says so on the map, and continues when the screen is off.
+- The Location key (the map marker) shows the map on your own position, from any screen. Settings, Display, Location key
+  gives it another job. Announcing the device is one of them and is also under Position.
+- OpenFreeMap maps show the names of roads and trails, along the road, and the numbers of routes when zoomed out.
+- A Wi-Fi password shows while it is typed; Up hides it.
+- Clearer wording on all screens. Long messages and notes wrap inside the screen.
+- Fixed: finished regions missing from Maps, and long downloads that stopped after some hours.
 
 ## 2026-12-04
 

@@ -101,10 +101,15 @@ fetched tiles to the same card.
 | `/geo/roads.bin` | Road graph for Navigate | You |
 | `/geo/towns.bin` | Town boundaries and names | You |
 | `/tones/<name>.rtttl` | Your own tunes | You |
+| `/.deleted/` | Folders and maps that were deleted and are not yet cleared. Cleared in the background, also after a restart | The device |
 | `/apps/routes/<name>.txt` | A saved route of stops | The device, or you |
 | `/apps/wardrive/<yyyy-mm-dd>-3.csv` | Wardrive signal log, one file per local day | The device |
 | `/apps/trip/<yyyy-mm-dd>.csv` | Track of a running trip | The device |
 | `/apps/stopwatch/<yyyy-mm-dd>-<hhmm>.csv` | Saved splits | The device |
+
+Deleting a folder or map on the device moves it to `/.deleted` at once and clears it in the background.
+Until then it still takes up space. Settings > Maps shows "Deleting: N files so far". Sizes the device
+shows are counted in thousands (GB as on the card's label).
 
 Every folder directly below `/maps` is listed as a map style, so put nothing else there. A style
 name is the folder name: 1 to 19 characters, not starting with a dot; `A-Z a-z 0-9 _ -` is the
@@ -145,7 +150,7 @@ the loose tile. Tiles are 256 pixel PNG.
 
 **Fetching over Wi-Fi.** A style whose folder holds a file named `.url` (that exact name) fetches
 missing tiles and saves them as loose tiles. Its first line is a URL with `{z}`, `{x}` and `{y}`.
-"Fetch missing tiles over Wi-Fi" in the map menu creates the style `osm` with such a file. A
+"Download missing tiles over Wi-Fi" in the map menu creates the style `osm` with such a file. A
 style without the file never fetches. Tiles are fetched only while the map is open and Wi-Fi is
 connected. Untested on hardware.
 
@@ -160,7 +165,10 @@ connected. Untested on hardware.
 
 ## 5. The upload page
 
-Runs only while "Receive files" is on under Settings > Wi-Fi and files. Plain HTTP, no TLS. With
+Runs only while "Receive files" is on under Settings > Wi-Fi and files. Plain HTTP, no TLS: the code and
+the files can be read on the network. The first right code from a computer makes the M9 ask "Take files
+from <address>?" on its screen; until it is answered, requests get 428. Esc, or anything that closes the
+question, is no. With
 Wi-Fi up the device also answers to the mDNS name `m9.local`.
 
 | Item | Value |
@@ -176,16 +184,21 @@ Wi-Fi up the device also answers to the mDNS name `m9.local`.
 
 **Replies to an upload:** 200 `saved`; 400 path not allowed; 403 wrong code; 404 or 405 for
 other requests; 411 no `Content-Length`; 431 headers above 2,048 bytes; 500 cannot open the file
-(card missing, or a folder cannot be made); 507 write failed (card full).
+(card missing, or a folder cannot be made); 507 write failed (card full); 428 waiting for the answer on
+the device; 408 too slow; 503 the radio is busy with another file. A computer the M9 said no to is
+refused until receiving is switched on again.
 
 **Path rules.** URL-encoded. A leading slash is added if missing. Refused: `..`, control
-characters, any of `\ : * ? " < > |`, a trailing slash, and 200 characters or more. Spaces are
+characters, any of `\ : * ? " < > |`, a trailing slash, and 200 characters or more. A `~` followed by a
+digit in any part is refused: the card could read it as a short name of another file. Spaces are
 allowed. Missing folders are created at every level.
 
 **Other behavior**
 
-- After 20 wrong codes the page accepts nothing until receiving is switched on again.
-- Timeouts: 10 seconds for the request headers, 15 seconds without body data.
+- After 20 wrong codes the page accepts no code. The lock eases: one wrong code is forgiven about every
+  30 seconds, and switching receiving off and on clears it.
+- Timeouts: 3 seconds for a new connection to begin its request, 10 seconds in all for the request
+  headers, 15 seconds without body data.
 - No size limit of its own; the card's free space and FAT32 limit apply.
 - An existing file is overwritten without asking. An upload that breaks off deletes the partial
   file, so a failed overwrite also loses the old file.
@@ -237,6 +250,8 @@ and the host skips it. While a transfer runs, the console answers no client API 
 - The host may send two Data frames ahead of the answers.
 - A file is written as `<path>.part` and renamed at End, so a broken transfer leaves no half
   file under the real name and can be continued with Begin and flag 1.
+- Names ending in `.jxold` are reserved and refused for every request, as are paths with a `~` and a
+  digit in any part. End on a name that is a folder is answered with an error, and the `.part` stays.
 - Baud accepts 9,600 to 3,000,000. On hardware, 921,600 baud with two frames in flight moved
   about 58 kB a second.
 
@@ -286,7 +301,7 @@ The inbox has only been run in the simulator so far.
 | `R name` | A route of stops begins; stops sent before are forgotten. An empty name means it is not saved |
 | `S lat,lon,name` | The next stop, in order. At most 1,024 |
 | `G m` | End of the stops: save if named, open Navigate, start. `m` as above |
-| `K` | End of the stops: save only. The route is then under Navigate, "A saved route" |
+| `K` | End of the stops: save only. The route is then under Navigate, "Saved route" |
 
 Example: `S 44.1970,-72.5020,Barre`.
 
@@ -303,7 +318,8 @@ a destination. That needs nothing from this service.
 Read only, and only paths below `/apps/` (the wardrive and trip logs, splits, routes).
 
 - **Write:** a u32 offset (little endian) followed by the path. A path ending in `/` asks for
-  the list of that folder, as text lines `d name` or `f bytes name`.
+  the list of that folder, as text lines `d name` or `f bytes name`. A list stops at 300 entries and
+  ends with a line `...`. Paths with a `~` and a digit, or a part ending in `.jxold`, are refused.
 - **Read:** byte 0, the u32 offset this piece starts at, and up to 480 bytes; no bytes means
   that was all. Or byte 1 and an error text.
 - Nothing is kept between pieces, so each write and read stands alone.
@@ -338,7 +354,9 @@ UTC, as `2026-11-19T17:03:22Z`.
 
 The `-3` names this set of columns. One row per packet heard without a relay (at most one per
 node every 5 seconds, and no more than four rows a second in total), one after each quiet
-minute, and one for each ping, start and mark. Text columns are quoted.
+minute, and one for each ping, start and mark. Text columns are quoted. Rows are held and written to the
+card every few seconds (sooner at 16 rows or 2 KB, and at a shutdown from the menu), so a row can be up
+to about 5 seconds late, and pulling the power can lose the last seconds.
 
 | Column | Content |
 |---|---|
@@ -445,9 +463,10 @@ A pinned channel is kept by name because deleting a channel moves the later ones
 - **The sealing key** is 32 random bytes the device makes at first use and keeps in NVS
   (namespace `kbview`, entry `seal`), outside the file system. The settings file alone, a copy of
   it, or a file moved to another device does not give the password. When the key is gone (after
-  a full install) the Password row says "Type it again".
+  a full install) the Password row says "Enter again".
 - **The Wi-Fi driver's own storage** of network name and password is turned off.
-- **On the screen,** a stored password is never put back into an editor or onto a page.
+- **On the screen,** a stored password is never put back into an editor or onto a page. One that is being typed shows, and
+  Up hides it.
 - **Bluetooth PINs.** JinxMesh sets one-time PINs, so no PIN is stored. The firmware draws a new
   PIN for every pairing and hands it only to the screen, as a client notification whose text is
   `pairing:` and six digits (`pairing:` alone when the pairing has ended). The screen shows it
@@ -461,8 +480,8 @@ the whole chip gets the sealing key together with the sealed password. The same 
 the firmware itself keeps in clear there: channel keys, the node's private key, the bonding keys
 of paired phones, and a Wi-Fi password or fixed PIN set through a phone app. Only ESP32 flash
 encryption would close that; it burns eFuses, cannot be undone, changes how the device is
-flashed, and is not used. The upload page is plain HTTP with a six-digit code and is meant for a
-network you trust. The lock screen has no code.
+flashed, and is not used. The upload page is plain HTTP with a six-digit code, asks on the device before it takes files from a
+computer, and is meant for a network you trust. The lock screen has no code.
 
 ## 13. `towns.bin` and `roads.bin`
 
@@ -529,9 +548,12 @@ passes one on says so and offers it under the same license.
 - **Online tiles.** If Wi-Fi drops in the middle of a tile fetch, the screen waits until that
   request gives up.
 - **Large folders.** Opening a folder with thousands of files in the card browser holds the
-  card's bus for the whole listing.
+  card's bus for the whole listing. Deleting thousands of loose tiles takes minutes, in the background.
 - **Stopwatch.** Wraps around after 49 days. A restart ends it.
 - **Timer.** A sleeping device may notice late that a timer is nearly due; it stays awake only
   for the timer's last three minutes.
-- **Upload page.** Plain HTTP, no listing, no download.
+- **Upload page.** Plain HTTP, not encrypted, no listing, no download. Asks on the device for each computer.
+- **Downloads.** Map lists and files and https tiles are fetched only after the server's certificate and name
+  check out (against Mozilla's roots, dates not checked). A failure is "The server's certificate could not be
+  checked", with no fallback to an unchecked connection.
 - **Flash encryption is off** (section 12).
